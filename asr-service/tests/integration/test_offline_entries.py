@@ -1,4 +1,5 @@
 """三种离线模式 × 四种输入 × 四个入口。每组用同一份完整业务结果作对照。"""
+from contextlib import nullcontext
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -251,3 +252,44 @@ def test_partial_failure_preserves_transcript_and_warns_once(batch, make_wav, mo
     assert [s["text"] for s in result["segments"]] == ["好。", "[识别失败]", "[识别失败]"]
     assert result["segments"][1] == {"start": 1.5, "end": 3.5, "text": "[识别失败]"}
     assert result.get("warnings") == ["asr"]
+
+
+@pytest.mark.parametrize("limit", [5, 30])
+@pytest.mark.parametrize("with_words", [False, True])
+def test_gateway_rejects_incomplete_openai_transcription(
+        make_client, make_wav, monkeypatch, limit, with_words):
+    from pathlib import Path
+
+    from app.api.compat import openai_routes
+    from app.api.compat.errors import register_compat_exception_handlers
+
+    # 网关限 5 秒时第二次上传全部失败，限 30 秒时一次上传在上游被切成两块，只有后一块失败。
+    def detect(path):
+        ms = round(sf.info(path).duration * 1000)
+        return [(0, 2000), (3000, 6000)] if ms == 6000 else [(0, ms)]
+
+    monkeypatch.setattr(cfg, "API_KEY", None)
+    monkeypatch.setattr(cfg, "MAX_SEGMENT_DURATION", 5)
+    vad = SimpleNamespace(detect=detect)
+    ok = ASRResult("收到。", "Chinese", (WordTime("收到", .25, 1.1),))
+    engine = SimpleNamespace(capabilities=BackendCapabilities(word_timestamps=True),
+                             transcribe=Mock(side_effect=[ok, RuntimeError("private-error")] * 2))
+    url = "http://testserver/compat/openai/v1"
+    remote = RemoteASREngine(url, "asr", None, 5, word_timestamps=with_words)
+    files = {"file": ("audio.wav", Path(make_wav(6)).read_bytes(), "audio/wav")}
+    data = {"max_segment": limit, "with_words": with_words}
+    with OfflineASR(ASRPipeline(engine, vad).run, {}) as upstream, \
+            OfflineASR(ASRPipeline(remote, vad).run, {}) as gateway:
+        client = make_client(task_manager=gateway.tasks)
+        routes.init_routes(gateway.tasks, runner=gateway.runner)
+        monkeypatch.setattr(openai_routes, "UPLOADS_DIR", routes.UPLOADS_DIR)
+        monkeypatch.setattr(openai_routes, "_task_manager", upstream.tasks)
+        register_compat_exception_handlers(client.app)
+        client.app.include_router(openai_routes.build_openai_router())
+        with patch("httpx.Client", return_value=nullcontext(client)):
+            response = client.post("/v2/asr/sync", files=files, data=data)
+            task_id = client.post("/v2/asr", files=files, data=data).json()["task_id"]
+            task = gateway.tasks.wait_done(task_id, timeout=5)
+        assert response.status_code == 502 and "private-error" not in response.text
+        assert task["status"] == "failed" and "HTTP 500" in task["error"]
+        assert engine.transcribe.call_count == 4

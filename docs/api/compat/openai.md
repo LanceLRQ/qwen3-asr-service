@@ -126,6 +126,6 @@ OpenAI 风格 `{"error":{"message","type","param","code"}}`：
 | 501 | `unsupported` | translations |
 | 503 | `overloaded` | 任务队列已满 |
 | 504 | `timeout` | 同步等待超 `--openai-sync-timeout` |
-| 500 | `internal_error` | 转写失败 |
+| 500 | `internal_error` | 主转写全部或部分失败。所有输出格式均在发送正文前报错，包括 SSE |
 
 > 需对接 DashScope 生态见 [DashScope 兼容接口](dashscope.md)；与原生 v2 的取舍见[兼容接口概览](../compat.md#与原生-v2-的取舍)。

@@ -125,6 +125,10 @@ async def create_transcription(
         raise OpenAICompatError(500, msg, err_type="server_error", code="internal_error")
 
     result = task.get("result") or {}
+    # 兼容格式无法可靠表达主识别缺段，须在输出正文或开始 SSE 前报错。
+    if "asr" in result.get("warnings", []):
+        raise OpenAICompatError(500, "Partial transcription failure",
+                                err_type="server_error", code="internal_error")
     if stream:
         # stream=true → SSE：整段解码后分句吐 delta，末尾 done（response_format 此时不适用）
         return StreamingResponse(

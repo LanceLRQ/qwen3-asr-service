@@ -126,6 +126,6 @@ OpenAI style `{"error":{"message","type","param","code"}}`:
 | 501 | `unsupported` | translations |
 | 503 | `overloaded` | task queue full |
 | 504 | `timeout` | sync wait exceeded `--openai-sync-timeout` |
-| 500 | `internal_error` | transcription failed |
+| 500 | `internal_error` | Transcription failed for some or all audio chunks. All formats, including SSE, return the error before sending transcript content. |
 
 > For the DashScope ecosystem see [DashScope Compatibility API](dashscope_EN.md); for compat-vs-native tradeoffs see the [Compatibility APIs Overview](../compat_EN.md#compat-vs-native-v2).
