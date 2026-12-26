@@ -18,12 +18,13 @@ def test_input_and_workspace_ownership(mode, outcome, monkeypatch, tmp_path):
 
     source = tmp_path / "audio.wav"
     source.write_bytes(b"original")
-    engine = SimpleNamespace(capabilities=BackendCapabilities())
+    engine = SimpleNamespace(capabilities=BackendCapabilities(), new_speech_detector=lambda: lambda x: True)
     module = asr_pipeline if mode == "standard" else vllm_offline
 
     def convert(src, dst):
         assert Path(src) == source
-        Path(dst).write_bytes(b"converted")
+        import soundfile as sf
+        sf.write(dst, [0.0] * 32000, 16000)
         if outcome == "failure":
             raise ValueError("conversion failed")
 

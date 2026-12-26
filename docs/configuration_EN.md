@@ -162,7 +162,7 @@ Effective only in vllm mode; requires a CUDA GPU and an isolated environment/ima
 |------------|---------|-------------|
 | `vllm_unfixed_chunk_num` | `2` | Number of leading streaming chunks that don't take history as prefix (cold-start stability) |
 | `vllm_unfixed_token_num` | `5` | After the leading chunks, roll back the last K tokens as prefix (reduces jitter) |
-| `vllm_energy_floor_dbfs` | `-45.0` | Streaming energy-endpoint gate (dBFS); above this counts as speech / sentence start |
+| `vllm_energy_floor_dbfs` | `-45.0` | Streaming energy threshold (dBFS) for starting a candidate utterance. Silero then checks for speech. |
 | `vllm_offline_chunk_sec` | `180` | Offline chunk-by-chunk transcription chunk length (sec); lower = finer progress, lower peak VRAM (see [Long audio & progress](#vllm-native-streaming-mode) below) |
 
 ### Config-file Meta Parameters
@@ -288,6 +288,8 @@ api_key: "sk-your-key"
 | Deps / image | funasr + OpenVINO… | isolated vLLM env (no funasr/OpenVINO), separate image |
 
 **Why an isolated environment**: vLLM pins a specific torch/CUDA (incompatible with standard's torch), so it requires an isolated `venv-vllm` or a separate image (`docker/Dockerfile.vllm`, derived from the official vLLM image). See the [deployment guide](deployment_EN.md).
+
+vLLM uses **Silero VAD** to check for speech. To upgrade, run `venv-vllm/bin/python -m pip install -r requirements-vllm.txt` from `asr-service` or rebuild the vLLM image. The `silero-vad` package includes the CPU model and requires no download at startup. Offline transcription returns empty text and segments when it detects no speech. For multiple chunks it skips chunks without speech and keeps the original time offsets. Streaming waits for speech before emitting partial or final text and includes up to half a second of preceding audio. The detector can miss very short utterances or speech masked by noise.
 
 **Offline transcription (`/v2/asr`)**: vllm mode reuses the **exact same async task contract** as standard (`POST /v2/asr` → `task_id` → poll `GET /v2/tasks/{id}`, persistence, cancel), with ASR via vLLM batched `transcribe`. All differences from standard are **quality differences that do not break the result structure**, and are flagged in `result.warnings`:
 - **Segmentation** uses native punctuation when word timing is available. Setting `max_segment` explicitly also splits long sentences at commas. Without sentence punctuation, the service uses word gaps (`--vllm-segment-gap-ms`, default 500 ms).

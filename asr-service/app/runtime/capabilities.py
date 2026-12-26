@@ -7,8 +7,8 @@ def feature_sources(*, vad, punctuation, word_timestamps, restore=False,
         return {"native": native, "auxiliary": auxiliary, "can_disable": can_disable}
 
     return {
-        # 离线 vLLM 仅在说话人处理时用能量 VAD，增量流的能量端点始终启用。
-        "vad": feature(auxiliary=vad, can_disable=vad == "energy" and not partial),
+        # 关闭说话人分离不关闭语音检测。
+        "vad": feature(auxiliary=vad),
         "punctuation": feature(punctuation, "punc" if restore else None,
                                can_disable=punctuation is False and restore),
         "word_timestamps": feature(word_timestamps, "aligner" if align else None, can_disable=True),

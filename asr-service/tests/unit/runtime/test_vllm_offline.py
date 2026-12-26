@@ -31,6 +31,9 @@ class _Engine:
     def capabilities(self):
         return BackendCapabilities(word_timestamps=self._align)
 
+    def new_speech_detector(self):
+        return lambda samples: True
+
     def split_chunks(self, wav, sr, chunk_sec):
         n = self._n_chunks
         L = max(1, len(wav) // n)
@@ -504,17 +507,8 @@ def test_run_transcribe_progressive_cancel_midway(monkeypatch, tmp_path):
     _prog_patch(monkeypatch, tmp_path, duration=600.0)
     eng = _Engine(align=False, chunk_results=[_trans("一"), _trans("二"), _trans("三")])
 
-    class _CancelAfter:
-        def __init__(self, n):
-            self.calls, self.n = 0, n
-
-        def __call__(self):
-            self.calls += 1
-            return self.calls > self.n
-
-    # 调用序：pre-check(1,False) → chunk0 前(2,False)→转写 → chunk1 前(3,True)→停
     task = {"audio_path": "/x.wav", "options": {"with_words": False}}
-    r = vo.run_vllm_offline(eng, **task, cancelled=_CancelAfter(2))
+    r = vo.run_vllm_offline(eng, **task, cancelled=lambda: bool(eng.transcribe_calls))
 
     assert r["full_text"] == "" and r["segments"] == []
     assert len(eng.transcribe_calls) == 1                        # 只转写首块即被取消
@@ -607,3 +601,55 @@ def test_no_speech_does_not_need_disabled_components(patched):
                                  options={"with_punc": True, "with_words": True, "diarize": True})
     assert result["segments"] == []
     assert "warnings" not in result
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("noise", [True, False])
+def test_non_speech_never_starts_models(patched, enabled, noise):
+    from unittest.mock import Mock
+    import soundfile as sf
+
+    if noise:
+        samples = np.random.default_rng(103).uniform(-0.05, 0.05, 80000)
+        patched.setattr(vo, "convert_to_wav", lambda i, o: sf.write(o, samples, 16000))
+    engine = _Engine(align=enabled, result=_trans("幻觉。"))
+    detector = Mock(return_value=False)
+    engine.new_speech_detector = lambda: detector
+    speaker, service = Mock(), Mock()
+    progress = []
+    result = vo.run_vllm_offline(
+        engine, "/x.wav", language="English", speaker_engine=speaker if enabled else None,
+        speaker_service=service, identify_speakers=enabled, progress_callback=progress.append,
+        options={"diarize": enabled, "with_words": True, "with_punc": True})
+    assert result == {"full_text": "", "segments": [], "language": "English",
+                      "align_enabled": enabled, "punc_enabled": True}
+    assert progress == sorted(progress) and progress[-1] == 1
+    assert not engine.transcribe_calls
+    speaker.embed_windows.assert_not_called()
+    service.map_and_enroll_clusters.assert_not_called()
+
+
+def test_non_speech_chunk_keeps_progress_and_next_word_offset(monkeypatch, tmp_path):
+    import soundfile as sf
+
+    _prog_patch(monkeypatch, tmp_path, duration=400)
+    samples = np.r_[np.zeros(48000), np.full(48000, 0.001)]
+    monkeypatch.setattr(vo, "convert_to_wav", lambda i, o: sf.write(o, samples, 16000))
+    engine = _Engine(chunk_results=[_trans("好。", [("好", 0.1, 0.3)]), _trans("多余")])
+    engine.new_speech_detector = lambda: np.any
+    progress = []
+    result = vo.run_vllm_offline(engine, "/x.wav", progress_callback=progress.append)
+    assert len(engine.transcribe_calls) == 1 and result["full_text"] == "好。"
+    assert result["segments"][0]["words"][0]["start"] == 3.1
+    assert progress == [0.05, 0.1, 0.475, 0.85, 1.0]
+
+
+def test_cancelling_speech_check_skips_remaining_audio(patched):
+    from unittest.mock import Mock
+
+    engine = _Engine(result=_trans("多余"))
+    detector = Mock(return_value=False)
+    engine.new_speech_detector = lambda: detector
+    result = vo.run_vllm_offline(engine, "/x.wav", cancelled=lambda: detector.called)
+    detector.assert_called_once()
+    assert result["segments"] == [] and not engine.transcribe_calls

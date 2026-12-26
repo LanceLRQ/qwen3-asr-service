@@ -15,6 +15,9 @@ def test_optional_aligner_load_is_isolated(monkeypatch, tmp_path, vllm, failure)
     from app import config
     from app.utils import model_manager
 
+    if vllm:
+        monkeypatch.setattr("app.engines.vllm_asr_engine.load_speech_model", Mock())
+
     monkeypatch.setattr(model_manager, "MODEL_SOURCE", "manual")
     monkeypatch.setitem(config.MODEL_LOCAL_MAP, "asr_0.6b", str(tmp_path))
     monkeypatch.setitem(config.MODEL_LOCAL_MAP, "aligner", str(tmp_path / "align"))

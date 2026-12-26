@@ -173,7 +173,7 @@
 |--------|--------|------|
 | `vllm_unfixed_chunk_num` | `2` | 流式起始不拿历史当前缀的块数（冷启动稳定） |
 | `vllm_unfixed_token_num` | `5` | 起始块之后回滚末 K token 当前缀（降抖动） |
-| `vllm_energy_floor_dbfs` | `-45.0` | 流式能量端点门限（dBFS），高于此判为语音/句开始 |
+| `vllm_energy_floor_dbfs` | `-45.0` | 流式候选句的能量门限（dBFS），达到门限后由 Silero 确认人声 |
 | `vllm_offline_chunk_sec` | `180` | 离线逐块转写切块时长（秒），调小=进度更细、峰值显存更省（详见下方[长音频与进度](#vllm-原生流式模式)） |
 
 ### 配置文件元参数
@@ -299,6 +299,8 @@ api_key: "sk-your-key"
 | 依赖 / 镜像 | funasr + OpenVINO… | 独立 vLLM 环境（不含 funasr/OpenVINO），独立镜像 |
 
 **为何独立环境**：vLLM 强绑定特定 torch/CUDA（与 standard 的 torch 不可共存），故须独立 `venv-vllm` 或独立镜像（`docker/Dockerfile.vllm`，基于 vLLM 官方镜像派生）。详见[部署文档](deployment.md)。
+
+vLLM 使用 **Silero VAD** 检查是否有人声。升级已有环境时，在 `asr-service` 下运行 `venv-vllm/bin/python -m pip install -r requirements-vllm.txt`，或重建 vLLM 镜像。检测权重随包提供，启动时无需联网下载。离线先检查整份录音，多块时另跳过无人声的块，保留后续词的原始时间。整份无人声时返回空全文和空分段。实时确认人声前不发送中间或最终文字，确认后补送此前最多半秒音频。极短、被噪声掩盖的发音可能漏检。
 
 **离线转写（`/v2/asr`）**：vllm 模式离线复用与 standard **完全一致的异步任务契约**（`POST /v2/asr` 返回 `task_id` → 轮询 `GET /v2/tasks/{id}`、持久化、取消），ASR 走 vLLM 批量 `transcribe`。与 standard 的差异均为**质量差异、不破坏 result 结构**，并以 `result.warnings` 标注：
 - 有词时间时，**分段**优先按原生标点断句。显式指定 `max_segment` 后，超长句再按逗号细分。无句末标点时按词间隙断句（`--vllm-segment-gap-ms`，默认 500 ms）。

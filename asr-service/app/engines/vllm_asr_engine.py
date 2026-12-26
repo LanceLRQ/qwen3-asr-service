@@ -10,6 +10,7 @@ standard / CPU 模式不导入本模块，故不依赖 vLLM。
     finish_streaming_transcribe(state)         # 冲刷尾音
 底层为同步 vllm.LLM、单流、无 batch、无时间戳；generate 非并发安全 → _infer_lock 串行化。
 """
+from copy import deepcopy
 import logging
 import threading
 
@@ -29,6 +30,18 @@ CHUNK_SIZE_SEC_MAX = 5.0
 
 def clamp_chunk_size_sec(value: float) -> float:
     return max(CHUNK_SIZE_SEC_MIN, min(CHUNK_SIZE_SEC_MAX, float(value)))
+
+
+def load_speech_model():
+    """仅 vLLM 加载随包的 CPU 权重。Silero 导入时会修改进程的 torch 线程数。"""
+    import torch
+
+    threads = torch.get_num_threads()
+    try:
+        from silero_vad import load_silero_vad
+    finally:
+        torch.set_num_threads(threads)
+    return load_silero_vad()
 
 
 class VLLMASREngine:
@@ -55,6 +68,7 @@ class VLLMASREngine:
         # 取有界小值=逐批对齐、峰值显存随批大小线性下降（块数为 1 的短音频无差异）。
         self._infer_batch_size = int(infer_batch_size)
         self._model = None
+        self._speech_model = None
         # vllm.LLM.generate 非并发安全：与路线 B 同思路，用锁串行化（见 §3 并发）
         self._infer_lock = threading.Lock()
 
@@ -77,6 +91,7 @@ class VLLMASREngine:
         if self._max_model_len:
             llm_kwargs["max_model_len"] = self._max_model_len
 
+        self._speech_model = load_speech_model()
         self._model = Qwen3ASRModel.LLM(model=local_dir, **llm_kwargs)
         if self._enable_align:
             self._enable_align = ForcedAlignment.attach(self._model, self._align_device)
@@ -91,7 +106,33 @@ class VLLMASREngine:
 
         with self._infer_lock:
             self._model = None
+            self._speech_model = None
             torch.cuda.empty_cache()
+
+    def new_speech_detector(self):
+        """每次离线检查、每个候选句独占 Silero 的循环状态和不足 32 ms 的尾帧。"""
+        import torch
+
+        model = deepcopy(self._speech_model)
+        tail = np.empty(0, dtype=np.float32)
+        previous = False
+
+        @torch.no_grad()
+        def detect(samples):
+            nonlocal tail, previous
+            if tail.size:
+                samples = np.concatenate((tail, samples))
+            end = samples.size // 512 * 512
+            tail = samples[end:].copy()
+            for frame in torch.from_numpy(samples[:end]).view(-1, 512):
+                # 连续两帧达到语音阈值才放行，避免单帧噪声尖峰触发整句。
+                positive = model(frame, 16000).item() >= 0.5
+                if previous and positive:
+                    return True
+                previous = positive
+            return False
+
+        return detect
 
     # ── 三段式流式（同步；调用方在线程池内执行，避免阻塞事件循环）──
     def new_state(self, language=None, chunk_size_sec=None):

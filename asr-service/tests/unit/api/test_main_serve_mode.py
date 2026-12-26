@@ -104,6 +104,8 @@ def test_vllm_mode_mounts_stream_and_common(isolated_create_app, monkeypatch):
     assert stream["partial_results"] is True
     assert stream["word_timestamps"] is False
     features = health["capabilities"]["features"]
+    assert features["vad"] == {"native": False, "auxiliary": "silero", "can_disable": False}
+    assert stream["features"]["vad"] == {"native": False, "auxiliary": "silero+energy", "can_disable": False}
     assert features["punctuation"] == {"native": True, "auxiliary": None, "can_disable": False}
     assert features["word_timestamps"]["native"]
     assert not features["partial_results"]["native"]

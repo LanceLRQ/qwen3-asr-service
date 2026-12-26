@@ -44,6 +44,7 @@ downloaded at runtime and not redistributed in this repository.
 | torchlibrosa | MIT | PANNs logmel 前端（1:1 复现官方精度） |
 | librosa | ISC | 音频重采样 |
 | funasr | MIT | VAD / 标点 / 对齐模型加载 |
+| silero-vad | MIT | vLLM 离线与实时语音检测，使用 Python 包内的 TorchScript 权重 |
 | tflite-runtime / ai-edge-litert | Apache-2.0 | YAMNet 推理（可选依赖，requirements-yamnet.txt） |
 
 ---

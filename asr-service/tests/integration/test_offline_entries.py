@@ -44,6 +44,7 @@ def backend(request, tmp_path_factory):
     engine = SimpleNamespace(capabilities=BackendCapabilities(
         batch=mode == "standard", word_timestamps=True))
     if mode == "vllm":
+        engine.new_speech_detector = lambda: lambda pcm: np.max(np.abs(pcm)) > 0.1
         engine.split_chunks = lambda wav, sr, sec: [(wav[:sr], 0.0), (wav[2 * sr:], 2.0)]
         engine.transcribe = lambda audio, language, with_words, chunk_id: _recognize(
             audio[0], language, with_words)
@@ -51,7 +52,7 @@ def backend(request, tmp_path_factory):
     else:
         def detect(path):
             samples, sr = sf.read(path)
-            return [(i * 1000, (i + 1) * 1000) for i, level in enumerate(samples[::sr]) if level]
+            return [(i * 1000, (i + 1) * 1000) for i, level in enumerate(samples[::sr]) if abs(level) > 0.1]
 
         aligner = None
         if mode == "remote":
@@ -76,12 +77,16 @@ def backend(request, tmp_path_factory):
 
 
 @pytest.mark.parametrize("entry", ["python", "python-task", "http", "http-task"])
-@pytest.mark.parametrize("case", ["short", "multi", "silence", "unavailable"])
+@pytest.mark.parametrize("case", ["short", "multi", "silence", "noise", "unavailable"])
 def test_offline_entries(backend, entry, case, tmp_path):
     mode, service, client, work, uploads = backend
     source = tmp_path / "audio.wav"
     levels = {"short": [0.25], "multi": [0.25, 0, -0.25], "silence": [0], "unavailable": [-0.25]}
-    sf.write(source, np.repeat(levels[case], 16000).astype("float32"), 16000)
+    if case == "noise":
+        samples = np.random.default_rng(103).uniform(-0.05, 0.05, 16000)
+    else:
+        samples = np.repeat(levels[case], 16000).astype("float32")
+    sf.write(source, samples, 16000)
     options = {"language": "zh-CN", "with_words": case != "short", "diarize": case == "unavailable"}
     result = _submit(entry, service, client, source, options, work, uploads)
 

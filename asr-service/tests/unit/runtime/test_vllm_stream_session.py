@@ -74,6 +74,9 @@ class _MockEngine:
         self.feeds = 0
         self.new_states = 0
 
+    def new_speech_detector(self):
+        return lambda samples: samples.max() > 0.1
+
     def new_state(self, language=None, chunk_size_sec=None):
         self.new_states += 1
         return SimpleNamespace(text="", language=language or "Chinese",
@@ -196,6 +199,67 @@ def test_feed_audio_silence_only_no_segment():
     msgs = asyncio.run(run())
     assert msgs == []                             # 全静音不起句、不解码
     assert eng.new_states == 0 and eng.feeds == 0
+
+
+@pytest.mark.parametrize("boundary", ["stop", "silence", "configure"])
+async def test_noise_never_emits_partial_or_final_and_next_speech_is_intact(boundary):
+    eng = _MockEngine()
+    backend, session = _make_session(eng, end_silence_ms=200, max_utterance_sec=1)
+    try:
+        session.configure({"language": "en"})
+        noise = np.random.default_rng(103).integers(-1600, 1601, 320, dtype="<i2").tobytes()
+        for _ in range(60):
+            assert not await _collect(session.feed_audio(noise))
+        start = 1200
+        if boundary == "silence":
+            assert not await _collect(session.feed_audio(_silence()))
+            start += 200
+        elif boundary == "configure":
+            session.configure({})
+            start = 0
+        else:
+            assert not await _collect(session.flush())
+        assert eng.new_states == eng.feeds == 0
+        assert await _collect(session.feed_audio(_voice()))
+        final, = await _collect(session.flush())
+        assert (final["seg_id"], final["start"], final["end"]) == (0, start, start + 200)
+    finally:
+        backend.shutdown()
+
+
+async def test_speech_confirmation_replays_onset_once():
+    from unittest.mock import Mock
+
+    eng = _MockEngine()
+    eng.feed = Mock(wraps=eng.feed)
+    backend, session = _make_session(eng)
+    try:
+        onset = _pcm16_bytes(0.05, 100)
+        assert not await _collect(session.feed_audio(onset))
+        assert await _collect(session.feed_audio(_voice()))
+        np.testing.assert_allclose(eng.feed.call_args.args[0],
+                                   np.frombuffer(onset + _voice(), "<i2") / 32768)
+        final, = await _collect(session.flush())
+        assert (final["start"], final["end"]) == (0, 300)
+    finally:
+        backend.shutdown()
+
+
+async def test_long_noise_retains_only_half_a_second_and_counts_fractional_packets():
+    from unittest.mock import Mock
+
+    eng = _MockEngine()
+    eng.feed = Mock(wraps=eng.feed)
+    backend, session = _make_session(eng)
+    try:
+        for _ in range(100):
+            assert not await _collect(session.feed_audio(_pcm16_bytes(0.05, 11)[:322]))  # 每包 161 个样本
+        assert await _collect(session.feed_audio(_voice()))
+        assert eng.feed.call_args.args[0].size == 11200
+        final, = await _collect(session.flush())
+        assert (final["start"], final["end"]) == (506, 1206)
+    finally:
+        backend.shutdown()
 
 
 # ─── VllmStreamBackend ───

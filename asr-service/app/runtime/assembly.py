@@ -217,12 +217,15 @@ def load_offline(args):
 
         native = models.asr.capabilities
         remote = models.backend == "remote"
+        vad = models.vad.source if models.vad else None
+        if vllm:
+            vad = "silero+energy" if models.vad else "silero"
         capabilities = {
             "mode": cfg.SERVE_MODE,
             "offline_api": native.offline,
             "languages_auto": not remote,
             "features": feature_sources(
-                vad=models.vad.source if models.vad else None,
+                vad=vad,
                 punctuation=native.punctuation, restore=models.punc is not None,
                 word_timestamps=native.word_timestamps or (None if remote else False),
                 align=models.aligner is not None or (vllm and native.word_timestamps),

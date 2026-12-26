@@ -39,6 +39,9 @@ def run(http, service, args):
     feature = caps["features"]["word_timestamps"]
     assert feature["native"] == aligned and feature["auxiliary"] == ("aligner" if aligned else None)
     assert caps["stream"]["word_timestamps"] == (args.mode == "standard" and aligned)
+    if args.mode == "vllm":
+        vad = {"native": False, "auxiliary": "silero+energy", "can_disable": False}
+        assert caps["features"]["vad"] == caps["stream"]["features"]["vad"] == vad
     if service:
         assert all(caps[k] == v for k, v in service.capabilities.items())
 
@@ -47,14 +50,13 @@ def run(http, service, args):
 
     report = {}
     for name, sample in samples.items():
-        if not service and not sample["turns"]:
-            continue  # 静音和纯噪声用 standard 四入口对照，vLLM 沿用 S6 单独观察。
+        silent = not sample["turns"]
         path = args.audio / f"{name}.wav"
         assert hashlib.sha256(path.read_bytes()).hexdigest() == sample["sha256"], name
         reference = metrics[name]["candidate"]
-        # vLLM 完整装配对所有有声样本分别验证词时间开关。故障组用短句验证提示。
+        # 纯静音、纯噪声在对齐器不可用时也不应产生正文或缺项提示。
         requested = [True] if service else [False]
-        if not service and (aligned or name == "short"):
+        if not service and (aligned or name == "short" or silent):
             requested.append(True)
         for words in requested:
             case = f"{name}/words={words}"
@@ -78,13 +80,16 @@ def run(http, service, args):
             assert result["align_enabled"] == caps["word_timestamps"], case
             if args.mode == "vllm":
                 assert result["full_text"] == "".join(s["text"] for s in result["segments"]), case
-            expected_warnings = ["with_words"] if words and not aligned else []
+            expected_warnings = ["with_words"] if words and not aligned and not silent else []
             assert result.get("warnings", []) == expected_warnings, case
             # S7 的完整性检查要求无告警。权重故障用例已单独核对该提示。
             row = dict(result=dict(result, warnings=[]), client_s=round(elapsed, 3))
             measured = measure(name, sample, row, with_words=words and aligned)
             assert not measured["issues"] and not measured["collapsed"], (case, measured)
-            assert result["speakers"] == list(dict.fromkeys(measured["turns"])), case
+            if silent:
+                assert result["full_text"] == "" and result["segments"] == [] and not result.get("speakers"), case
+            else:
+                assert result["speakers"] == list(dict.fromkeys(measured["turns"])), case
             for key in ("errors", "wrong_turns", "missing", "missed_switches", "extra_switches"):
                 assert measured[key] <= reference[key], (case, key, measured[key], reference[key])
             report[case] = dict(measured, warnings=expected_warnings)

@@ -16,7 +16,7 @@ def test_direct_and_queued_results(mode, tmp_path, make_wav, tm_factory, monkeyp
 
     monkeypatch.chdir(tmp_path)
     source = Path(make_wav())
-    engine = SimpleNamespace(capabilities=BackendCapabilities(),
+    engine = SimpleNamespace(capabilities=BackendCapabilities(), new_speech_detector=lambda: lambda x: True,
                              transcribe=Mock(return_value=ASRResult("你好。")))
     if mode == "standard":
         run = ASRPipeline(engine, SimpleNamespace(detect=lambda path: [(0, 2000)]),
@@ -44,7 +44,7 @@ def test_identification_option_warns_when_request_skips_identification(mode, opt
     from app.pipeline.asr_pipeline import ASRPipeline
     from app.runtime.vllm_offline import run_vllm_offline
 
-    engine = SimpleNamespace(capabilities=BackendCapabilities(),
+    engine = SimpleNamespace(capabilities=BackendCapabilities(), new_speech_detector=lambda: lambda x: False,
                              transcribe=Mock(return_value=ASRResult("")))
     service = Mock()
     components = {"speaker_engine": Mock(), "speaker_service": service}

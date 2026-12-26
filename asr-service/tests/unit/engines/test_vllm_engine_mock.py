@@ -98,3 +98,20 @@ def test_infer_batch_size_default_bounded():
     """对齐/ASR 批大小默认有界（4，非 -1）：防长音频把全部 180s 块一次对齐致 OOM。"""
     assert VLLMASREngine()._infer_batch_size == 4
     assert VLLMASREngine(infer_batch_size=1)._infer_batch_size == 1
+
+
+def test_speech_detectors_isolate_partial_frames_and_reject_spikes():
+    from unittest.mock import Mock
+
+    engine = _engine_with_model()
+    engine._speech_model = Mock(side_effect=lambda frame, sr: frame[0])
+    first, second = engine.new_speech_detector(), engine.new_speech_detector()
+    speech = np.ones(512, np.float32)
+    assert not first(speech[:320])
+    assert not second(speech)
+    assert not first(speech[320:])
+    assert not second(speech * 0)
+    assert first(speech)
+    assert not second(speech)
+    assert second(speech)
+    engine._speech_model.assert_not_called()

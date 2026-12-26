@@ -16,6 +16,8 @@ from tempfile import TemporaryDirectory
 import os
 import re
 
+import soundfile as sf
+
 from app import config as cfg
 from app.pipeline.offline_auxiliary import diarize_audio, finish_result, label_speakers
 from app.pipeline.audio_preprocessor import convert_to_wav, get_audio_duration
@@ -24,6 +26,17 @@ from app.pipeline.sentence_segmenter import chunk_separator, has_sentence_punctu
 from app.utils.result_parser import extract_words
 
 logger = logging.getLogger(__name__)
+
+
+def _has_speech(engine, blocks, cancelled):
+    """只检查是否有人声，命中即停。保留原音频供切块、对齐和说话人分离。"""
+    detect = engine.new_speech_detector()
+    for block in blocks:
+        if detect(block):
+            return True
+        if cancelled and cancelled():
+            break
+    return False
 
 
 def run_vllm_offline(engine, audio_path, *, language=None, options=None, identify_speakers=False,
@@ -60,10 +73,15 @@ def run_vllm_offline(engine, audio_path, *, language=None, options=None, identif
 
         if progress_callback:
             progress_callback(0.1)
+        # 强制指定语言时，模型可能在纯噪声上生成正文。先按秒检查，避免启动说话人和对齐模型。
+        with sf.SoundFile(wav_path) as source:
+            speech = _has_speech(engine, source.blocks(blocksize=16000, dtype="float32"), cancelled)
+        if cancelled and cancelled():
+            return _result([], "", language, engine, warnings)
         want_words = with_words and engine.capabilities.word_timestamps
         diar = None
         cuts = []
-        if speaker_enabled and diarize:
+        if speech and speaker_enabled and diarize:
             # 换人停顿中点切块，保留所有采样。词时间相对每轮音频对齐，避免跨轮漂移。
             diar, spans = _diarize(speaker_engine, energy_vad, wav_path, duration, settings, cancelled)
             if cancelled and cancelled():
@@ -77,7 +95,8 @@ def run_vllm_offline(engine, audio_path, *, language=None, options=None, identif
                     previous, previous_end = label, end
         # 长音频按静音切块逐块转写：转写阶段 0.1→0.85 逐块报进度 + 块间查取消 + 压峰值显存
         transcribed = _transcribe_progressive(
-            engine, wav_path, duration, language, want_words, progress_callback, cancelled, settings, cuts)
+            engine, wav_path, duration, language, want_words, progress_callback, cancelled, settings, cuts
+        ) if speech else []
         if transcribed is None:                       # 转写途中取消
             return _result([], "", language, engine, warnings)
         transcribed = [c for c in transcribed if c["text"].strip()]
@@ -183,7 +202,6 @@ def _transcribe_progressive(engine, wav_path, duration, language, want_words,
     返回带绝对时间的识别块，途中取消返回 None。换人切点以秒计，超长轮次仍按
     engine.split_chunks 切分。词时间戳按块 offset 归到绝对时间。
     """
-    import soundfile as sf
     chunk_sec = float(settings.VLLM_OFFLINE_CHUNK_SEC)
     wav, sr = sf.read(wav_path, dtype="float32")
     if wav.ndim > 1:                                  # 兜底：多声道取均值（阶段0已单声道）
@@ -211,6 +229,15 @@ def _transcribe_progressive(engine, wav_path, duration, language, want_words,
     for i, (cwav, offset) in enumerate(chunks):
         if cancelled and cancelled():
             return None
+        progress = round(_PROGRESS_TRANSCRIBE_LO + span * (i + 1) / total, 3)
+        if total > 1:
+            speech = _has_speech(engine, (cwav[j:j + sr] for j in range(0, len(cwav), sr)), cancelled)
+            if cancelled and cancelled():
+                return None
+            if not speech:
+                if progress_callback:
+                    progress_callback(progress)
+                continue
         audio = (cwav, sr)
         try:
             results = engine.transcribe(audio, language=language, with_words=want_words, chunk_id=str(i))
@@ -233,7 +260,7 @@ def _transcribe_progressive(engine, wav_path, duration, language, want_words,
         transcribed.append({"text": text, "start": float(offset), "end": end,
                             "words": words, "language": results.language})
         if progress_callback:
-            progress_callback(round(_PROGRESS_TRANSCRIBE_LO + span * (i + 1) / total, 3))
+            progress_callback(progress)
     return transcribed
 
 

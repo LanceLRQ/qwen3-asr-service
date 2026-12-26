@@ -15,6 +15,8 @@ import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+import numpy as np
+
 from app.engines.asr_result import TranscriptionError
 from app.runtime.capabilities import feature_sources, ignored_incremental_option
 from app.utils.audio_resampler import pcm_bytes_to_array, resample_to_16k
@@ -97,9 +99,14 @@ class VllmStreamSession:
         self.state = None                      # 当前句流式状态（None=无活动句）
         self.seg_id = 0
         self._seg_start_ms = None
-        self._total_ms = 0                     # 会话累计音频时长（ms）
+        self._total_samples = 0
         self._utt_samples = 0                  # 当前句已喂样本数
         self._last_partial = ""
+        self._reset_endpoint()
+
+    @property
+    def _total_ms(self):
+        return self._total_samples * 1000 // _TARGET_SR
 
     def configure(self, cfg_msg: dict) -> list:
         cfg_msg = cfg_msg or {}
@@ -119,11 +126,11 @@ class VllmStreamSession:
         if css is not None:                    # 会话级覆盖（D6），越界抛 ValueError → invalid_config
             self._chunk_size_sec = coerce_num_in_range(css, CHUNK_SIZE_SEC_RANGE, "chunk_size_sec")
         # 重置会话态
-        self._endpointer.reset()
+        self._reset_endpoint()
         self.state = None
         self.seg_id = 0
         self._seg_start_ms = None
-        self._total_ms = 0
+        self._total_samples = 0
         self._utt_samples = 0
         self._last_partial = ""
         warnings = [k for k in _UNSUPPORTED_KEYS if ignored_incremental_option(k, cfg_msg.get(k))]
@@ -138,6 +145,11 @@ class VllmStreamSession:
             return await loop.run_in_executor(self._executor, fn, *args)
         except Exception as exc:
             raise TranscriptionError("vLLM 实时转写失败") from exc
+
+    def _reset_endpoint(self):
+        self._endpointer.reset()
+        self._detector = None
+        self._onset = np.empty(0, dtype=np.float32)
 
     async def _begin_segment(self, start_ms):
         self._seg_start_ms = start_ms
@@ -156,7 +168,7 @@ class VllmStreamSession:
         self._utt_samples = 0
         self._last_partial = ""
         # commit 和强制截断都结束本句。等下一帧有声输入再建状态。
-        self._endpointer.reset()
+        self._reset_endpoint()
         return msg
 
     async def feed_audio(self, pcm_bytes):
@@ -165,12 +177,26 @@ class VllmStreamSession:
             return
         if self.audio_fs != _TARGET_SR:
             arr = await self._in_thread(resample_to_16k, arr, self.audio_fs)
-        dur_ms = int(arr.size * 1000 / _TARGET_SR)
-        events = self._endpointer.process(arr, frame_ms=dur_ms)
+        start_sample = self._total_samples
+        self._total_samples += arr.size
+        events = self._endpointer.process(arr, frame_ms=self._total_ms - start_sample * 1000 // _TARGET_SR)
 
-        # 句开始：先建状态，使本帧即进入新句
-        if self.state is None and any(e["type"] == "start" for e in events):
-            await self._begin_segment(self._total_ms)
+        # 能量越线只产生候选句。确认有人声后回放最多半秒句首，不让噪声产生 partial。
+        if self.state is None:
+            if not self._endpointer.in_speech:
+                if self._detector is not None:
+                    self._reset_endpoint()
+                return
+            if self._detector is None:
+                self._detector = await self._in_thread(self._engine.new_speech_detector)
+            if not await self._in_thread(self._detector, arr):
+                self._onset = np.concatenate((self._onset, arr))[-_TARGET_SR // 2:].copy()
+                return
+            start = (start_sample - self._onset.size) * 1000 // _TARGET_SR
+            arr = np.concatenate((self._onset, arr))
+            self._detector = None
+            self._onset = np.empty(0, dtype=np.float32)
+            await self._begin_segment(start)
 
         # 句内：喂本帧，文本变化则发 partial
         if self.state is not None:
@@ -180,8 +206,6 @@ class VllmStreamSession:
             if text and text != self._last_partial:
                 self._last_partial = text
                 yield {"type": "partial", "seg_id": self.seg_id, "text": text}
-
-        self._total_ms += dur_ms
 
         # 句尾：能量端点判停 → final
         if self.state is not None and any(e["type"] == "end" for e in events):
@@ -195,6 +219,8 @@ class VllmStreamSession:
         """收到 stop：冲刷未闭合句出 final。"""
         if self.state is not None:
             yield await self._finish_segment(self._total_ms)
+        else:
+            self._reset_endpoint()
 
 
 class VllmStreamBackend:
@@ -220,7 +246,7 @@ class VllmStreamBackend:
         self._active = 0
         self._count_lock = threading.Lock()
         self.capabilities = {
-            "features": feature_sources(vad="energy", punctuation=True, word_timestamps=False,
+            "features": feature_sources(vad="silero+energy", punctuation=True, word_timestamps=False,
                                         partial=engine.capabilities.realtime_incremental),
             "partial_results": engine.capabilities.realtime_incremental,
             "word_timestamps": False,

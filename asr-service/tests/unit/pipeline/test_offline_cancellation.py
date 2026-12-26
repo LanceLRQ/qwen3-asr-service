@@ -45,6 +45,7 @@ def test_cancel_does_not_start_next_stage(mode, stage, monkeypatch, make_wav):
     monkeypatch.setattr(cfg, "VLLM_OFFLINE_CHUNK_SEC", 1)
     # vLLM 先确定换人停顿，再按轮转写。standard 仍在整段识别后分离。
     engine = SimpleNamespace(capabilities=BackendCapabilities(word_timestamps=mode == "vllm"),
+                             new_speech_detector=lambda: lambda x: True,
                              split_chunks=Mock(return_value=[]),
                              transcribe=Mock(return_value=ASRResult("你好。")))
     spans = [(0, 1000), (1000, 2000)]
