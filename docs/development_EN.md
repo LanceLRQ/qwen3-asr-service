@@ -107,6 +107,8 @@ Add **runtime** deps to `requirements.txt` (e.g. `httpx` for the compat DashScop
 
 ## 3. Running tests
 
+For GPU tests, use the [cross-stage regression guide](baselines/README.md). It covers all four offline entry points, diarization without word timing and aligner load failures. Use the pinned commits to reproduce historical assertions.
+
 ```bash
 cd asr-service
 venv/bin/python -m pytest tests/unit -q              # all unit tests

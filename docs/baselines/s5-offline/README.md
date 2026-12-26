@@ -35,7 +35,9 @@
 
 ## 复现
 
-从仓库根目录进入 `asr-service`。将下列命令中的 `D` 和临时测试密钥提供给另一终端。只在隔离的回环测试服务中使用 `--compat-fetch-allow-private`，供 DashScope SDK 获取本机样本。
+此处复现 S5 的 `d7a7be7845755e9255954eeeaeca9f5f2f4da35e`。脚本保留当时的 `with_punc` 提示和说话人预期。请按[历史复现步骤](../README.md#历史复现)准备同版本服务与客户端，再从该版本根目录运行下列命令。验证新代码请用[当前分支回归](../README.md#当前分支回归)。
+
+将下列命令中的 `D` 和临时测试密钥提供给另一终端。只在隔离的回环测试服务中使用 `--compat-fetch-allow-private`，供 DashScope SDK 获取本机样本。
 
 ```bash
 cd asr-service

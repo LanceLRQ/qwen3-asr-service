@@ -41,7 +41,7 @@ def edits(ref, hyp):
     return diff[::-1]
 
 
-def measure(name, sample, row):
+def measure(name, sample, row, *, with_words=True):
     zh = name.startswith("zh-")
     result = row["result"]
     turns = sample["turns"]
@@ -57,7 +57,9 @@ def measure(name, sample, row):
         if not (math.isfinite(s["start"]) and math.isfinite(s["end"])
                 and end <= s["start"] <= s["end"] <= round(sample["seconds"], 3)):
             issues.append([i, "segment"])
-        if not valid_words(s["text"], s.get("words"), s["start"], s["end"]):
+        words_ok = (valid_words(s["text"], s.get("words"), s["start"], s["end"])
+                    if with_words else "words" not in s)
+        if not words_ok:
             issues.append([i, "words"])
         if not s.get("speaker"):
             issues.append([i, "speaker"])

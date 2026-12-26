@@ -107,6 +107,8 @@ venv/bin/python -m pip install -r requirements-test.txt   # 测试
 
 ## 3. 运行测试
 
+真机验证请用[跨阶段回归](baselines/README.md)。该入口核对四种调用方式、无词时间的说话人分离和对齐器加载失败。复现旧断言时使用对应的历史提交。
+
 ```bash
 cd asr-service
 venv/bin/python -m pytest tests/unit -q              # 全部单元测试
