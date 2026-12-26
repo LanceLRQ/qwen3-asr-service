@@ -276,14 +276,30 @@ def _split_chunk_pieces(chunk, long_pause):
 
     positions = _word_positions(text, words) if words else None
 
-    cuts = set(sentence_cuts(text))
-    if words and positions:
-        for wi in range(len(words) - 1):
-            if (words[wi + 1]["start"] - words[wi]["end"]) >= long_pause:
-                cuts.add(positions[wi + 1])          # 长词间隙：在后一词起始处切
-    cuts = sorted(c for c in cuts if 0 < c < n)      # 排除块末切点（块末单独处理）
+    if words:
+        # 每对相邻词之间只切一次，优先用句末标点，跳过落在词内的切点。
+        spans = []
+        start = 0
+        punctuation = sentence_cuts(text)
+        cut = next(punctuation, None)
+        for i in range(1, len(words)):
+            prev_end = positions[i - 1] + len(words[i - 1]["text"])
+            while cut is not None and cut < prev_end:
+                cut = next(punctuation, None)
+            paused = words[i]["start"] - words[i - 1]["end"] >= long_pause
+            if cut is not None and cut <= positions[i]:
+                end = cut
+            elif paused:
+                end = positions[i]
+            else:
+                continue
+            spans.append((start, end))
+            # 长停顿处沿用原先的纯空白丢弃规则，左引号等符号随下句保留。
+            start = positions[i] if paused and text[end:positions[i]].isspace() else end
+        spans.append((start, n))
+    else:
+        spans = _spans(0, n, sentence_cuts(text))
 
-    spans = _spans(0, n, cuts)
     pieces = _pieces(text, words, positions, cs, ce, spans, speaker)
     return pieces or [{"text": text, "words": words, "start": cs, "end": ce, "speaker": speaker}]
 

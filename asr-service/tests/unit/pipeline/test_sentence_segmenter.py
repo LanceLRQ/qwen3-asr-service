@@ -57,6 +57,16 @@ def test_long_word_gap_inside_chunk_splits():
     assert [s["text"] for s in segs] == ["前半", "后半"]
 
 
+def test_long_pause_keeps_s5_sentence_spacing():
+    # S5 长音频的长停顿处不保留单独的空白，短停顿处保留原有空格。
+    chunk = {"start": 0, "end": 4, "text": "First. Second. Third.",
+             "words": [_w("First", .1, .6), _w("Second", 1.6, 2), _w("Third", 2.2, 3)]}
+    parts = []
+    segments = segment_sentences([chunk], transcript_parts=parts)
+    assert [s["text"] for s in segments] == ["First.", "Second.", " Third."]
+    assert "".join(parts) == "First.Second. Third."
+
+
 def test_short_gap_does_not_split():
     chunks = [{"start": 0.0, "end": 2.0, "text": "前半"},
               {"start": 2.1, "end": 4.0, "text": "后半"}]   # gap 0.1s < 0.8，无标点
