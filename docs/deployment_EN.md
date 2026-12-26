@@ -20,7 +20,7 @@ Run `qwen-asr-demo-streaming --host 127.0.0.1 --port 8000` in the upstream Qwen 
 
 Enable each compatibility flag under test. Check `compat.realtime_partial` in `GET /v2/capabilities`. Verify a second concurrent connection is refused and a new connection succeeds after the first closes. The offline endpoint should still transcribe via its own upstream in all three cases.
 
-The [remote streaming validation](baselines/s4-upstream/README.md) records the upstream version, events for all three protocols, and the backlog test.
+The [remote streaming validation](baselines/s4-upstream/README.md) records the upstream version, events for all three protocols, and the backlog test. After a fresh demo start, the first partial may arrive after the utterance ends. Verify mid-utterance results after a speech warm-up. See the [S7 cold and warm trials](baselines/s7-acceptance/README.md).
 
 ## Table of Contents
 
@@ -180,6 +180,47 @@ docker compose -f docker/docker-compose.yml down
 
 Startup parameters, API keys, port mappings, etc. can be configured in `docker/docker-compose.yml`. See comments in the file. The CPU variant lives in `docker/docker-compose.cpu.yml`.
 
+### CPU gateway with an independent file transcription server
+
+Build from a clean checkout at the repository root. Start a server exposing `GET /v1/models` and `POST /v1/audio/transcriptions` with alias `qwen3-asr`. This example assumes an upstream listening on a host address reachable from the container, pre-staged FSMN weights and exported gateway and upstream keys (`ASR_API_KEY` and `ASR_REMOTE_API_KEY`). For another machine, use its reachable URL including `/v1`. On a shared Compose network, use the upstream service name. Loopback inside the gateway points to the gateway itself.
+
+```bash
+rev=$(git rev-parse --short=10 HEAD)
+export ASR_CPU_IMAGE="qwen-gateway:$rev-cpu" ASR_CPU_BIND=127.0.0.1:8765
+docker build -f docker/Dockerfile.cpu --build-arg APP_VERSION="dev-$rev" -t "$ASR_CPU_IMAGE" .
+run=$(mktemp -d)
+mkdir -p "$run/docker" "$run/asr-service/models/vad"
+cp docker/docker-compose.cpu.yml "$run/docker/"
+cp asr-service/config.remote.example.yaml "$run/asr-service/config.yaml"
+cp -a asr-service/models/vad/fsmn "$run/asr-service/models/vad/"
+export ASR_REMOTE_BASE_URL=http://host.docker.internal:18764/v1 MODEL_SOURCE=manual
+: "${ASR_API_KEY:?}" "${ASR_REMOTE_API_KEY:?}"
+compose="$run/docker/docker-compose.cpu.yml"
+docker compose -p qwen-gateway -f "$compose" up -d --no-build --pull never
+docker compose -p qwen-gateway -f "$compose" logs --tail=20
+curl -fsS --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:8765/v2/health
+curl -fsS http://127.0.0.1:8765/
+curl -fsS http://127.0.0.1:8765/v2/capabilities
+```
+
+The temporary directory isolates verification. For ongoing use, choose a persistent directory for configuration, models, logs and data. Once ready, check the version, `device=cpu`, `asr_backend=remote` and `stream.backend=vad-offline`. Exercise [all three clients](api/v2/transcription_EN.md) with speech. Keep the explicit image name during verification. Compose defaults to the published `latest-cpu` when unset.
+
+| Feature | Packages in the CPU image | Weights under the gateway models directory |
+|---|---|---|
+| File and whole-utterance ASR | httpx, FunASR, CPU torch and torchaudio, FFmpeg | `vad/fsmn` from `iic/speech_fsmn_vad_zh-cn-16k-common-pytorch` |
+| Offline word alignment | Qwen3ForcedAligner from qwen-asr 0.0.6 | `align/0.6b` from `Qwen/Qwen3-ForcedAligner-0.6B`, set `remote_enable_align: true` |
+| Offline diarization | CAM++, SciPy, scikit-learn | `speaker/campplus` from `iic/speech_campplus_sv_zh-cn_16k-common`, set `enable_speaker: true` |
+
+Mount only the required auxiliary weights. The gateway needs neither local ASR weights nor a GPU. Leave `model_source` out of the config to honor `MODEL_SOURCE=manual` and prevent downloads. Recreate the container after changing flags. Check `features`, actual `segments` and `warnings`. Missing alignment weights allow transcription with a `with_words` warning when requested. Check the URL, alias, listening address and both keys if discovery fails at startup. After startup an upstream authentication or connection failure produces HTTP 502 for sync calls and a `failed` task for queued calls.
+
+#### Upgrade from v2.4.2 and roll back
+
+1. Record the old image ID, configuration, mounts and environment sources. Stop the old container and back up the entire configuration and data directories, including SQLite sidecars, voiceprint templates and custom paths. Retain the original models and Compose file.
+2. Check the old OpenVINO configuration with the new image on a data copy. Switch a separate copy to the remote configuration above. Preserve authentication, task persistence and retention. Voiceprint users also need the original CAM++ weights, `enable_speaker`, `enable_speaker_db` and enrollment policy. Disable automatic enrollment without consent.
+3. Submit `POST /v1/asr` with the old client and check `GET /v1/asr/{task_id}`, `/v2/tasks?history=true` and `/v2/speakers`. After restart query both tasks and verify a match with an authorized sample. To roll back, stop the gateway, archive new data separately and restore the original image, original configuration and pre-upgrade snapshot. That snapshot excludes later writes. Keep the remote configuration separate from the old service.
+
+[Reproduction and scope](baselines/s7-acceptance/README.md) · [Pending Ascend checks](baselines/s7-acceptance/ascend.md)
+
 ### vLLM Native Streaming Image (standalone)
 
 The vLLM mode (Route A, incremental partial→final streaming plus an offline `/v2/asr` with the same contract as standard) ships as a **standalone GPU-only image** derived from the official `vllm/vllm-openai` image — not merged with the default image, so standard users don't download vLLM's heavy CUDA kernels and vllm users don't download OpenVINO/funasr. For capability differences (including the offline segmentation/punctuation/speaker trade-offs) and parameters see [Configuration: vLLM Native Streaming Mode](configuration_EN.md#vllm-native-streaming-mode-route-a).
@@ -291,7 +332,7 @@ In CPU mode, `asr_backend` is `openvino` and `vad_backend`/`punc_backend` are `o
 
 ## CPU Mode Details
 
-CPU mode uses the OpenVINO inference engine instead of PyTorch. Key features:
+This section covers local standard mode. See the CPU gateway section above for remote transcription and optional alignment.
 
 - **INT8 Quantized Models**: Significantly reduced memory usage and computation compared to FP32
 - **Pure NumPy Preprocessing**: Mel feature extraction and BPE decoding fully implemented in NumPy, no torch/transformers dependency for inference

@@ -4,6 +4,18 @@
 
 离线短音频可同步取得结果，长音频建议提交任务，便于查询进度和取消。调用方选择入口，服务不会根据音频长度切换。实时转写使用 WebSocket，逐句返回。
 
+## CPU 网关调用示例
+
+按[部署说明](../../deployment.md)启动 remote 网关，从仓库根目录运行。客户端用 Python 3.11+、httpx 和 websockets 15 或 16。鉴权时只给客户端设置 `ASR_API_KEY`。默认请求 `http://127.0.0.1:8765`，可加 `--url` 和 `--language en`。
+
+```bash
+python asr-service/examples/gateway.py sync short.wav
+python asr-service/examples/gateway.py task long.wav
+python asr-service/examples/gateway.py sentence short.wav
+```
+
+同步示例直接打印结果，任务示例等待结束后打印结果。整句示例需要 16 kHz 单声道 PCM16 WAV，按实时速度发送，结尾发 `stop` 并等待 `session.closed`。每句只返回 `final`。增量需要独立的 streaming 服务和 `remote_stream_url`，每实例限一个会话。远端实时不提供词时间和说话人，原生显式请求会收到 `params_ignored`。离线按返回的 `warnings` 核对降级。
+
 ## 目录
 
 - [同步转写 `POST /v2/asr/sync`](#同步转写)

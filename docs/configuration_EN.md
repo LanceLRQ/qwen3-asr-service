@@ -31,14 +31,14 @@ All parameters are passed through `bash start.sh <args>`. Config-file key = long
 | Parameter | Values | Default | Description |
 |-----------|--------|---------|-------------|
 | `--serve-mode` | `standard` / `vllm` / `remote` | `standard` | Serving mode; `vllm` = vLLM native streaming (GPU-only, partial→final realtime + offline `/v2/asr`) |
-| `--remote-base-url` | API URL | Unset | Required in remote mode. The offline server exposes its API under this base, e.g. `http://offline:8001/v1`. |
+| `--remote-base-url` | API URL | Unset | Required in remote mode. Set the offline base URL, e.g. `http://offline:8001/v1`, here or through `ASR_REMOTE_BASE_URL`. |
 | `--remote-model` | Alias | `qwen3-asr` | `/models` confirms the alias only. Check language support, timestamps and streaming separately. |
 | `--remote-word-timestamps` / `--no-remote-word-timestamps` | Boolean | Disabled | YAML `remote_word_timestamps`. Enable only for a verified `verbose_json` upstream with word granularity and chunk-relative seconds. `with_words=false` skips the request for timestamps and local alignment. |
 | `--remote-enable-align` / `--no-remote-align` | Boolean | Disabled | YAML `remote_enable_align`. Locally align offline chunks with missing or invalid words when a supported language is available. This does not add words to remote realtime sessions. |
 | `--remote-stream-url` | HTTP(S) origin | Unset | YAML key `remote_stream_url`. With `--enable-stream`, select a separate qwen-asr-demo-streaming server, e.g. `http://demo:8000`. Omit for whole-utterance VAD. |
 | `--device` | `auto` / `cuda` / `cpu` | `auto` | Device; `auto` detects (≥6GB VRAM → 1.7B, 4–6GB → 0.6B, <4GB disables alignment, no GPU falls back to CPU/OpenVINO) |
 | `--model-size` | `0.6b` / `1.7b` | Auto by VRAM | ASR model size |
-| `--enable-align` / `--no-align` | - | Enabled | Alignment model (word-level timestamps); force-disabled in CPU mode |
+| `--enable-align` / `--no-align` | - | Enabled | Disabled for local CPU inference in standard mode. For a remote CPU gateway use `remote_enable_align` |
 | `--use-punc` / `--no-punc` | - | Disabled | Load CT-Transformer for missing punctuation in standard or remote whole-utterance processing. Disabling restoration preserves model punctuation. |
 | `--model-source` | `modelscope` / `huggingface` | `modelscope` | Model download source |
 
@@ -225,9 +225,11 @@ bash start.sh --no-config
 | Variable | Config Key | Description |
 |----------|------------|-------------|
 | `ASR_API_KEY` | `api_key` | API key; lower priority than the config file and CLI (`api_key: ""` in the config file also overrides it — remove that line to use the env var) |
-| `MODEL_SOURCE` | `model_source` | Model download source |
+| `ASR_REMOTE_BASE_URL` | `remote_base_url` | File transcription base URL including `/v1`. Use an address reachable inside the container |
+| `ASR_REMOTE_API_KEY` | `remote_api_key` | Upstream Bearer key. Keep it separate from inbound authentication |
+| `MODEL_SOURCE` | `model_source` | Model download source. Set the environment variable to `manual` and omit the config key to use only local weights |
 
-Empty environment variables are treated as unset.
+Empty environment variables are treated as unset. The gateway sample `asr-service/config.remote.example.yaml` omits the base URL and keys so environment values take effect. CPU Compose also reads `ASR_CPU_IMAGE` (default `lancelrq/qwen3-asr-service:latest-cpu`) and `ASR_CPU_BIND` (default `8765`, e.g. `127.0.0.1:8765`). See [build, mounts and rollback](deployment_EN.md).
 
 ## Offline Task Persistence (tasks.db)
 

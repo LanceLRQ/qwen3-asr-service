@@ -4,6 +4,18 @@
 
 Use direct transcription for short clips or submit a task for long recordings to track progress and request cancellation. The caller selects the endpoint regardless of duration. Real-time transcription uses WebSocket and returns sentences as they finish.
 
+## CPU gateway client examples
+
+Start the remote gateway using the [deployment guide](../../deployment_EN.md). Run these examples at the repository root with Python 3.11+, httpx and websockets 15 or 16. The client uses only `ASR_API_KEY` for authentication. The default URL is `http://127.0.0.1:8765`. Use `--url` to change it or `--language en` for English.
+
+```bash
+python asr-service/examples/gateway.py sync short.wav
+python asr-service/examples/gateway.py task long.wav
+python asr-service/examples/gateway.py sentence short.wav
+```
+
+Sync prints the response directly. Task mode polls until completion and prints the result. Sentence mode streams a 16 kHz mono PCM16 WAV at real-time speed, sends `stop` and waits for `session.closed`. Expect one `final` per utterance. Incremental results require a separate streaming service and `remote_stream_url`, with one active session per instance. Remote realtime has no word timestamps or speaker labels. Explicit requests on the native protocol receive `params_ignored`. Check offline `warnings` for missing features.
+
 ## Table of Contents
 
 - [Synchronous Transcription `POST /v2/asr/sync`](#synchronous-transcription)

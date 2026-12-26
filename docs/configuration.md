@@ -31,14 +31,14 @@
 | 参数 | 取值 | 默认值 | 说明 |
 |------|------|--------|------|
 | `--serve-mode` | `standard` / `vllm` / `remote` | `standard` | 运行模式；`vllm`=vLLM 原生流式（GPU 专用，partial→final 实时 + 离线 `/v2/asr`） |
-| `--remote-base-url` | API 基址 | 未设置 | remote 必填，指向离线服务，例如 `http://offline:8001/v1`。 |
+| `--remote-base-url` | API 基址 | 未设置 | remote 必填，指向离线服务，例如 `http://offline:8001/v1`。可通过 `ASR_REMOTE_BASE_URL` 提供。 |
 | `--remote-model` | 模型别名 | `qwen3-asr` | `/models` 只能确认别名。需分别确认语种、词时间和增量能力。 |
 | `--remote-word-timestamps` / `--no-remote-word-timestamps` | 布尔 | 关闭 | YAML 键为 `remote_word_timestamps`。仅在确认上游支持 `verbose_json`、word 粒度和片段相对秒数后开启。请求 `with_words=false` 时不向上游索取词时间，跳过本地对齐。 |
 | `--remote-enable-align` / `--no-remote-align` | 布尔 | 关闭 | YAML 键为 `remote_enable_align`。远端离线转写缺词或词时间无效时，按支持的语种在本地补齐。远端实时仍不提供词时间。 |
 | `--remote-stream-url` | HTTP(S) origin | 未设置 | YAML 键为 `remote_stream_url`。开启实时后使用独立的 qwen-asr-demo-streaming 服务，例如 `http://demo:8000`。省略时使用 VAD 整句转写。 |
 | `--device` | `auto` / `cuda` / `cpu` | `auto` | 运行设备，`auto` 自动检测（≥6GB 显存选 1.7B，4–6GB 选 0.6B，<4GB 关对齐，无 GPU 回退 CPU/OpenVINO） |
 | `--model-size` | `0.6b` / `1.7b` | 按显存自动选择 | ASR 模型大小 |
-| `--enable-align` / `--no-align` | - | 开启 | 对齐模型（单词级时间戳）；CPU 模式强制关闭 |
+| `--enable-align` / `--no-align` | - | 开启 | standard 本地 CPU 模式强制关闭。远端 CPU 网关用 `remote_enable_align` |
 | `--use-punc` / `--no-punc` | - | 关闭 | 在 standard、remote 的离线和整句处理中加载 CT-Transformer，按块补齐。关闭恢复仍保留模型原有标点。 |
 | `--model-source` | `modelscope` / `huggingface` | `modelscope` | 模型下载源（国内推荐 modelscope） |
 
@@ -236,9 +236,11 @@ bash start.sh --no-config
 | 变量 | 对应配置键 | 说明 |
 |------|-----------|------|
 | `ASR_API_KEY` | `api_key` | API 密钥；优先级低于配置文件与命令行（配置文件中 `api_key: ""` 也会覆盖它——想用环境变量请删除该行） |
-| `MODEL_SOURCE` | `model_source` | 模型下载源 |
+| `ASR_REMOTE_BASE_URL` | `remote_base_url` | 上游文件转写基址，含 `/v1`。容器内使用可达的服务名或主机地址 |
+| `ASR_REMOTE_API_KEY` | `remote_api_key` | 网关请求上游时使用的 Bearer 密钥，与入站密钥分开 |
+| `MODEL_SOURCE` | `model_source` | 模型下载源。环境变量设为 `manual` 并省略配置键时只读本地权重 |
 
-空值环境变量视为未设置。
+空值环境变量视为未设置。使用 `asr-service/config.remote.example.yaml` 时，文件内不写基址和密钥，避免覆盖环境变量。CPU Compose 另读取 `ASR_CPU_IMAGE`（默认 `lancelrq/qwen3-asr-service:latest-cpu`）和 `ASR_CPU_BIND`（默认 `8765`，可设为 `127.0.0.1:8765`）。[构建、挂载和回退](deployment.md)
 
 ## 离线任务持久化（tasks.db）
 
