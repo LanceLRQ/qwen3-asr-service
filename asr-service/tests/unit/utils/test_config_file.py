@@ -15,6 +15,8 @@ def service_root(tmp_path, monkeypatch):
     monkeypatch.setattr(cf, "SERVICE_ROOT", str(tmp_path))
     monkeypatch.delenv("MODEL_SOURCE", raising=False)
     monkeypatch.delenv("ASR_API_KEY", raising=False)
+    monkeypatch.delenv("ASR_REMOTE_BASE_URL", raising=False)
+    monkeypatch.delenv("ASR_REMOTE_API_KEY", raising=False)
     saved = cfg.CONFIG_FILE
     yield tmp_path
     cfg.CONFIG_FILE = saved
@@ -174,6 +176,18 @@ def test_merge_env_over_defaults(service_root, monkeypatch):
     merged = cf.merge_runtime_config(_ns(no_config=True))
     assert merged.model_source == "huggingface"
     assert merged.api_key == "env-secret"
+
+
+def test_remote_gateway_env_and_overrides(service_root, monkeypatch):
+    monkeypatch.setenv("ASR_REMOTE_BASE_URL", "http://upstream:8000/v1")
+    monkeypatch.setenv("ASR_REMOTE_API_KEY", "upstream-secret")
+    monkeypatch.setenv("ASR_API_KEY", "client-secret")
+    merged = cf.merge_runtime_config(_ns(no_config=True))
+    assert merged.remote_base_url == "http://upstream:8000/v1"
+    assert merged.remote_api_key == "upstream-secret" and merged.api_key == "client-secret"
+    _write(service_root, "remote_base_url: http://file/v1\n")
+    assert cf.merge_runtime_config(_ns()).remote_base_url == "http://file/v1"
+    assert cf.merge_runtime_config(_ns(remote_base_url="http://cli/v1")).remote_base_url == "http://cli/v1"
 
 
 def test_merge_file_over_env(service_root, monkeypatch):

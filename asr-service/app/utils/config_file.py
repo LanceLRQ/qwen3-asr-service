@@ -1,6 +1,6 @@
 """YAML 配置文件：自动发现 / 引导生成 / 校验 / 优先级合并。
 
-优先级链（低→高）：schema 默认值 < 环境变量(ASR_API_KEY/MODEL_SOURCE) < 配置文件 < CLI 显式参数。
+优先级链（低→高）：schema 默认值 < 环境变量(ASR_API_KEY/ASR_REMOTE_BASE_URL/ASR_REMOTE_API_KEY/MODEL_SOURCE) < 配置文件 < CLI 显式参数。
 仅支持 YAML（config.yaml / config.yml）；键名 = CLI 长参数横线转下划线，扁平结构。
 设计文档：docs/plan/features/20260604_config_file/config-file-design.md §3
 """
@@ -304,6 +304,9 @@ def merge_runtime_config(cli_ns: argparse.Namespace) -> argparse.Namespace:
     if env_api_key:
         merged["api_key"] = env_api_key
 
+    env_remote_url = os.environ.get("ASR_REMOTE_BASE_URL")
+    if env_remote_url:
+        merged["remote_base_url"] = env_remote_url
     env_remote_key = os.environ.get("ASR_REMOTE_API_KEY")
     if env_remote_key:
         merged["remote_api_key"] = env_remote_key
