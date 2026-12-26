@@ -130,6 +130,8 @@ Response (completed):
 | `punc_enabled` | Local restoration is loaded in standard or remote mode, or vLLM supplies native punctuation. Text can already contain punctuation even when this flag is false. |
 | `warnings` | Optional list of unique option names. `with_words`, `with_punc` or `diarize` can indicate unavailable output or a failed step. Check the [loaded components](basics_EN.md#choosing-capabilities-by-mode) and individual segments. A voiceprint miss keeps anonymous labels. Both voiceprint thresholds use the existing `speaker_id_threshold/margin` warning. |
 
+For partial recognition failures in standard mode, `warnings` includes `asr`. Failed segments retain their time range and `[识别失败]` marker. Only recognized speech appears in `full_text`. An error with no usable transcript fails the task or returns HTTP 500 on the synchronous endpoint. Silence still succeeds with an empty result.
+
 With speaker diarization enabled (`enable_speaker`), `result` gains the following fields (absent when disabled; semantics in [Speaker Management](speakers_EN.md#speaker-diarization--voiceprint-identification)):
 
 - `segments[].speaker`: anonymous label `A`/`B`/`C`… in order of first appearance. A sentence without an overlapping speaker window has no label. If a sentence of positive duration lacks a label, `warnings` includes `diarize` and other labels remain intact. A zero-duration sentence alone cannot trigger this warning because it has no overlap to vote on.

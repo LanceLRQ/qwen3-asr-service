@@ -183,3 +183,71 @@ def test_auxiliary_failures_per_entry(entry, case, tmp_path, make_wav, monkeypat
     for seg in result["segments"]:
         assert ("words" in seg) is (active and "with_words" not in failed)
         assert ("speaker" in seg) is (active and "diarize" not in failed)
+
+
+@pytest.mark.parametrize("entry", ["python", "python-task", "http", "http-task", "openai", "gateway"])
+def test_all_chunks_failed_is_not_silence(entry, make_client, make_wav, tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from app.api.compat import openai_routes
+    from app.api.compat.errors import register_compat_exception_handlers
+    from app.engines.asr_result import TranscriptionError
+
+    monkeypatch.setattr(cfg, "API_KEY", None)
+    monkeypatch.setattr(cfg, "MAX_SEGMENT_DURATION", 1)
+    source = Path(make_wav(3))
+    files = {"file": ("audio.wav", source.read_bytes(), "audio/wav")}
+    failure = RuntimeError("private-model-error")
+    engine = SimpleNamespace(capabilities=BackendCapabilities(batch=True),
+                             batch_transcribe=Mock(side_effect=failure), transcribe=Mock(side_effect=failure))
+    vad = SimpleNamespace(detect=lambda _: [(0, 1000), (2000, 3000)])
+    with OfflineASR(ASRPipeline(engine, vad).run, {}) as service:
+        client = make_client(task_manager=service.tasks)
+        routes.init_routes(service.tasks, runner=service.runner)
+        if entry == "python":
+            with pytest.raises(TranscriptionError) as exc:
+                service.transcribe(source)
+            assert "private-model-error" not in str(exc.value)
+        elif entry.endswith("-task"):
+            task_id = (service.submit(source) if entry == "python-task" else
+                       client.post("/v2/asr", files=files).json()["task_id"])
+            task = service.tasks.wait_done(task_id, timeout=5)
+            assert task["status"] == "failed" and "private-model-error" not in task["error"]
+        elif entry == "http":
+            response = client.post("/v2/asr/sync", files=files)
+            assert response.status_code == 500 and "private-model-error" not in response.text
+        else:
+            monkeypatch.setattr(openai_routes, "UPLOADS_DIR", routes.UPLOADS_DIR)
+            monkeypatch.setattr(openai_routes, "_task_manager", service.tasks)
+            register_compat_exception_handlers(client.app)
+            client.app.include_router(openai_routes.build_openai_router())
+            url = "/compat/openai/v1"
+            if entry == "openai":
+                response = client.post(url + "/audio/transcriptions", data={"model": "asr"}, files=files)
+                assert response.status_code == 500 and "private-model-error" not in response.text
+                assert response.json()["error"]["type"] == "server_error"
+            else:
+                # HTTP 传输接到本项目的 OpenAI 入口，网关实际解析其状态码和响应。
+                remote = RemoteASREngine("http://testserver" + url, "asr", None, 5)
+                with OfflineASR(ASRPipeline(remote, vad).run, {}) as gateway:
+                    routes.init_routes(gateway.tasks, runner=gateway.runner)
+                    with patch("httpx.Client", return_value=client):
+                        response = client.post("/v2/asr/sync", files=files)
+                    assert response.status_code == 502
+    assert source.exists() and not list((tmp_path / "uploads").glob("*"))
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_partial_failure_preserves_transcript_and_warns_once(batch, make_wav, monkeypatch):
+    monkeypatch.setattr(cfg, "MAX_SEGMENT_DURATION", 1)
+    failure = RuntimeError("failed")
+    engine = SimpleNamespace(capabilities=BackendCapabilities(batch=batch),
+                             batch_size=1, batch_transcribe=Mock(side_effect=[[ASRResult("好。")], failure]),
+                             transcribe=Mock(side_effect=[failure, failure] if batch else
+                                             [ASRResult("好。"), failure, failure]))
+    vad = SimpleNamespace(detect=lambda _: [(0, 1000), (1500, 3500), (4000, 5000)])
+    result = ASRPipeline(engine, vad).run(make_wav(5), options={"max_segment": 1})
+    assert result["full_text"] == "好。"
+    assert [s["text"] for s in result["segments"]] == ["好。", "[识别失败]", "[识别失败]"]
+    assert result["segments"][1] == {"start": 1.5, "end": 3.5, "text": "[识别失败]"}
+    assert result.get("warnings") == ["asr"]

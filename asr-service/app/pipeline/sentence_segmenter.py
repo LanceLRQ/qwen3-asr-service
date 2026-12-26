@@ -259,7 +259,7 @@ def _apply_max_segment(sentences, max_seg, short_pause):
     """超过 max_seg 的句子：先按子句标点细切，仍超长且无标点的片段按时间硬切。"""
     out = []
     for s in sentences:
-        if (s["end"] - s["start"]) <= max_seg:
+        if s["text"] == _FAIL_MARK or (s["end"] - s["start"]) <= max_seg:
             out.append(s)
             continue
         pieces = _subsplit(s, max_seg)

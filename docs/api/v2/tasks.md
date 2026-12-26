@@ -131,6 +131,8 @@ GET /v2/tasks/{task_id}
 | `punc_enabled` | 保留原含义。standard 和 remote 表示本地标点恢复模型已加载，vLLM 表示原生标点能力。实际文本可能已自带标点 |
 | `warnings` | 可选、去重的参数名数组。`with_words`、`with_punc`、`diarize` 等表示请求未完全满足，也可能是已启用的步骤运行失败。结合[装配声明](basics.md#按模式选择能力)及分段判断。正常未命中声纹仍保留匿名标签。两个声纹阈值沿用同一提示 `speaker_id_threshold/margin` |
 
+standard 识别部分失败时，`warnings` 包含 `asr`，失败段保留 `[识别失败]` 及时间范围，`full_text` 仅包含成功的正文。若发生识别错误且没有可用正文，任务失败，同步接口返回 500。正常静音仍返回成功的空结果。
+
 开启说话人分离（`enable_speaker`）后 `result` 增量字段（关闭时不出现，语义详见[说话人管理](speakers.md#说话人分离与声纹识别)）：
 
 - `segments[].speaker`：匿名标签 `A`/`B`/`C`…（按首次开口顺序）。没有重叠的说话人窗口时省略。正时长语句缺少标签时，`warnings` 包含 `diarize`，其他语句保留已有标签。零时长语句无法参与投票，单独缺少这类标签不会触发提示。

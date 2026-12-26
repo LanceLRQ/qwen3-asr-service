@@ -4,6 +4,7 @@ import logging
 import numpy as np
 import soundfile as sf
 
+from app.engines.asr_result import TranscriptionError
 from app.engines.forced_alignment import resolve_words
 from app.pipeline.offline_auxiliary import diarize_audio, finish_result, label_speakers
 from app.pipeline.audio_preprocessor import convert_to_wav, get_audio_duration
@@ -132,6 +133,13 @@ class ASRPipeline:
                 segments = self._transcribe_sequential(
                     chunks, total_chunks, language, cancelled, progress_callback, with_words,
                 )
+
+            # 批量回退后再统一判断，保留此前成功的批次。静音不会产生失败段。
+            failures = sum(seg.get("failed", False) for seg in segments)
+            if failures:
+                if failures == len(segments) and not (cancelled and cancelled()):
+                    raise TranscriptionError("本地识别失败，未获得有效转写")
+                warnings.append("asr")
 
             # 4. 用最终文本校验词时间。关闭标点只跳过补齐，不删除识别文本中的符号。
             for seg in segments:
@@ -373,6 +381,7 @@ class ASRPipeline:
                     "start": chunk_info["offset_sec"],
                     "end": chunk_info["offset_sec"] + chunk_info["duration_sec"],
                     "text": "[识别失败]",
+                    "failed": True,
                 })
 
             if progress_callback:
