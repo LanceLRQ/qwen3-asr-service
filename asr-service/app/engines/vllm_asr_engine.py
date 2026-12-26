@@ -104,6 +104,13 @@ class VLLMASREngine:
                     f"{f'@{self._align_device}' if self._enable_align else ''} "
                     f"infer_batch={self._infer_batch_size}")
 
+    def unload(self):
+        import torch
+
+        with self._infer_lock:
+            self._model = None
+            torch.cuda.empty_cache()
+
     # ── 三段式流式（同步；调用方在线程池内执行，避免阻塞事件循环）──
     def new_state(self, language=None, chunk_size_sec=None):
         """为一句新建流式状态。chunk_size_sec 可按会话覆盖（缺省=引擎默认）。"""

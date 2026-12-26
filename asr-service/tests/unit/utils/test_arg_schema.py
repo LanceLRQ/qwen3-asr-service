@@ -29,6 +29,7 @@ LEGACY_DEFAULTS = {
     "asr_batch_size": 32,
     "api_key": None,
     "max_queue_size": None,
+    "sync_timeout": 300,
     "enable_stream": False,
     "max_stream_sessions": None,
     "stream_asr_concurrency": None,

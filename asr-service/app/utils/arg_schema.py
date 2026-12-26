@@ -144,6 +144,11 @@ ARG_SPECS = (
         help_en=f"Max task queue length (default: {cfg.MAX_QUEUE_SIZE})",
     ),
     ArgSpec(
+        key="sync_timeout", flags=("--sync-timeout",), default=cfg.SYNC_TIMEOUT, type=int,
+        group="离线任务", help="原生同步转写等待上限（正整数秒，默认 300）",
+        help_en="Native synchronous transcription timeout (positive seconds, default: 300)",
+    ),
+    ArgSpec(
         key="enable_stream", flags=("--enable-stream",), default=False, type=bool,
         group="实时转写",
         help="挂载实时转写端点 WS /v2/asr/stream（standard 和 remote 模式）",

@@ -73,11 +73,18 @@ def test_feed_and_finish_sequence():
     assert [c[0] for c in eng._model.calls] == ["init", "feed", "feed", "finish"]
 
 
-def test_is_loaded():
+def test_is_loaded(monkeypatch):
+    from unittest.mock import Mock
+
+    empty_cache = Mock()
+    monkeypatch.setattr("torch.cuda.empty_cache", empty_cache)
     eng = VLLMASREngine()
     assert eng.is_loaded is False
     eng._model = _MockModel()
     assert eng.is_loaded is True
+    eng.unload()
+    assert eng.is_loaded is False
+    empty_cache.assert_called_once()
 
 
 def test_align_device_normalized():

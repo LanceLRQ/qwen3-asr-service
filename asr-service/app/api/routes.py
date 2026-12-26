@@ -4,15 +4,14 @@ import uuid
 import hmac
 import logging
 import queue
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends
+from threading import Event
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from app.api.schemas import ASRResponse, TaskStatusResponse, TaskListResponse, CancelResponse
 from app.config import UPLOADS_DIR, MAX_AUDIO_FILE_SIZE
-from app.utils.validation import (
-    coerce_num_in_range, MAX_SEGMENT_RANGE,
-    SPK_ID_THRESHOLD_RANGE, SPK_ID_MARGIN_RANGE,
-)
-from app.utils.language import to_engine_language
+from app.engines.remote_asr_engine import RemoteASRError
+from app.runtime.offline import OfflineBusy
+from app.utils.validation import normalize_request
 import app.config as cfg
 
 logger = logging.getLogger(__name__)
@@ -53,15 +52,17 @@ _task_manager = None
 _task_store = None
 _tagger = None
 _scene_map = None
+_runner = None
 
 
-def init_routes(task_manager, task_store=None, tagger=None, scene_map=None):
+def init_routes(task_manager, task_store=None, tagger=None, scene_map=None, runner=None):
     """注入运行时依赖（task_store/tagger 可选：未启用时为 None，对应端点 503/读路径不变）"""
-    global _task_manager, _task_store, _tagger, _scene_map
+    global _task_manager, _task_store, _tagger, _scene_map, _runner
     _task_manager = task_manager
     _task_store = task_store
     _tagger = tagger
     _scene_map = scene_map
+    _runner = runner
 
 
 async def _save_upload(file: UploadFile) -> tuple[str, str]:
@@ -98,8 +99,7 @@ async def _save_upload(file: UploadFile) -> tuple[str, str]:
 
 # ─── 离线批处理控制器（纯函数，v1/v2 共用同一组实现）───
 
-async def submit_asr(
-    file: UploadFile = File(...),
+async def _asr_form(
     language: str | None = Form(None),
     identify_speakers: bool = Form(False),
     return_speaker_id: bool = Form(False),
@@ -110,6 +110,20 @@ async def submit_asr(
     speaker_id_threshold: float | None = Form(None),
     speaker_id_margin: float | None = Form(None),
     scene_preset: str | None = Form(None),
+) -> dict:
+    try:
+        return normalize_request(
+            language=language, identify_speakers=identify_speakers,
+            return_speaker_id=return_speaker_id, with_punc=with_punc, with_words=with_words,
+            diarize=diarize, max_segment=max_segment, speaker_id_threshold=speaker_id_threshold,
+            speaker_id_margin=speaker_id_margin, scene_preset=scene_preset)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+async def submit_asr(
+    file: UploadFile = File(...),
+    params: dict = Depends(_asr_form),
 ) -> ASRResponse:
     """提交 ASR 任务。
 
@@ -120,48 +134,75 @@ async def submit_asr(
     if _task_manager is None:
         raise HTTPException(status_code=503, detail="服务尚未就绪，请稍后重试")
 
-    # 数值覆盖项范围校验（越界 → 400）；布尔与降级开关无需范围校验
-    try:
-        options = {}
-        if with_punc is not None:
-            options["with_punc"] = with_punc
-        if with_words is not None:
-            options["with_words"] = with_words
-        if diarize is not None:
-            options["diarize"] = diarize
-        if return_speaker_id:
-            options["return_speaker_id"] = True
-        if max_segment is not None:
-            options["max_segment"] = coerce_num_in_range(
-                max_segment, MAX_SEGMENT_RANGE, "max_segment", cast=int)
-        if speaker_id_threshold is not None:
-            options["speaker_id_threshold"] = coerce_num_in_range(
-                speaker_id_threshold, SPK_ID_THRESHOLD_RANGE, "speaker_id_threshold")
-        if speaker_id_margin is not None:
-            options["speaker_id_margin"] = coerce_num_in_range(
-                speaker_id_margin, SPK_ID_MARGIN_RANGE, "speaker_id_margin")
-        if scene_preset is not None:
-            options["scene_preset"] = scene_preset
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-    # 1+2. 校验扩展名 + 流式保存上传文件
-    save_path, file_ext = await _save_upload(file)
-
-    # 3. 提交到任务队列
+    save_path, _ = await _save_upload(file)
     try:
         task_id = _task_manager.submit(
-            file_path=save_path, owns_file=True,
-            language=to_engine_language(language),
-            wav_name=file.filename,
-            identify_speakers=identify_speakers,
-            options=options,
-        )
+            file_path=save_path, owns_file=True, wav_name=file.filename, **params)
     except queue.Full:
         os.remove(save_path)
         raise HTTPException(status_code=503, detail="任务队列已满，请稍后重试")
 
     return ASRResponse(task_id=task_id)
+
+
+async def sync_asr(
+    request: Request,
+    file: UploadFile = File(...),
+    params: dict = Depends(_asr_form),
+) -> dict:
+    """直接返回与任务 result 同形的离线结果，不入队、不写任务记录。"""
+    runner = _runner
+    if runner is None:
+        raise HTTPException(status_code=503, detail="服务尚未就绪，请稍后重试")
+    save_path, _ = await _save_upload(file)
+    cancelled = Event()
+
+    def work():
+        try:
+            if not cancelled.is_set():
+                return runner.direct(save_path, **params, cancelled=cancelled.is_set)
+        finally:
+            # 超时或断连后推理可能仍在读文件，清理也由工作线程负责。
+            os.remove(save_path)
+
+    # 默认线程池可能正在等待其他任务，先快速拒绝，direct 仍在执行时原子准入。
+    try:
+        if runner.busy:
+            raise HTTPException(status_code=503, detail="转写服务繁忙，请稍后重试")
+        if await request.is_disconnected():
+            raise HTTPException(status_code=499, detail="客户端已断开连接")
+        future = asyncio.get_running_loop().run_in_executor(None, work)
+    except BaseException:
+        os.remove(save_path)
+        raise
+
+    # 上传已读完，下一条 ASGI 入站消息即断连。自提交工作线程起计时。
+    disconnect = asyncio.create_task(request.receive())
+    try:
+        done, _ = await asyncio.wait(
+            (future, disconnect), timeout=cfg.SYNC_TIMEOUT, return_when=asyncio.FIRST_COMPLETED)
+        if future not in done:
+            if disconnect in done:
+                raise HTTPException(status_code=499, detail="客户端已断开连接")
+            raise HTTPException(status_code=504, detail="同步转写等待超时")
+        try:
+            return future.result()
+        except OfflineBusy:
+            raise HTTPException(status_code=503, detail="转写服务繁忙，请稍后重试")
+        except RemoteASRError:
+            raise HTTPException(status_code=502, detail="远端转写服务请求失败")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="音频格式或时长不符合要求")
+        except Exception as exc:
+            logger.error("同步转写失败（%s）", type(exc).__name__)
+            raise HTTPException(status_code=500, detail="同步转写失败")
+    finally:
+        disconnect.cancel()
+        if not future.done():
+            cancelled.set()
+            # 保留线程任务，取走迟到的异常，避免取消尚未启动的文件清理。
+            future.add_done_callback(lambda f: None if f.cancelled() else f.exception())
+        await asyncio.gather(disconnect, return_exceptions=True)
 
 
 async def tag_audio(
@@ -323,6 +364,8 @@ def build_offline_router(prefix: str, *, include_deprecated: bool = False) -> AP
     dep = [Depends(verify_api_key)]
     r.add_api_route("/asr", submit_asr, methods=["POST"],
                     response_model=ASRResponse, dependencies=dep)
+    if prefix == "/v2":
+        r.add_api_route("/asr/sync", sync_asr, methods=["POST"], dependencies=dep)
     r.add_api_route("/audio/tag", tag_audio, methods=["POST"], dependencies=dep)
     r.add_api_route("/tasks", list_tasks, methods=["GET"],
                     response_model=TaskListResponse, dependencies=dep)

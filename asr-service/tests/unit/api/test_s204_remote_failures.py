@@ -5,10 +5,12 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
+from app.api import routes
 from app.api.compat import dashscope_routes, openai_routes
 from app.api.compat.errors import register_compat_exception_handlers
 from app.engines.remote_asr_engine import RemoteASREngine
 from app.pipeline import asr_pipeline
+from app.runtime.offline import OfflineRunner
 
 
 @pytest.fixture
@@ -37,6 +39,7 @@ def remote_service(tmp_path, monkeypatch, make_client, make_wav, tm_factory):
         manager = tm_factory(start=True, processor=lambda task: pipe.run(
             task["file_path"], cancelled=lambda: manager.is_cancelled(task["task_id"])))
         client = make_client(task_manager=manager)
+        routes.init_routes(manager, runner=OfflineRunner(pipe.run))
         source = Path(make_wav(4))
         files = {"file": ("clip.wav", source.read_bytes(), "audio/wav")}
         return manager, client, source, files, transports
@@ -45,7 +48,7 @@ def remote_service(tmp_path, monkeypatch, make_client, make_wav, tm_factory):
 
 
 @pytest.mark.parametrize("cause", ["connection", "timeout", 401, 429, 503, "invalid"])
-@pytest.mark.parametrize("endpoint", ["native", "openai", "dashscope"])
+@pytest.mark.parametrize("endpoint", ["native", "sync", "openai", "dashscope"])
 def test_upstream_failure_envelopes(cause, endpoint, tmp_path, monkeypatch,
                                     remote_service):
     errors = {
@@ -90,6 +93,12 @@ def test_upstream_failure_envelopes(cause, endpoint, tmp_path, monkeypatch,
         assert result["code"] == "InternalError" and result["transcription_url"] is None
         assert not (tmp_path / "download.wav").exists()
         message = result["message"]
+    elif endpoint == "sync":
+        response = client.post("/v2/asr/sync", files=files)
+        assert response.status_code == 502
+        assert not manager.list_tasks()
+        message = response.json()["detail"]
+        assert message == "远端转写服务请求失败"
     elif endpoint == "openai":
         monkeypatch.setattr(openai_routes, "_task_manager", manager)
         register_compat_exception_handlers(client.app)
@@ -108,7 +117,8 @@ def test_upstream_failure_envelopes(cause, endpoint, tmp_path, monkeypatch,
         result = client.get(f"/v2/tasks/{tid}").json()
         assert result["status"] == "failed" and result["result"] is None
         message = result["error"]
-    assert errors[cause] in message
+    if endpoint != "sync":
+        assert errors[cause] in message
     assert "secret-key" not in message and "private-detail" not in message
     transport, = transports
     transport.close.assert_called_once()

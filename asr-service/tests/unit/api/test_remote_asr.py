@@ -14,10 +14,10 @@ def test_remote_assembly_and_transcription(isolated_create_app, monkeypatch, tmp
     import app.main as main
 
     _mock_standard_engines(monkeypatch)
-    monkeypatch.setattr(main, "QwenASREngine", lambda **kw: pytest.fail("local ASR"))
+    monkeypatch.setattr("app.engines.qwen_asr_engine.QwenASREngine", lambda **kw: pytest.fail("local ASR"))
     monkeypatch.setattr("app.engines.openvino_asr_engine.OpenVINOASREngine",
                         lambda **kw: pytest.fail("local ASR"))
-    monkeypatch.setattr(main, "resolve_device", lambda *a, **kw: device)
+    monkeypatch.setattr("app.runtime.assembly.resolve_device", lambda *a, **kw: device)
     for path in ("app.engines.qwen_asr_engine.ensure_model",
                  "app.utils.openvino_model_downloader.ensure_openvino_model"):
         monkeypatch.setattr(path, lambda *a, **kw: pytest.fail("local ASR download"))
@@ -33,7 +33,7 @@ def test_remote_assembly_and_transcription(isolated_create_app, monkeypatch, tmp
         engine.update(kwargs)
         return Mock(spec=["run"])
 
-    monkeypatch.setattr(main, "ASRPipeline", capture_pipeline)
+    monkeypatch.setattr("app.pipeline.asr_pipeline.ASRPipeline", capture_pipeline)
     requests = []
 
     def upstream(request):

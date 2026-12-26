@@ -275,8 +275,8 @@ class TaskManager:
                 self._signal_done(task_id)   # 所有终态分支统一唤醒同步等待方
                 self._queue.task_done()
 
-    def shutdown(self) -> bool:
-        """安全终止：停止工作线程并关闭线程池。
+    def shutdown(self, *, timeout: float | None = 5) -> bool:
+        """停止工作线程并关闭线程池。timeout=None 时等待工作线程写完任务终态。
 
         返回工作线程是否已退出；False 表示仍有任务在收尾（finalize 可能尚未完成），
         调用方不应在此时关闭 task_store 连接（避免与 finalize 落库竞态）。
@@ -291,7 +291,7 @@ class TaskManager:
             self.cancel_task(task_id)
         self._executor.shutdown(wait=False, cancel_futures=True)
         if self._worker_thread and self._worker_thread.is_alive():
-            self._worker_thread.join(timeout=5)
+            self._worker_thread.join(timeout=timeout)
         if self._cleanup_thread and self._cleanup_thread.is_alive():
             self._cleanup_thread.join(timeout=2)
         worker_exited = not (self._worker_thread and self._worker_thread.is_alive())

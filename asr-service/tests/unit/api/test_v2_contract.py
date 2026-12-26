@@ -35,6 +35,7 @@ def test_v2_offline_route_inventory_excludes_deprecated():
     got = _route_set(routes.build_offline_router("/v2"))
     assert got == {
         ("POST", "/v2/asr"),
+        ("POST", "/v2/asr/sync"),
         ("POST", "/v2/audio/tag"),
         ("GET", "/v2/tasks"),
         ("GET", "/v2/tasks/{task_id}"),

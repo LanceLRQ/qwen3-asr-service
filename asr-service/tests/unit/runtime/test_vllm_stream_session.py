@@ -207,6 +207,35 @@ def test_backend_capabilities():
     assert backend.capabilities["speaker_labels"] is False
 
 
+async def test_shutdown_waits_for_disconnected_decode():
+    from threading import Event
+
+    started, finish = Event(), Event()
+
+    def feed(arr, state):
+        started.set()
+        assert finish.wait(5)
+        return "done", state.language
+
+    engine = _MockEngine()
+    engine.feed = feed
+    backend, session = _make_session(engine)
+    session.configure({})
+    consumer = asyncio.create_task(_collect(session.feed_audio(_voice())))
+    assert await asyncio.to_thread(started.wait, 2)
+    consumer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await consumer
+    backend.release(session)
+    shutdown = asyncio.create_task(asyncio.to_thread(backend.shutdown))
+    try:
+        done, _ = await asyncio.wait([shutdown], timeout=0.1)
+        assert not done
+    finally:
+        finish.set()
+        await asyncio.wait_for(shutdown, timeout=2)
+
+
 def test_backend_acquire_release_limits():
     backend = VllmStreamBackend(_MockEngine(), max_sessions=2)
 

@@ -1,0 +1,74 @@
+"""在各步骤返回时触发协作取消，避免依赖线程调度或 sleep。"""
+from shutil import copyfile
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+
+from app import config as cfg
+from app.engines.asr_result import ASRResult, BackendCapabilities
+from app.pipeline import asr_pipeline
+from app.runtime import speaker_cluster, vllm_offline
+
+
+@pytest.mark.parametrize("stage", ["convert", "vad", "chunk", "forced-chunk"])
+def test_cancel_stops_preprocessing(stage, monkeypatch, make_wav):
+    source = make_wav(4)
+    convert = Mock(wraps=copyfile)
+    write = Mock(wraps=asr_pipeline.sf.write)
+    monkeypatch.setattr(asr_pipeline, "convert_to_wav", convert)
+    monkeypatch.setattr(asr_pipeline.sf, "write", write)
+    monkeypatch.setattr(cfg, "MAX_SEGMENT_DURATION", 1)
+    monkeypatch.setattr(cfg, "MAX_ASR_CHUNK_DURATION", 1)
+    spans = [(0, 4000)] if stage == "forced-chunk" else [(0, 1000), (2000, 3000)]
+    vad = SimpleNamespace(detect=Mock(return_value=spans))
+    engine = SimpleNamespace(capabilities=BackendCapabilities(), transcribe=Mock())
+    pipe = asr_pipeline.ASRPipeline(engine, vad)
+    stop = {"convert": convert, "vad": vad.detect}.get(stage, write)
+    result = pipe.run(source, cancelled=lambda: stop.called)
+    assert result["segments"] == []
+    assert vad.detect.call_count == (0 if stage == "convert" else 1)
+    assert write.call_count == (1 if stage.endswith("chunk") else 0)
+    engine.transcribe.assert_not_called()
+
+
+@pytest.mark.parametrize("mode,stage", [
+    ("standard", "asr"), ("vllm", "asr"), ("vllm", "energy-vad"),
+    ("standard", "embedding"), ("vllm", "embedding"),
+    ("standard", "clustering"), ("vllm", "clustering"),
+])
+def test_cancel_keeps_transcript_without_starting_next_stage(mode, stage, monkeypatch, make_wav):
+    monkeypatch.setattr(asr_pipeline, "convert_to_wav", copyfile)
+    monkeypatch.setattr(vllm_offline, "convert_to_wav", copyfile)
+    monkeypatch.setattr(cfg, "MAX_SEGMENT_DURATION", 1)
+    monkeypatch.setattr(cfg, "VLLM_OFFLINE_CHUNK_SEC", 1)
+    engine = SimpleNamespace(capabilities=BackendCapabilities(), split_chunks=Mock(return_value=[]),
+                             transcribe=Mock(return_value=ASRResult("你好。")))
+    spans = [(0, 1000), (1000, 2000)]
+    vad = SimpleNamespace(detect=Mock(return_value=spans), detect_array=Mock(return_value=spans))
+    speaker = SimpleNamespace(embed_windows=Mock(side_effect=lambda wav, windows: np.ones((len(windows), 2))))
+    cluster = Mock(side_effect=lambda embeddings, **kw: np.zeros(len(embeddings), dtype=int))
+    monkeypatch.setattr(speaker_cluster, "cluster_offline", cluster)
+    enrollment = SimpleNamespace(map_and_enroll_clusters=Mock(return_value=[]))
+    stop = {"asr": engine.transcribe, "energy-vad": vad.detect_array,
+            "embedding": speaker.embed_windows, "clustering": cluster}[stage]
+    kwargs = dict(identify_speakers=True, cancelled=lambda: stop.called)
+    if mode == "standard":
+        pipe = asr_pipeline.ASRPipeline(engine, vad, speaker_engine=speaker,
+                                        speaker_service=enrollment, tagger=Mock())
+        pipe._run_tagging = Mock()
+        result = pipe.run(make_wav(), **kwargs)
+        pipe._run_tagging.assert_not_called()
+    else:
+        result = vllm_offline.run_vllm_offline(
+            engine, make_wav(), speaker_engine=speaker, speaker_service=enrollment, energy_vad=vad, **kwargs)
+    assert stop.called
+    assert engine.transcribe.call_count == (1 if stage == "asr" else 2)
+    assert speaker.embed_windows.called == (stage in ("embedding", "clustering"))
+    assert cluster.called == (stage == "clustering")
+    enrollment.map_and_enroll_clusters.assert_not_called()
+    if stage == "asr":
+        assert result["full_text"] == ("你好。" if mode == "standard" else "")
+    else:
+        assert result["full_text"] == "你好。你好。"

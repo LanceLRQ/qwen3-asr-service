@@ -24,7 +24,7 @@ def remote_pipe(monkeypatch, tmp_path):
     pipe = pipeline.ASRPipeline(remote, vad, speaker_engine=object())
     diar = SimpleNamespace(labels_in_order=["A", "B"],
                            label_for=lambda start, end: "A" if start < 2 else "B")
-    monkeypatch.setattr(pipe, "_run_diarization", lambda path, spans: diar)
+    monkeypatch.setattr(pipe, "_run_diarization", lambda path, spans, cancelled=None: diar)
     return pipe
 
 

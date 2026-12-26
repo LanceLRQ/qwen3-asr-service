@@ -177,6 +177,36 @@ async def test_backend_acquire_limit_and_release():
         backend.shutdown()
 
 
+async def test_shutdown_waits_for_disconnected_decode():
+    from threading import Event
+
+    started, finish = Event(), Event()
+
+    def decode(*args):
+        started.set()
+        assert finish.wait(5)
+        return ASRResult("done")
+
+    asr = MagicMock(capabilities=BackendCapabilities())
+    asr.transcribe_array.side_effect = decode
+    backend = VadOfflineBackend(asr, MagicMock())
+    session = backend.create_session("sid")
+    session._svad = FakeSVAD({0: [{"type": "complete", "start": 0, "end": 500}]})
+    consumer = asyncio.create_task(_collect(session.feed_audio(_pcm_ms(500))))
+    assert await asyncio.to_thread(started.wait, 2)
+    consumer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await consumer
+    backend.release(session)
+    shutdown = asyncio.create_task(asyncio.to_thread(backend.shutdown))
+    try:
+        done, _ = await asyncio.wait([shutdown], timeout=0.1)
+        assert not done
+    finally:
+        finish.set()
+        await asyncio.wait_for(shutdown, timeout=2)
+
+
 def test_backend_capabilities_reflect_align():
     vad = VADEngine()
     vad._model = MagicMock()

@@ -96,7 +96,8 @@ def run_vllm_offline(engine, audio_path, *, language=None, options=None, identif
             speakers = _diarize_and_identify(
                 speaker_engine, speaker_service, energy_vad, wav_path, segments, duration,
                 identify_speakers=identify_speakers, id_threshold=id_threshold, id_margin=id_margin,
-                return_speaker_id=return_speaker_id, progress_callback=progress_callback, settings=settings)
+                return_speaker_id=return_speaker_id, progress_callback=progress_callback,
+                settings=settings, cancelled=cancelled)
 
         if progress_callback:
             progress_callback(1.0)
@@ -190,7 +191,7 @@ def _collect_warnings(engine, opts: dict, identify_speakers: bool, *,
 
 def _diarize_and_identify(speaker_engine, speaker_service, energy_vad, wav_path, segments,
                           duration, *, identify_speakers, id_threshold, id_margin,
-                          return_speaker_id=False, progress_callback=None, settings=cfg):
+                          return_speaker_id=False, progress_callback=None, settings=cfg, cancelled=None):
     """说话人分离（+可选声纹识别/自动登记），就地给 segments 叠加 speaker/speaker_name。
 
     返回 speakers（labels_in_order 列表，或识别后带 speaker_id/name 的簇映射），无法分离
@@ -211,7 +212,11 @@ def _diarize_and_identify(speaker_engine, speaker_service, energy_vad, wav_path,
         if wav.ndim > 1:                                  # 兜底：多声道取均值
             wav = wav.mean(axis=1)
         # 语音区间：离线能量 VAD（无 funasr）；缺省/无段时退化为整段
+        if cancelled and cancelled():
+            return None
         vad_segments = energy_vad.detect_array(wav, sr) if energy_vad is not None else []
+        if cancelled and cancelled():
+            return None
         if not vad_segments:
             vad_segments = [(0, int(duration * 1000))]
         windows = []
@@ -223,6 +228,8 @@ def _diarize_and_identify(speaker_engine, speaker_service, energy_vad, wav_path,
             k = -(-len(windows) // settings.SPEAKER_MAX_WINDOWS)
             windows = windows[::k]
         embeddings = speaker_engine.embed_windows(wav, windows)
+        if cancelled and cancelled():
+            return None
         labels = cluster_offline(embeddings, max_speakers=settings.SPEAKER_MAX)
         diar = DiarizationResult(windows, labels, embeddings)
         for seg in segments:
@@ -236,7 +243,8 @@ def _diarize_and_identify(speaker_engine, speaker_service, energy_vad, wav_path,
 
     # 声纹识别 + 自动登记（可选）：speakers 升级为带 speaker_id/name 的映射表；
     # map_and_enroll_clusters 永不抛错（失败退回匿名）
-    if identify_speakers and speaker_service is not None and diar is not None:
+    if (identify_speakers and speaker_service is not None and diar is not None
+            and not (cancelled and cancelled())):
         try:
             mapping = speaker_service.map_and_enroll_clusters(
                 diar.clusters, id_threshold=id_threshold, id_margin=id_margin)

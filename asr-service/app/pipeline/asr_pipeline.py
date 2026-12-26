@@ -113,11 +113,12 @@ class ASRPipeline:
             # 1. VAD 切片
             if progress_callback:
                 progress_callback(0.1)
-            vad_segments = self.vad.detect(wav_path)
-            logger.info(f"[Pipeline] VAD 检测完成: {len(vad_segments)} 个语音段")
+            vad_segments = []
+            if not (cancelled and cancelled()):
+                vad_segments = self.vad.detect(wav_path)
+                logger.info(f"[Pipeline] VAD 检测完成: {len(vad_segments)} 个语音段")
 
-            if not vad_segments:
-                logger.info(f"VAD 未检测到语音段: {audio_path}")
+            if not vad_segments or (cancelled and cancelled()):
                 result = {
                     "segments": [],
                     "full_text": "",
@@ -133,7 +134,7 @@ class ASRPipeline:
 
             # 2. 合并相邻 VAD 段 + 切分写入 chunk 文件
             chunks = self._split_segments_to_chunks(
-                wav_path, vad_segments, chunk_dir, max_segment)
+                wav_path, vad_segments, chunk_dir, max_segment, cancelled)
             total_chunks = len(chunks)
             logger.info(f"[Pipeline] 切片完成: {len(vad_segments)} 个 VAD 段 -> {total_chunks} 个 chunk")
 
@@ -194,11 +195,12 @@ class ASRPipeline:
                 if progress_callback:
                     progress_callback(0.90)
                 try:
-                    diar = self._run_diarization(wav_path, vad_segments)
-                    for seg in segments:
-                        label = diar.label_for(seg["start"], seg["end"])
-                        if label is not None:
-                            seg["speaker"] = label
+                    diar = self._run_diarization(wav_path, vad_segments, cancelled)
+                    if diar is not None:
+                        for seg in segments:
+                            label = diar.label_for(seg["start"], seg["end"])
+                            if label is not None:
+                                seg["speaker"] = label
                 except Exception as e:
                     logger.warning(f"说话人分离失败，跳过: {e}")
                     diar = None
@@ -229,7 +231,8 @@ class ASRPipeline:
                 )
                 # 声纹识别 + 自动登记：speakers 升级为带 speaker_id/name 的映射表；
                 # map_and_enroll_clusters 永不抛错（失败退回匿名）
-                if identify_speakers and self.speaker_service is not None:
+                if (identify_speakers and self.speaker_service is not None
+                        and not (cancelled and cancelled())):
                     mapping = self.speaker_service.map_and_enroll_clusters(
                         diar.clusters, id_threshold=id_threshold, id_margin=id_margin)
                     name_of = {m["label"]: m for m in mapping}
@@ -426,10 +429,10 @@ class ASRPipeline:
                 progress_callback(0.1 + 0.8 * (i + 1) / total_chunks)
         return segments
 
-    def _run_diarization(self, wav_path: str, vad_segments: list[tuple[int, int]]):
+    def _run_diarization(self, wav_path: str, vad_segments: list[tuple[int, int]], cancelled=None):
         """说话人分离：原始 VAD 段（合并前）滑窗 → embedding → 全局聚类。
 
-        返回 DiarizationResult（label_for 投票 + clusters 衔接面，声纹库 V 系列用）。
+        返回 DiarizationResult（label_for 投票 + clusters 衔接面，声纹库 V 系列用），取消时返回 None。
         延迟导入：speaker 关闭时本模块零额外依赖。
         """
         from app.engines.speaker_embedding_engine import make_windows
@@ -448,7 +451,11 @@ class ASRPipeline:
             logger.info(f"[Pipeline] 说话人滑窗抽稀: 每 {k} 取 1 → {len(windows)} 窗")
 
         wav, _sr = sf.read(wav_path, dtype="float32")  # 阶段 0 已保证 16k 单声道
+        if cancelled and cancelled():
+            return None
         embeddings = self.speaker.embed_windows(wav, windows)
+        if cancelled and cancelled():
+            return None
         labels = cluster_offline(embeddings, max_speakers=self.settings.SPEAKER_MAX)
         return DiarizationResult(windows, labels, embeddings)
 
@@ -578,6 +585,7 @@ class ASRPipeline:
         vad_segments: list[tuple[int, int]],
         chunk_dir: str,
         max_segment_sec: float | None = None,
+        cancelled=None,
     ) -> list[dict]:
         """
         合并相邻 VAD 段后切分音频，超长「连续语音段」在最安静处二次切分。
@@ -610,6 +618,8 @@ class ASRPipeline:
         idx = 0
 
         for start_ms, end_ms in merged:
+            if cancelled and cancelled():
+                break
             start_sample = int(start_ms / 1000 * sr)
             end_sample = int(end_ms / 1000 * sr)
             segment_data = data[start_sample:end_sample]
@@ -630,6 +640,8 @@ class ASRPipeline:
                 window = int(min(force_max * 0.5, 2.5) * sr)
                 offset = 0
                 while offset < len(segment_data):
+                    if cancelled and cancelled():
+                        return chunks
                     if len(segment_data) - offset <= sub_samples + window:
                         end = len(segment_data)              # 末块到结尾，免切出过短尾巴
                     else:

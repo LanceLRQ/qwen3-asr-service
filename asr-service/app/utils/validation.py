@@ -5,6 +5,9 @@
 - 参数合法但服务端未启用对应功能 → 不在此处理，由调用方收集为 warnings 软提示。
 """
 
+from app.utils.language import to_engine_language
+
+
 # ─── 可覆盖参数的服务端硬边界（防滥用）───
 SPK_THRESHOLD_RANGE = (0.2, 0.9)        # 在线归簇余弦阈值（实测可用 [0.35,0.65]，放宽留余量）
 SPK_MIN_SEG_RANGE = (0, 10000)          # ms，短段门槛
@@ -39,3 +42,44 @@ def parse_bool(value, default, name):
     if not isinstance(value, bool):
         raise ValueError(f"{name} 必须为布尔值，收到 {value!r}")
     return value
+
+
+def normalize_request(
+    *, language: str | None = None, identify_speakers: bool = False,
+    return_speaker_id: bool = False, with_punc: bool | None = None,
+    with_words: bool | None = None, diarize: bool | None = None,
+    max_segment: int | None = None, speaker_id_threshold: float | None = None,
+    speaker_id_margin: float | None = None, scene_preset: str | None = None,
+) -> dict:
+    """原生 HTTP 和 Python 共用的离线请求边界。省略的开关由流水线决定默认值。"""
+    for name, value in (("language", language), ("scene_preset", scene_preset)):
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"{name} 必须为字符串")
+    for name, value in (("identify_speakers", identify_speakers),
+                        ("return_speaker_id", return_speaker_id)):
+        if not isinstance(value, bool):
+            raise ValueError(f"{name} 必须为布尔值")
+
+    options = {}
+    for name, value in (("with_punc", with_punc), ("with_words", with_words), ("diarize", diarize)):
+        if value is not None:
+            options[name] = parse_bool(value, None, name)
+    if return_speaker_id:
+        options["return_speaker_id"] = True
+    if max_segment is not None:
+        if not isinstance(max_segment, int):
+            raise ValueError("max_segment 必须为整数")
+        options["max_segment"] = coerce_num_in_range(
+            max_segment, MAX_SEGMENT_RANGE, "max_segment", cast=int)
+    for name, value, bounds in (
+        ("speaker_id_threshold", speaker_id_threshold, SPK_ID_THRESHOLD_RANGE),
+        ("speaker_id_margin", speaker_id_margin, SPK_ID_MARGIN_RANGE),
+    ):
+        if value is not None:
+            if not isinstance(value, (int, float)):
+                raise ValueError(f"{name} 必须为数值")
+            options[name] = coerce_num_in_range(value, bounds, name)
+    if scene_preset is not None:
+        options["scene_preset"] = scene_preset
+    return {"language": to_engine_language(language), "identify_speakers": identify_speakers,
+            "options": options}

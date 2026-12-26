@@ -745,4 +745,5 @@ class VadOfflineBackend:
                 self._active = max(0, self._active - 1)
 
     def shutdown(self):
-        self._executor.shutdown(wait=False, cancel_futures=True)
+        # 断连后推理线程可能仍在运行，停服时等它退出再卸载共享引擎。
+        self._executor.shutdown(wait=True, cancel_futures=True)

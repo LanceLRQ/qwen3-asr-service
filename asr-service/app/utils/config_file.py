@@ -317,3 +317,130 @@ def merge_runtime_config(cli_ns: argparse.Namespace) -> argparse.Namespace:
     # ④ CLI 显式参数（最高，含"显式传默认值"）
     merged.update(cli)
     return argparse.Namespace(**merged)
+
+
+def apply_runtime_config(args):
+    """将命令行参数写入全局配置（模式无关部分）"""
+    cfg.MODEL_SOURCE = args.model_source
+    cfg.MAX_SEGMENT_DURATION = args.max_segment
+    asr_batch_size = getattr(args, "asr_batch_size", cfg.ASR_BATCH_SIZE)
+    if asr_batch_size <= 0:
+        raise ValueError(f"asr_batch_size 必须为正整数，收到 {asr_batch_size}")
+    cfg.ASR_BATCH_SIZE = asr_batch_size
+    sync_timeout = getattr(args, "sync_timeout", cfg.SYNC_TIMEOUT)
+    if sync_timeout <= 0:
+        raise ValueError(f"sync_timeout 必须为正整数，收到 {sync_timeout}")
+    cfg.SYNC_TIMEOUT = sync_timeout
+    if args.host is not None:
+        cfg.HOST = args.host
+    if args.port is not None:
+        cfg.PORT = args.port
+    if args.api_key is not None:
+        cfg.API_KEY = args.api_key
+    if args.max_queue_size is not None:
+        cfg.MAX_QUEUE_SIZE = args.max_queue_size
+    cfg.SERVE_MODE = getattr(args, "serve_mode", "standard")
+    cfg.ENABLE_STREAM = getattr(args, "enable_stream", False)
+    if getattr(args, "max_stream_sessions", None) is not None:
+        cfg.MAX_STREAM_SESSIONS = args.max_stream_sessions
+    if getattr(args, "stream_asr_concurrency", None) is not None:
+        cfg.STREAM_ASR_CONCURRENCY = args.stream_asr_concurrency
+    if getattr(args, "vad_speech_noise_thres", None) is not None:
+        cfg.VAD_SPEECH_NOISE_THRES = args.vad_speech_noise_thres
+    cfg.STREAM_NOISE_FILTER = getattr(args, "stream_noise_filter", False)
+    if getattr(args, "stream_energy_floor_dbfs", None) is not None:
+        cfg.STREAM_ENERGY_FLOOR_DBFS = args.stream_energy_floor_dbfs
+    if getattr(args, "stream_snr_min_db", None) is not None:
+        cfg.STREAM_SNR_MIN_DB = args.stream_snr_min_db
+    # vLLM（路线 A）
+    if getattr(args, "gpu_memory_utilization", None) is not None:
+        cfg.VLLM_GPU_MEMORY_UTILIZATION = args.gpu_memory_utilization
+    if getattr(args, "vllm_max_model_len", None) is not None:
+        cfg.VLLM_MAX_MODEL_LEN = args.vllm_max_model_len
+    if getattr(args, "vllm_chunk_size_sec", None) is not None:
+        cfg.VLLM_CHUNK_SIZE_SEC = args.vllm_chunk_size_sec
+    if getattr(args, "vllm_max_utterance_sec", None) is not None:
+        cfg.VLLM_MAX_UTTERANCE_SEC = args.vllm_max_utterance_sec
+    if getattr(args, "vllm_concurrency", None) is not None:
+        cfg.VLLM_CONCURRENCY = args.vllm_concurrency
+    if getattr(args, "vllm_end_silence_ms", None) is not None:
+        cfg.VLLM_END_SILENCE_MS = args.vllm_end_silence_ms
+    if getattr(args, "vllm_enable_align", None) is not None:
+        cfg.VLLM_ENABLE_ALIGN = args.vllm_enable_align
+    if getattr(args, "vllm_align_device", None) is not None:
+        cfg.VLLM_ALIGN_DEVICE = args.vllm_align_device
+    if getattr(args, "vllm_infer_batch_size", None) is not None:
+        cfg.VLLM_INFER_BATCH_SIZE = args.vllm_infer_batch_size
+    if getattr(args, "vllm_segment_gap_ms", None) is not None:
+        cfg.VLLM_SEGMENT_GAP_MS = args.vllm_segment_gap_ms
+    cfg.ENABLE_SPEAKER = getattr(args, "enable_speaker", False)
+    if getattr(args, "speaker_threshold", None) is not None:
+        cfg.SPEAKER_THRESHOLD = args.speaker_threshold
+    if getattr(args, "speaker_max", None) is not None:
+        cfg.SPEAKER_MAX = args.speaker_max
+    if getattr(args, "speaker_min_seg_ms", None) is not None:
+        cfg.SPEAKER_MIN_SEG_MS = args.speaker_min_seg_ms
+    if getattr(args, "speaker_max_windows", None) is not None:
+        cfg.SPEAKER_MAX_WINDOWS = args.speaker_max_windows
+    cfg.ENABLE_SPEAKER_DB = getattr(args, "enable_speaker_db", False)
+    if getattr(args, "speaker_db_path", None) is not None:
+        cfg.SPEAKER_DB_PATH = args.speaker_db_path
+    if getattr(args, "speaker_id_threshold", None) is not None:
+        cfg.SPEAKER_ID_THRESHOLD = args.speaker_id_threshold
+    if getattr(args, "speaker_id_margin", None) is not None:
+        cfg.SPEAKER_ID_MARGIN = args.speaker_id_margin
+    if getattr(args, "speaker_enroll_min_sec", None) is not None:
+        cfg.SPEAKER_ENROLL_MIN_SEC = args.speaker_enroll_min_sec
+    cfg.SPEAKER_AUTO_ENROLL = getattr(args, "speaker_auto_enroll", True)
+    if getattr(args, "speaker_auto_enroll_min_sec", None) is not None:
+        cfg.SPEAKER_AUTO_ENROLL_MIN_SEC = args.speaker_auto_enroll_min_sec
+    cfg.STREAM_SPEAKER_AUTO_ENROLL = getattr(args, "stream_speaker_auto_enroll", False)
+    cfg.SPEAKER_STORE_AUDIO = getattr(args, "speaker_store_audio", False)
+    # 音频标注
+    cfg.ENABLE_AUDIO_TAGGING = getattr(args, "enable_audio_tagging", False)
+    if getattr(args, "audio_tagging_engine", None) is not None:
+        cfg.AUDIO_TAGGING_ENGINE = args.audio_tagging_engine
+    if getattr(args, "audio_tagging_panns_variant", None) is not None:
+        cfg.AUDIO_TAGGING_PANNS_VARIANT = args.audio_tagging_panns_variant
+    if getattr(args, "audio_tagging_topk", None) is not None:
+        cfg.AUDIO_TAGGING_TOPK = args.audio_tagging_topk
+    if getattr(args, "audio_tagging_interval_ms", None) is not None:
+        cfg.AUDIO_TAGGING_INTERVAL_MS = args.audio_tagging_interval_ms
+    cfg.SCENE_ENABLE = getattr(args, "scene_enable", True)
+    if getattr(args, "scene_map_file", None) is not None:
+        cfg.SCENE_MAP_FILE = args.scene_map_file
+    if getattr(args, "scene_enter_sec", None) is not None:
+        cfg.SCENE_ENTER_SEC = args.scene_enter_sec
+    if getattr(args, "scene_exit_sec", None) is not None:
+        cfg.SCENE_EXIT_SEC = args.scene_exit_sec
+    if getattr(args, "scene_silence_dbfs", None) is not None:
+        cfg.SCENE_SILENCE_DBFS = args.scene_silence_dbfs
+    # 场景预设：解析为生效权重，再叠加显式单项覆盖（None=随预设）
+    from app.runtime import scene_mapper
+    cfg.SCENE_PRESET = getattr(args, "scene_preset", None) or cfg.SCENE_PRESET
+    _preset = scene_mapper.resolve_preset(cfg.SCENE_PRESET)
+    cfg.SCENE_VOCAL_PRIORITY = _preset["vocal_priority"]
+    cfg.SCENE_SINGING_MIN = _preset["singing_min"]
+    cfg.SCENE_SINGING_BIAS = _preset["singing_bias"]
+    if getattr(args, "scene_singing_min", None) is not None:
+        cfg.SCENE_SINGING_MIN = args.scene_singing_min
+    if getattr(args, "scene_singing_bias", None) is not None:
+        cfg.SCENE_SINGING_BIAS = args.scene_singing_bias
+    if getattr(args, "scene_weights", None):
+        cfg.SCENE_WEIGHTS = args.scene_weights
+    cfg.SCENE_LYRICS_AWARE = getattr(args, "scene_lyrics_aware", True)
+    if getattr(args, "scene_speech_min", None) is not None:
+        cfg.SCENE_SPEECH_MIN = args.scene_speech_min
+    cfg.ENABLE_OPENAI_API = getattr(args, "enable_openai_api", False)
+    if getattr(args, "openai_sync_timeout", None) is not None:
+        cfg.OPENAI_SYNC_TIMEOUT = args.openai_sync_timeout
+    cfg.ENABLE_DASHSCOPE_API = getattr(args, "enable_dashscope_api", False)
+    if getattr(args, "compat_fetch_max_mb", None) is not None:
+        cfg.COMPAT_FETCH_MAX_MB = args.compat_fetch_max_mb
+    if getattr(args, "compat_fetch_timeout", None) is not None:
+        cfg.COMPAT_FETCH_TIMEOUT = args.compat_fetch_timeout
+    cfg.COMPAT_FETCH_ALLOW_PRIVATE = getattr(args, "compat_fetch_allow_private", False)
+    if getattr(args, "compat_external_base_url", None) is not None:
+        cfg.COMPAT_EXTERNAL_BASE_URL = args.compat_external_base_url
+    if cfg.API_KEY:
+        logger.info("API 密钥已配置，Bearer token 认证已启用")

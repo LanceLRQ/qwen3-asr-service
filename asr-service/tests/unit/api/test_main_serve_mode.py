@@ -60,10 +60,9 @@ def isolated_create_app(tmp_path, monkeypatch):
 
 def _mock_vllm_engine(monkeypatch):
     """mock vllm 引擎/设备/离线任务层，避免真实 GPU / vLLM 加载 / worker 线程。"""
-    import app.main as main
-    monkeypatch.setattr(main, "detect_device",
+    monkeypatch.setattr("app.runtime.assembly.detect_device",
                         lambda: {"type": "cuda", "vram_gb": 24.0, "name": "FakeGPU"})
-    monkeypatch.setattr(main, "resolve_device", lambda req, device_info=None: "cuda")
+    monkeypatch.setattr("app.runtime.assembly.resolve_device", lambda req, device_info=None: "cuda")
 
     class FakeVLLMEngine:
         capabilities = BackendCapabilities(realtime_incremental=True, word_timestamps=True)
@@ -74,13 +73,12 @@ def _mock_vllm_engine(monkeypatch):
 
     monkeypatch.setattr("app.engines.vllm_asr_engine.VLLMASREngine", FakeVLLMEngine)
 
-    # 离线任务层在 _assemble_vllm 内惰性导入（venv-vllm 顶层为 None）；patch 真实路径
-    # 拦截，避免真实 TaskManager worker 线程
+    # 首次访问 service.tasks 时才导入任务层，测试中避免启动真实线程。
     class FakeTM:
         def __init__(self, *a, **k): pass
         def set_processor(self, fn): pass
         def start(self): pass
-        def shutdown(self): pass
+        def shutdown(self, *, timeout=5): pass
         def list_tasks(self, status=None): return []
         def get_task(self, task_id): return None
 
@@ -128,8 +126,8 @@ def test_vllm_mode_mounts_stream_and_common(isolated_create_app, monkeypatch):
 def test_vllm_mode_requires_cuda(isolated_create_app, monkeypatch):
     """vllm 模式非 CUDA 设备明确退出（不静默降级到 CPU）。"""
     import app.main as main
-    monkeypatch.setattr(main, "detect_device", lambda: {"type": "cpu", "vram_gb": None, "name": "cpu"})
-    monkeypatch.setattr(main, "resolve_device", lambda req, device_info=None: "cpu")
+    monkeypatch.setattr("app.runtime.assembly.detect_device", lambda: {"type": "cpu", "vram_gb": None, "name": "cpu"})
+    monkeypatch.setattr("app.runtime.assembly.resolve_device", lambda req, device_info=None: "cpu")
     with pytest.raises(SystemExit):
         main.create_app(_args(serve_mode="vllm", device="cpu"))
 
@@ -158,10 +156,10 @@ def test_standard_mode_with_stream_mounts_ws(isolated_create_app, monkeypatch):
     """
     import app.main as main
 
-    monkeypatch.setattr(main, "check_ffmpeg", lambda: None)
-    monkeypatch.setattr(main, "detect_device",
+    monkeypatch.setattr("app.pipeline.audio_preprocessor.check_ffmpeg", lambda: None)
+    monkeypatch.setattr("app.runtime.assembly.detect_device",
                         lambda: {"type": "cuda", "vram_gb": 24.0, "name": "FakeGPU"})
-    monkeypatch.setattr(main, "resolve_device", lambda req, device_info=None: "cuda")
+    monkeypatch.setattr("app.runtime.assembly.resolve_device", lambda req, device_info=None: "cuda")
 
     class FakeVAD:
         BACKEND = "pytorch"
@@ -190,12 +188,12 @@ def test_standard_mode_with_stream_mounts_ws(isolated_create_app, monkeypatch):
         def __init__(self, *a, **k): pass
         def set_processor(self, fn): pass
         def start(self): pass
-        def shutdown(self): pass
+        def shutdown(self, *, timeout=5): pass
 
-    monkeypatch.setattr(main, "VADEngine", FakeVAD)
-    monkeypatch.setattr(main, "QwenASREngine", FakeASR)
-    monkeypatch.setattr(main, "PuncEngine", FakePunc)
-    monkeypatch.setattr(main, "TaskManager", FakeTM)
+    monkeypatch.setattr("app.engines.vad_engine.VADEngine", FakeVAD)
+    monkeypatch.setattr("app.engines.qwen_asr_engine.QwenASREngine", FakeASR)
+    monkeypatch.setattr("app.engines.punc_engine.PuncEngine", FakePunc)
+    monkeypatch.setattr("app.runtime.task_manager.TaskManager", FakeTM)
 
     app = main.create_app(_args(
         serve_mode="standard", device="auto", enable_stream=True, asr_batch_size=7))
@@ -395,12 +393,11 @@ def test_log_effective_config_backfills_runtime_defaults(caplog):
 
 def _mock_standard_engines(monkeypatch):
     """standard 分支的重引擎全套 mock（体例同 test_standard_mode_with_stream_mounts_ws）。"""
-    import app.main as main
 
-    monkeypatch.setattr(main, "check_ffmpeg", lambda: None)
-    monkeypatch.setattr(main, "detect_device",
+    monkeypatch.setattr("app.pipeline.audio_preprocessor.check_ffmpeg", lambda: None)
+    monkeypatch.setattr("app.runtime.assembly.detect_device",
                         lambda: {"type": "cuda", "vram_gb": 24.0, "name": "FakeGPU"})
-    monkeypatch.setattr(main, "resolve_device", lambda req, device_info=None: "cuda")
+    monkeypatch.setattr("app.runtime.assembly.resolve_device", lambda req, device_info=None: "cuda")
 
     class FakeVAD:
         BACKEND = "pytorch"
@@ -420,11 +417,11 @@ def _mock_standard_engines(monkeypatch):
         def __init__(self, *a, **k): pass
         def set_processor(self, fn): pass
         def start(self): pass
-        def shutdown(self): pass
+        def shutdown(self, *, timeout=5): pass
 
-    monkeypatch.setattr(main, "VADEngine", FakeVAD)
-    monkeypatch.setattr(main, "QwenASREngine", FakeASR)
-    monkeypatch.setattr(main, "TaskManager", FakeTM)
+    monkeypatch.setattr("app.engines.vad_engine.VADEngine", FakeVAD)
+    monkeypatch.setattr("app.engines.qwen_asr_engine.QwenASREngine", FakeASR)
+    monkeypatch.setattr("app.runtime.task_manager.TaskManager", FakeTM)
 
 
 def test_standard_mode_speaker_enabled(isolated_create_app, monkeypatch):

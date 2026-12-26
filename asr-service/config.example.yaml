@@ -26,6 +26,7 @@ api_key: ""                 # 留空 = 不鉴权（本行会覆盖 ASR_API_KEY �
 max_segment: 5              # VAD 切片合并最大时长（秒）
 asr_batch_size: 32          # 离线推理每批 chunk 数（亦影响 CPU/OpenVINO 分批粒度）
 # max_queue_size: 100       # 任务队列最大长度
+# sync_timeout: 300         # 原生同步转写等待上限（正整数秒）
 
 # ── 实时转写 ──
 enable_stream: true         # WS /v2/asr/stream（standard 和 remote 模式）
