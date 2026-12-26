@@ -1,15 +1,14 @@
 """vLLM 模式离线转写处理器（Phase 1 + Phase 2 说话人）。
 
-供 TaskManager 的 process_fn 调用：上传音频经 ffmpeg 转 16k → 一次性 vLLM 批量
-transcribe → 标点优先分段 → （可选）说话人分离/识别叠加 → 组装成与 standard /v2/asr
-同形的 result（segments / full_text / words / speaker / speakers / warnings）。
+上传音频经 ffmpeg 转 16k → 可选说话人分离 → vLLM 逐块转写 → 按标点和换人分段
+→ 可选声纹识别。输出与 standard /v2/asr 同形的 result。
 
 设计要点（见 docs/plan/features/20260612_vllm_offline_asr/）：
 - 不依赖 funasr：分段用模型原生标点 + 词级时间戳定位；说话人用 CAM++ + scipy/sklearn 聚类。
 - 顶层不 import vllm/qwen_asr/torch（仅经传入的 engine/speaker_engine 间接调用），依赖中性，
   standard venv 可单测（mock 引擎）。切块也经 engine.split_chunks（qwen_asr 在引擎侧惰性 import）。
 - 长音频按静音边界逐块转写：转写阶段(0.1→0.85)逐块报进度 + 块间查取消 + 压峰值显存；
-  无词时间且需要说话人时，先在不同说话人之间的停顿处切块。
+  启用说话人分离时，先在不同说话人之间的停顿处切块，限制长段对齐漂移。
 - 说话人滑窗来源 = 传入的离线能量 VAD（无 funasr VAD），镜像 standard 的 vad_segments 路径。
 """
 import logging
@@ -64,8 +63,8 @@ def run_vllm_offline(engine, audio_path, *, language=None, options=None, identif
         want_words = with_words and engine.capabilities.word_timestamps
         diar = None
         cuts = []
-        if speaker_enabled and diarize and not want_words:
-            # 无词时间时只能在识别前切音频。切在换人停顿中点，保留所有采样。
+        if speaker_enabled and diarize:
+            # 换人停顿中点切块，保留所有采样。词时间相对每轮音频对齐，避免跨轮漂移。
             diar, spans = _diarize(speaker_engine, energy_vad, wav_path, duration, settings, cancelled)
             if cancelled and cancelled():
                 return _result([], "", language, engine, warnings)
@@ -93,7 +92,10 @@ def run_vllm_offline(engine, audio_path, *, language=None, options=None, identif
             transcribed[0]["text"] = transcribed[0]["text"].lstrip()
             transcribed[-1]["text"] = transcribed[-1]["text"].rstrip()
         for left, right in zip(transcribed, transcribed[1:]):
-            right["text"] = chunk_separator(left["text"], right["text"]) + right["text"]
+            separator = chunk_separator(left["text"], right["text"])
+            if cuts and left["text"].endswith((".", "?", "!")) and re.match(r"[A-Za-z0-9]", right["text"]):
+                separator = " "
+            right["text"] = separator + right["text"]
         full_text = "".join(chunk["text"] for chunk in transcribed)
         if (want_words or diar is not None) and any(not c["words"] for c in transcribed):
             segments = []
@@ -108,14 +110,14 @@ def run_vllm_offline(engine, audio_path, *, language=None, options=None, identif
             segments = _segment(full_text, words, duration, max_segment, settings)
 
         speakers = None
-        if speaker_enabled and diarize and segments and not (cancelled and cancelled()):
+        if diar is not None and segments and not (cancelled and cancelled()):
             if progress_callback:
                 progress_callback(0.9)
-            if want_words:
-                diar, _ = _diarize(speaker_engine, energy_vad, wav_path, duration, settings, cancelled)
-            if diar is not None and not (cancelled and cancelled()):
+            if want_words and len(diar.labels_in_order) > 1:
+                segments = list(_split_speaker_turns(segments, diar))
+            if not (cancelled and cancelled()):
                 service = speaker_service if identify_speakers else None
-                speakers = label_speakers(diar, segments, service, opts, warnings, strict_untimed=True)
+                speakers = label_speakers(diar, segments, service, opts, warnings, strict_turns=True)
             if progress_callback:
                 progress_callback(0.95)
         if progress_callback:
@@ -135,6 +137,39 @@ def _diarize(speaker, vad, wav_path, duration, settings, cancelled):
     except Exception:
         logger.warning("说话人分离失败，保留转写")
     return None, []
+
+
+def _split_speaker_turns(segments, diar):
+    """同一句内的换人只在有明确窗口证据的词边界切开，保留原文中的标点与空格。"""
+    for seg in segments:
+        words = seg.get("words")
+        if not words or len(words) < 2:
+            yield seg
+            continue
+        # max_segment 可能已缩短段尾。用校验过的词范围检查换人，避免漏掉后半句。
+        if diar.label_for(words[0]["start"], words[-1]["end"], require_single=True) is not None:
+            yield seg
+            continue
+        cuts = []
+        previous = None
+        for i, word in enumerate(words):
+            label = diar.label_for(word["start"], word["end"], require_single=True)
+            if label is None:
+                continue
+            if previous is not None and label != previous:
+                cuts.append(i)
+            previous = label
+        if not cuts:
+            yield seg
+            continue
+        text = seg["text"]
+        positions = _word_positions(text, words)
+        positions.append(len(text))
+        first = start = 0
+        for end in [*cuts, len(words)]:
+            yield {"text": text[start:positions[end]], "words": words[first:end],
+                   "start": words[first]["start"], "end": words[end - 1]["end"]}
+            first, start = end, positions[end]
 
 
 _PROGRESS_TRANSCRIBE_LO = 0.1

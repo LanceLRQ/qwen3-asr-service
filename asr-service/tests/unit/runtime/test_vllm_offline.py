@@ -228,6 +228,54 @@ class _TwoVoices:
         return np.array([[0., 1.] if 2 <= a < 4 else [1., 0.] for a, b in windows])
 
 
+def test_timed_turns_align_locally_and_keep_absolute_word_times(patched_spk):
+    from unittest.mock import Mock
+
+    vad = Mock()
+    vad.detect.return_value = [(0, 1700), (2300, 3600), (4400, 5000)]
+
+    class RepeatedSpeech(_Engine):
+        def transcribe(self, audio, language=None, with_words=False, *, chunk_id=None):
+            # 整段对齐时中间一句落入静音，末词时间塌缩。逐轮对齐时以各次输入的起点计时。
+            if len(audio[0]) == 5 * audio[1]:
+                return _trans("Hi. Yes. Hi.", [("Hi", .1, .5), ("Yes", 1.8, 2.), ("Hi", 2., 2.)])
+            return super().transcribe(audio, language, with_words, chunk_id=chunk_id)
+
+    engine = RepeatedSpeech(chunk_results=[
+        _trans("Hi.", [("Hi", .1, .5)]), _trans("Yes.", [("Yes", .4, .9)]),
+        _trans("Hi.", [("Hi", .5, .9)])])
+    result = vo.run_vllm_offline(engine, "/x.wav", options={"diarize": True, "with_words": True},
+                                 speaker_engine=_TwoVoices(), energy_vad=vad)
+    segments = result["segments"]
+    assert [s.get("speaker") for s in segments] == ["A", "B", "A"]
+    assert [(s["start"], s["end"]) for s in segments] == [(.1, .5), (2.4, 2.9), (4.5, 4.9)]
+    assert [w for s in segments for w in s["words"]] == [
+        {"text": "Hi", "start": .1, "end": .5},
+        {"text": "Yes", "start": 2.4, "end": 2.9},
+        {"text": "Hi", "start": 4.5, "end": 4.9}]
+    assert result["full_text"] == "".join(s["text"] for s in segments) == "Hi. Yes. Hi."
+    assert "warnings" not in result
+    vad.detect.assert_called_once()
+
+
+@pytest.mark.parametrize("first_text, opts", [("请说，", {}), ("请说", {"max_segment": 1})])
+def test_timed_switch_inside_one_sentence_preserves_punctuation_and_identity(patched_spk, first_text, opts):
+    # 没有足以切音频的停顿。两组词分别落在同一语音区间内的 A、B 窗口。
+    engine = _Engine(result=_trans(first_text + "好的。", [
+        ("请", .1, .3), ("说", .3, .6), ("好", 3.5, 3.7), ("的", 3.8, 4.)]))
+    result = vo.run_vllm_offline(engine, "/x.wav", speaker_engine=_TwoVoices(), energy_vad=_EnergyVAD(),
+                                 speaker_service=_SpeakerService(), identify_speakers=True,
+                                 options={"return_speaker_id": True, **opts})
+    segments = result["segments"]
+    assert [s["text"] for s in segments] == [first_text, "好的。"]
+    first, second = segments
+    assert first["speaker"] == "A" and first["speaker_name"] == "张三" and first["speaker_id"] == "sp1"
+    assert second["speaker"] == "B" and "speaker_id" not in second and "speaker_name" not in second
+    assert [(s["start"], s["end"]) for s in segments] == [(.1, .6), (3.5, 4.)]
+    assert [[w["text"] for w in s["words"]] for s in segments] == [["请", "说"], ["好", "的"]]
+    assert result["full_text"] == first_text + "好的。" and "warnings" not in result
+
+
 @pytest.mark.parametrize("align, requested", [(True, False), (False, True), (False, None)])
 def test_untimed_speaker_turns_use_audio_boundaries(patched_spk, align, requested):
     from unittest.mock import Mock
@@ -290,12 +338,14 @@ def test_untimed_speaker_chunks_keep_millisecond_precision(patched_spk):
     assert result["segments"] == [{"start": 0., "end": 5., "text": "你好。", "speaker": "A"}]
 
 
-def test_untimed_missing_turn_cannot_silently_collapse_speakers(patched_spk):
+@pytest.mark.parametrize("align", [True, False])
+def test_missing_turn_cannot_silently_collapse_speakers(patched_spk, align):
     from unittest.mock import Mock
 
     vad = Mock()
     vad.detect.return_value = [(0, 1700), (2300, 3600), (4400, 5000)]
-    eng = _Engine(align=False, chunk_results=[_trans("甲。"), _trans(""), _trans("丙。")])
+    eng = _Engine(align=align, chunk_results=[_trans("甲。", [("甲", .1, .6)]), _trans(""),
+                                             _trans("丙。", [("丙", .5, .9)])])
     result = vo.run_vllm_offline(eng, "/x.wav", speaker_engine=_TwoVoices(), energy_vad=vad)
     assert result["full_text"] == "甲。丙。"
     assert result["speakers"] == ["A", "B"]

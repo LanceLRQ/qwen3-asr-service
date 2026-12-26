@@ -52,9 +52,9 @@ def run(http, service, args):
         path = args.audio / f"{name}.wav"
         assert hashlib.sha256(path.read_bytes()).hexdigest() == sample["sha256"], name
         reference = metrics[name]["candidate"]
-        # standard 正常装配跑四入口。vLLM 另以短句验证对齐器确实可用。
+        # vLLM 完整装配对所有有声样本分别验证词时间开关。故障组用短句验证提示。
         requested = [True] if service else [False]
-        if not service and name == "short":
+        if not service and (aligned or name == "short"):
             requested.append(True)
         for words in requested:
             case = f"{name}/words={words}"
@@ -76,6 +76,8 @@ def run(http, service, args):
             assert count() == before + 1, case
             assert hashlib.sha256(path.read_bytes()).hexdigest() == sample["sha256"], case
             assert result["align_enabled"] == caps["word_timestamps"], case
+            if args.mode == "vllm":
+                assert result["full_text"] == "".join(s["text"] for s in result["segments"]), case
             expected_warnings = ["with_words"] if words and not aligned else []
             assert result.get("warnings", []) == expected_warnings, case
             # S7 的完整性检查要求无告警。权重故障用例已单独核对该提示。

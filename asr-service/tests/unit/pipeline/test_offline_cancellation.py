@@ -38,12 +38,12 @@ def test_cancel_stops_preprocessing(stage, monkeypatch, make_wav):
     ("standard", "embedding"), ("vllm", "embedding"),
     ("standard", "clustering"), ("vllm", "clustering"),
 ])
-def test_cancel_keeps_transcript_without_starting_next_stage(mode, stage, monkeypatch, make_wav):
+def test_cancel_does_not_start_next_stage(mode, stage, monkeypatch, make_wav):
     monkeypatch.setattr(asr_pipeline, "convert_to_wav", copyfile)
     monkeypatch.setattr(vllm_offline, "convert_to_wav", copyfile)
     monkeypatch.setattr(cfg, "MAX_SEGMENT_DURATION", 1)
     monkeypatch.setattr(cfg, "VLLM_OFFLINE_CHUNK_SEC", 1)
-    # vLLM 有词时间时在 ASR 后分离。无词时间的预分离取消另测。
+    # vLLM 先确定换人停顿，再按轮转写。standard 仍在整段识别后分离。
     engine = SimpleNamespace(capabilities=BackendCapabilities(word_timestamps=mode == "vllm"),
                              split_chunks=Mock(return_value=[]),
                              transcribe=Mock(return_value=ASRResult("你好。")))
@@ -66,11 +66,14 @@ def test_cancel_keeps_transcript_without_starting_next_stage(mode, stage, monkey
         result = vllm_offline.run_vllm_offline(
             engine, make_wav(), speaker_engine=speaker, speaker_service=enrollment, energy_vad=vad, **kwargs)
     assert stop.called
-    assert engine.transcribe.call_count == (1 if stage == "asr" else 2)
-    assert speaker.embed_windows.called == (stage in ("embedding", "clustering"))
-    assert cluster.called == (stage == "clustering")
     enrollment.map_and_enroll_clusters.assert_not_called()
-    if stage == "asr":
-        assert result["full_text"] == ("你好。" if mode == "standard" else "")
+    if mode == "vllm":
+        assert engine.transcribe.call_count == (1 if stage == "asr" else 0)
+        assert speaker.embed_windows.called == (stage != "energy-vad")
+        assert cluster.called == (stage in ("clustering", "asr"))
+        assert result["full_text"] == ""
     else:
-        assert result["full_text"] == "你好。你好。"
+        assert engine.transcribe.call_count == (1 if stage == "asr" else 2)
+        assert speaker.embed_windows.called == (stage in ("embedding", "clustering"))
+        assert cluster.called == (stage == "clustering")
+        assert result["full_text"] == ("你好。" if stage == "asr" else "你好。你好。")

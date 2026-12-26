@@ -301,7 +301,8 @@ api_key: "sk-your-key"
 **为何独立环境**：vLLM 强绑定特定 torch/CUDA（与 standard 的 torch 不可共存），故须独立 `venv-vllm` 或独立镜像（`docker/Dockerfile.vllm`，基于 vLLM 官方镜像派生）。详见[部署文档](deployment.md)。
 
 **离线转写（`/v2/asr`）**：vllm 模式离线复用与 standard **完全一致的异步任务契约**（`POST /v2/asr` 返回 `task_id` → 轮询 `GET /v2/tasks/{id}`、持久化、取消），ASR 走 vLLM 批量 `transcribe`。与 standard 的差异均为**质量差异、不破坏 result 结构**，并以 `result.warnings` 标注：
-- 有词时间时，**分段**优先按原生标点断句。显式指定 `max_segment` 后，超长句再按逗号细分。无句末标点时按词间隙断句（`--vllm-segment-gap-ms`，默认 500 ms）。关闭词时间或未加载对齐器时，若启用说话人分离，先按能量 VAD 和声纹聚类找换人停顿，再分块转写。此时段时间是音频块边界，可能包含静音。缺少词时间且同一段内有多人的窗口时省略该段标签，提示 `diarize`。两项都关闭时返回整文单段。
+- 有词时间时，**分段**优先按原生标点断句。显式指定 `max_segment` 后，超长句再按逗号细分。无句末标点时按词间隙断句（`--vllm-segment-gap-ms`，默认 500 ms）。
+- 启用**说话人分离**时，先用能量 VAD 和声纹聚类找出换人停顿，再分块转写。词时间按块对齐并换算为整段录音的时间。若一句内有词明确属于不同说话人，按词边界继续切分。缺少词时间时按音频块给出段时间，可能包含静音。无词时间的段覆盖多人时省略该段标签并提示 `diarize`。两项都关闭时返回整文单段。
 - **标点**由 Qwen3-ASR 输出，部分片段可能缺失。有声结果保留原生标点，请求 `with_punc=false` 时在 `warnings` 中提示 `with_punc`。
 - **词级时间戳**：`--vllm-enable-align`（默认开）经 ForcedAligner 产出，与 standard 同款；`--no-vllm-align` 可关以省显存。
   - ⚠️ **长音频对齐 OOM**：对齐器是主进程内的独立 transformers 模型，其显存**不计入 `gpu_memory_utilization`**（该参数只约束 vLLM EngineCore 子进程）。`transcribe` 内部按 ≤180s 切块，但默认（`max_inference_batch_size=-1`）会把一个文件的**全部块一次性**喂对齐器前向——长音频（如 30 分钟≈10 块）激活叠加即 `CUDA out of memory`（短音频只 1 块、不受影响）。对策（按推荐序）：① **`--vllm-infer-batch-size`**（默认已改为 `4`）逐批对齐，峰值显存随批大小线性下降，仍在 GPU、最快；长音频仍 OOM 则降到 `1`；② `--vllm-align-device cpu` 把对齐器移到 CPU（无 GPU 争用，稳但慢）；③ 降 `--gpu-memory-utilization` 留更多 GPU 余量；④ `--no-vllm-align` 放弃词级时间戳。
