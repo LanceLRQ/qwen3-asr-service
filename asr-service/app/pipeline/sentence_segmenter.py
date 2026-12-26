@@ -244,14 +244,17 @@ def split_speaker_turns(segments, diar):
         if not cuts:
             yield seg
             continue
-        text = seg["text"]
-        positions = _word_positions(text, words)
-        positions.append(len(text))
-        first = start = 0
-        for end in [*cuts, len(words)]:
-            yield {"text": text[start:positions[end]], "words": words[first:end],
-                   "start": words[first]["start"], "end": words[end - 1]["end"]}
-            first, start = end, positions[end]
+        yield from _word_slices(seg["text"], words, _word_positions(seg["text"], words), cuts)
+
+
+def _word_slices(text, words, positions, cuts):
+    """按词索引切原文，词间的标点和空格留在前段。"""
+    first = start = 0
+    for end in [*cuts, len(words)]:
+        stop = positions[end] if end < len(words) else len(text)
+        yield {"text": text[start:stop], "words": words[first:end],
+               "start": words[first]["start"], "end": words[end - 1]["end"]}
+        first, start = end, stop
 
 
 def _speaker_changed(a, b) -> bool:
@@ -301,18 +304,34 @@ def _apply_max_segment(sentences, max_seg, short_pause):
     return out
 
 
+def split_long_words(text, words, max_seg):
+    """超长句优先按词间逗号细切。单个词超过上限时保留其完整时间。"""
+    positions = _word_positions(text, words)
+    cuts = []
+    first = 0
+    for i in range(1, len(words)):
+        prev_end = positions[i - 1] + len(words[i - 1]["text"])
+        gap = text[prev_end:positions[i]]
+        if (words[i]["end"] - words[first]["start"] > max_seg
+                or any(ch in _CLAUSE_PUNCT for ch in gap)):
+            cuts.append(i)
+            first = i
+    return list(_word_slices(text, words, positions, cuts))
+
+
 def _subsplit(s, max_seg):
     text = s["text"]
-    words = s.get("words") or None
     speaker = s.get("speaker")
-    cs, ce = float(s["start"]), float(s["end"])
+    if s.get("words"):
+        pieces = split_long_words(text, s["words"], max_seg)
+        if speaker is not None:
+            for piece in pieces:
+                piece["speaker"] = speaker
+        return pieces
+
     n = len(text)
-    positions = _word_positions(text, words) if words else None
-
-    cuts = sorted(i + 1 for i, ch in enumerate(text) if ch in _CLAUSE_PUNCT and 0 < i + 1 < n)
-    spans = _spans(0, n, cuts)
-    raw = _pieces(text, words, positions, cs, ce, spans, speaker)
-
+    cuts = [i + 1 for i, ch in enumerate(text) if ch in _CLAUSE_PUNCT and i + 1 < n]
+    raw = _pieces(text, None, None, s["start"], s["end"], _spans(0, n, cuts), speaker)
     final = []
     for p in raw:
         if (p["end"] - p["start"]) > max_seg * 1.5:
@@ -323,7 +342,7 @@ def _subsplit(s, max_seg):
 
 
 def _time_slice(p, max_seg):
-    """无标点超长片段：按等时长切若干段，文本按字符比例分摊，词按归属落段。"""
+    """无词时间的超长片段按字符比例分摊。"""
     dur = p["end"] - p["start"]
     text = p["text"]
     n = len(text)
@@ -332,16 +351,13 @@ def _time_slice(p, max_seg):
         k = min(k, n)                     # 切片数不超过字符数，杜绝空文本片段
     if k <= 1:
         return [p]
-    words = p.get("words") or None
-    positions = _word_positions(text, words) if words else None
     out = []
     for j in range(k):
         c0 = round(n * j / k)
         c1 = n if j == k - 1 else round(n * (j + 1) / k)
         st = p["start"] + dur * j / k
         en = p["start"] + dur * (j + 1) / k
-        pw = [w for wi, w in enumerate(words) if c0 <= positions[wi] < c1] if words else None
-        out.append({"text": text[c0:c1], "words": pw or None,
+        out.append({"text": text[c0:c1], "words": None,
                     "start": st, "end": en, "speaker": p.get("speaker")})
     return out
 

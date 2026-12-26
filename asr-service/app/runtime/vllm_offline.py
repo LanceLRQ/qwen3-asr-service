@@ -21,9 +21,9 @@ import soundfile as sf
 from app import config as cfg
 from app.pipeline.offline_auxiliary import diarize_audio, finish_result, label_speakers
 from app.pipeline.audio_preprocessor import convert_to_wav, get_audio_duration
-from app.engines.forced_alignment import MAX_ALIGNMENT_SECONDS, resolve_words
+from app.engines.forced_alignment import MAX_ALIGNMENT_SECONDS, resolve_words, valid_words
 from app.pipeline.sentence_segmenter import (
-    chunk_separator, has_sentence_punctuation, sentence_cuts, split_speaker_turns,
+    chunk_separator, has_sentence_punctuation, sentence_cuts, split_long_words, split_speaker_turns,
 )
 from app.utils.result_parser import extract_words
 
@@ -233,7 +233,6 @@ def _transcribe_progressive(engine, wav_path, duration, language, want_words,
     return transcribed
 
 
-_CLAUSE_PUNCT = r"[，,、]"              # 子句标点 → 超长句二次切
 _DURATION_CLAMP_FACTOR = 2.0           # 段时长超 max_seg×此值视为对齐器跨块损坏 → 钳制
 
 
@@ -241,7 +240,7 @@ def _segment(full_text: str, words, duration: float, max_segment, settings=cfg) 
     """标点优先分段：用 full_text 原生句末标点切句，词时间戳仅用于定位 start/end。
 
     默认（max_segment 缺省）只按标点/词间隙分句，不按时长二次切——句子边界与处理切块
-    时长解耦（evolution.md §二.4）。仅当显式给定 max_segment 时，超长句才按逗号细切，
+    时长解耦（evolution.md §二.4）。仅当显式给定 max_segment 时，超长句才按逗号和词边界细切，
     并对跨块损坏的时间戳钳制（min/max + 钳制，免疫对齐器伪间隙/时间戳回退）。
 
     段文本取自 full_text 切片（非词拼接）→ 保留模型原生标点、concat(segments)==full_text。
@@ -254,7 +253,7 @@ def _segment(full_text: str, words, duration: float, max_segment, settings=cfg) 
 
     positions = _word_positions(full_text, words)        # 每词在 full_text 的起始下标（同序）
     # max_segment 缺省 → None：默认只按标点/词间隙分句，不按时长二次切，也不钳制句长。
-    # 仅当调用方显式给定 max_segment 时，超长句才按逗号细切并对损坏时间戳钳制。
+    # 仅当调用方显式给定 max_segment 时，超长句才按逗号和词边界细切并对损坏时间戳钳制。
     max_seg = float(max_segment) if max_segment else None
 
     cuts = list(sentence_cuts(full_text))
@@ -262,17 +261,8 @@ def _segment(full_text: str, words, duration: float, max_segment, settings=cfg) 
         return _clamp_segments(
             _segment_by_word_gap(full_text, words, positions, max_seg, settings), duration)
 
-    # 句级切片；仅在显式 max_seg 时把超 max_seg 的句子在逗号处细切
-    final = []
-    for c0, c1 in _spans(0, len(full_text), cuts):
-        if max_seg and _span_seconds(c0, c1, positions, words) > max_seg:
-            sub = [c0 + m.end() for m in re.finditer(_CLAUSE_PUNCT, full_text[c0:c1])]
-            final.extend(_spans(c0, c1, sub))
-        else:
-            final.append((c0, c1))
-
     segments = []
-    for c0, c1 in final:
+    for c0, c1 in _spans(0, len(full_text), cuts):
         text = full_text[c0:c1]
         sw = [w for i, w in enumerate(words) if c0 <= positions[i] < c1]
         if not sw:                                       # 纯标点/空片段 → 文本并入前段
@@ -283,8 +273,12 @@ def _segment(full_text: str, words, duration: float, max_segment, settings=cfg) 
             text = full_text[:c1]  # 首个有词片段同时保留开头的标点和空白
         start = min(w["start"] for w in sw)
         end = max(w["end"] for w in sw)                  # min/max 保证 end>=start
-        if max_seg and end - start > max_seg * _DURATION_CLAMP_FACTOR:
-            end = start + max_seg                        # 跨块时间戳损坏 → 钳制为近似时长
+        if max_seg and end - start > max_seg:
+            if valid_words(text, sw, start, end):
+                segments.extend(split_long_words(text, sw, max_seg))
+                continue
+            if end - start > max_seg * _DURATION_CLAMP_FACTOR:
+                end = start + max_seg                    # 仅损坏的时间戳才钳制为近似时长
         segments.append({"start": round(start, 3), "end": round(end, 3),
                          "text": text, "words": list(sw)})
     segments = _clamp_segments(segments, duration)
@@ -314,11 +308,6 @@ def _spans(lo: int, hi: int, cut_ends: list) -> list:
     if s < hi:
         spans.append((s, hi))
     return spans
-
-
-def _span_seconds(c0: int, c1: int, positions: list, words: list) -> float:
-    sw = [w for i, w in enumerate(words) if c0 <= positions[i] < c1]
-    return (max(w["end"] for w in sw) - min(w["start"] for w in sw)) if sw else 0.0
 
 
 def _segment_by_word_gap(full_text: str, words: list, positions: list, max_seg: float, settings) -> list:

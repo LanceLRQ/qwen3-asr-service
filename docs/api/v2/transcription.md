@@ -76,7 +76,7 @@ curl -X POST http://127.0.0.1:8765/v2/asr \
 | with_punc | bool | 服务端默认 | 仅给缺少句末标点的块补齐。关闭时跳过恢复，保留识别文本中已有的标点 |
 | with_words | bool | 服务端默认 | 使用有效的原生词时间，缺失时尝试已加载的对齐器。关闭后不请求词时间、不对齐 |
 | diarize | bool | 服务端默认 | 是否做说话人分离（关闭可省算力；需说话人引擎已加载） |
-| max_segment | int | 服务端默认 | VAD 切片合并最大时长（秒），范围 `[1, 30]` |
+| max_segment | int | 服务端默认 | VAD 切片合并时长上限（秒），范围 `[1, 30]`。显式设置时还用于分句，有词时间的长句按词边界切分，单个超长词保留完整时间 |
 | speaker_id_threshold | float | 服务端默认 | 声纹 1:N 识别阈，范围 `[0, 1]`（需声纹库已启用） |
 | speaker_id_margin | float | 服务端默认 | 声纹 top1-top2 margin，范围 `[0, 1]`（需声纹库已启用） |
 | scene_preset | string | 服务端默认 | 场景预设 `balanced`、`live` 或 `music`，未知名称回退到 `balanced`。需启用音频标注和场景识别 |

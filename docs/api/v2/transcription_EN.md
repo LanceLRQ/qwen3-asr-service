@@ -76,7 +76,7 @@ curl -X POST http://127.0.0.1:8765/v2/asr \
 | with_punc | bool | server default | Restore missing sentence punctuation per chunk. Disabling restoration preserves punctuation already in the transcript. |
 | with_words | bool | server default | Use valid backend word times, then try a loaded aligner for gaps. Disabling this skips both the timestamp request and alignment. |
 | diarize | bool | server default | Whether to run speaker diarization (turn off to save compute; requires the speaker engine loaded) |
-| max_segment | int | server default | Max VAD-merge segment length (seconds), range `[1, 30]` |
+| max_segment | int | server default | VAD merge limit in seconds, range `[1, 30]`. An explicit value also splits long sentences at word boundaries when timing is available. A longer single word retains its full duration. |
 | speaker_id_threshold | float | server default | Voiceprint 1:N identification threshold, range `[0, 1]` (requires the voiceprint DB enabled) |
 | speaker_id_margin | float | server default | Voiceprint top1-top2 margin, range `[0, 1]` (requires the voiceprint DB enabled) |
 | scene_preset | string | server default | Scene preset `balanced`, `live` or `music`. Unknown names fall back to `balanced`. Requires audio tagging and scene detection. |
