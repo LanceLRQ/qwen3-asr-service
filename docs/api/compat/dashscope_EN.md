@@ -4,7 +4,7 @@
 
 Drop-in shim for clients already built against the **Alibaba Cloud DashScope (Paraformer)** speech ecosystem. DashScope Paraformer **recorded-file recognition** (async): submit → poll → fetch second-hop result. Client `dashscope.base_http_api_url = "http://<host>:8765/compat/dashscope/api/v1"`.
 
-> Offline endpoints need `--enable-dashscope-api` at startup; realtime additionally needs `--enable-stream`. Authentication and client pointing: see the [Compatibility APIs Overview](../compat_EN.md#2-authentication).
+> Enable `--enable-dashscope-api`. Standard and remote modes also require `--enable-stream` for realtime. See [authentication](../compat_EN.md#2-authentication).
 
 > ⚠️ The DashScope endpoint only accepts `file_urls` (a list of URLs downloaded server-side). For **local file upload**, use the OpenAI endpoint [`/audio/transcriptions`](openai_EN.md#transcription) (multipart) or native [`POST /v2/asr`](../v2/transcription_EN.md).
 
@@ -86,7 +86,7 @@ print(result.output)
 WS /inference
 ```
 
-Paraformer realtime (standard mode needs `--enable-stream`; under vLLM mode `--serve-mode vllm` it auto-mounts with `--enable-dashscope-api`, no `--enable-stream` needed). ws base = `ws://<host>:8765/compat/dashscope/api-ws/v1`. `header/payload` envelope:
+Paraformer realtime (standard and remote modes need `--enable-stream`; under vLLM mode `--serve-mode vllm` it auto-mounts with `--enable-dashscope-api`, no `--enable-stream` needed). ws base = `ws://<host>:8765/compat/dashscope/api-ws/v1`. `header/payload` envelope:
 
 1. Client → `run-task`: `{"header":{"action":"run-task","task_id":"<uuid>","streaming":"duplex"},"payload":{"parameters":{"format":"pcm","sample_rate":16000,"language_hints":["zh"]}}}`
 2. Server → `task-started`
@@ -95,7 +95,7 @@ Paraformer realtime (standard mode needs `--enable-stream`; under vLLM mode `--s
 5. Client → `finish-task` → Server → `task-finished`
 6. The same connection can issue another `run-task` (connection reuse)
 
-> **Capabilities & limits**: depends on the serving mode — **standard** (VAD-offline) emits only whole sentences `result-generated` (`sentence_end:true`), no intermediate results (`sentence_end:false`); **vLLM** (`--serve-mode vllm`, native streaming) streams intermediate `result-generated` within a sentence (`sentence_end:false`, cumulative text, `begin_time`/`end_time`=null, no `words`), then a final `sentence_end:true`. DashScope's intermediate-result semantics are inherently cumulative and align naturally with vLLM partials — forwarded cleanly (not best-effort).
+> **Capabilities & limits**  Standard and remote whole-utterance sessions emit `result-generated` with `sentence_end=true`. Native vLLM and incremental remote sessions also emit cumulative text with `sentence_end=false`, null begin/end times and no `words`. Incremental remote requires a separate `--remote-stream-url` service and supports a single session.
 
 ---
 

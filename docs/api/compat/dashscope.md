@@ -4,7 +4,7 @@
 
 为已接入 **阿里云 DashScope（Paraformer）** 语音生态的客户端提供 drop-in 垫片。DashScope Paraformer **录音文件识别**（异步）：提交 → 轮询 → 取二跳结果。客户端 `dashscope.base_http_api_url = "http://<host>:8765/compat/dashscope/api/v1"`。
 
-> 离线接口需启动时 `--enable-dashscope-api`；实时识别另需 `--enable-stream`。认证与客户端指向见[兼容接口概览](../compat.md#2-认证)。
+> 启动时开启 `--enable-dashscope-api`。standard 和 remote 的实时接口还需 `--enable-stream`。详见[认证](../compat.md#2-认证)。
 
 > ⚠️ DashScope 端点只接受 `file_urls`（URL 列表，服务端下载）。如需**本地文件上传**，请改用 OpenAI 端点 [`/audio/transcriptions`](openai.md#转写)（multipart 上传）或原生 [`POST /v2/asr`](../v2/transcription.md#提交-asr-任务)。
 
@@ -86,7 +86,7 @@ print(result.output)
 WS /inference
 ```
 
-Paraformer realtime（standard 模式需 `--enable-stream`；vLLM 模式 `--serve-mode vllm` 下随 `--enable-dashscope-api` 自动挂载，无需 `--enable-stream`）。ws base = `ws://<host>:8765/compat/dashscope/api-ws/v1`。`header/payload` 信封：
+Paraformer realtime（standard 和 remote 模式需 `--enable-stream`；vLLM 模式 `--serve-mode vllm` 下随 `--enable-dashscope-api` 自动挂载，无需 `--enable-stream`）。ws base = `ws://<host>:8765/compat/dashscope/api-ws/v1`。`header/payload` 信封：
 
 1. 客户端 → `run-task`：`{"header":{"action":"run-task","task_id":"<uuid>","streaming":"duplex"},"payload":{"parameters":{"format":"pcm","sample_rate":16000,"language_hints":["zh"]}}}`
 2. 服务端 → `task-started`
@@ -95,7 +95,7 @@ Paraformer realtime（standard 模式需 `--enable-stream`；vLLM 模式 `--serv
 5. 客户端 → `finish-task` → 服务端 → `task-finished`
 6. 同一连接可再发 `run-task` 起新任务（连接复用）
 
-> **能力与限制**：取决于运行模式——**standard**（VAD-offline）只产整句 `result-generated`（`sentence_end:true`），不产中间结果（`sentence_end:false`）；**vLLM**（`--serve-mode vllm`，原生流式）在句内逐步下发中间 `result-generated`（`sentence_end:false`，累计文本，`begin_time`/`end_time`=null、不带 `words`），句末再发 `sentence_end:true` 整句。DashScope 中间结果语义本就累计，与 vLLM partial 天然契合、干净直发（非 best-effort）。
+> **能力与限制**  standard 和远端整句只发送 `sentence_end=true` 的 `result-generated`。原生 vLLM 和远端增量还发送 `sentence_end=false` 的累计中间文本，此时时间为 `null`，不带 `words`。远端增量需独立的 `--remote-stream-url` 服务，限一个会话。
 
 ---
 

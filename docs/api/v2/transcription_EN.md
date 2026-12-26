@@ -61,8 +61,8 @@ curl -X POST http://127.0.0.1:8765/v2/asr \
 | language | string | null | Language hint; `null`/omitted = auto-detect. Accepted forms and normalization: see [below](#language-codes-and-normalization) |
 | identify_speakers | bool | false | Run voiceprint identification on the diarized speakers (requires both speaker diarization and the [voiceprint database](speakers_EN.md#speaker-diarization--voiceprint-identification) to be enabled) |
 | return_speaker_id | bool | false | Return the voiceprint-DB uuid in `segments[].speaker_id` for matched/enrolled speakers (so clients can remember voiceprints; `result.speakers[]` always carries `speaker_id` — this flag only controls per-segment attachment) |
-| with_punc | bool | server default | Standard and remote can skip local punctuation restoration. vLLM uses native punctuation and warns if asked to disable it. |
-| with_words | bool | server default | Whether to emit word-level timestamps (requires the alignment model loaded) |
+| with_punc | bool | server default | Restore missing sentence punctuation per chunk. Disabling restoration preserves punctuation already in the transcript. |
+| with_words | bool | server default | Use valid backend word times, then try a loaded aligner for gaps. Disabling this skips both the timestamp request and alignment. |
 | diarize | bool | server default | Whether to run speaker diarization (turn off to save compute; requires the speaker engine loaded) |
 | max_segment | int | server default | Max VAD-merge segment length (seconds), range `[1, 30]` |
 | speaker_id_threshold | float | server default | Voiceprint 1:N identification threshold, range `[0, 1]` (requires the voiceprint DB enabled) |
@@ -70,6 +70,16 @@ curl -X POST http://127.0.0.1:8765/v2/asr \
 | scene_preset | string | server default | Scene preset `balanced`, `live` or `music`. Unknown names fall back to `balanced`. Requires audio tagging and scene detection. |
 
 Omit `with_punc`, `with_words` or `diarize` to inherit the server default, or send `true` or `false` to request a specific setting. Voiceprint identification requires diarization. `return_speaker_id` and both voiceprint thresholds require `identify_speakers=true`. Out-of-range numbers return 400. Look for ignored options in `warnings` on direct responses or `result.warnings` on tasks.
+
+#### Per-chunk completion and warnings
+
+All [four offline entry points](../../development_EN.md#call-the-offline-pipeline-from-python) use these rules.
+
+1. Keep complete punctuation such as `到了！` and `“Wait.”`. A decimal point in `3.14` does not end a sentence. Only speech chunks missing an ending use the loaded restorer. If native punctuation cannot be disabled, the text retains it and `warnings` includes `with_punc`.
+2. After restoration, check word order, text coverage, monotonic times and chunk bounds. Valid word times need no language. For local alignment, use a valid structured `language`, then a Qwen prefix, then the request hint. Skip alignment for unknown or unsupported languages. Validate again after splitting sentences and keep valid words elsewhere.
+3. If a requested or attempted step fails, use the transcript, read the deduplicated `warnings` and check each segment for `words` and `speaker`. Silence, disabled optional output and successful repairs do not trigger those warnings. A failed remote transcription returns HTTP 502 on native sync or `failed` on a queued job.
+
+For a text-only upstream with `--remote-enable-align`, add `language=en` to the example request above. Without a detected language, hint or valid upstream word times, `with_words=true` returns the text with a `with_words` warning. See the [capability matrix](basics_EN.md#choosing-capabilities-by-mode).
 
 #### Language codes and normalization
 
@@ -152,7 +162,7 @@ Response (200):
 WS /v2/asr/stream
 ```
 
-**Prerequisites**: vLLM always mounts this endpoint. In standard mode, enable realtime (`--enable-stream` or config `enable_stream: true`). The endpoint does not exist otherwise; probe [`GET /v2/capabilities`](basics_EN.md#capabilities) and check `stream.enabled` first.
+**Prerequisites**: vLLM always mounts this endpoint. In standard and remote modes, enable realtime (`--enable-stream` or config `enable_stream: true`). The endpoint does not exist otherwise; probe [`GET /v2/capabilities`](basics_EN.md#capabilities) and check `stream.enabled` first.
 
 > Browser test page: start with `--web` and open `/web-ui/stream` (microphone capture / simulated streaming from an audio file).
 
@@ -197,13 +207,13 @@ Client                                  Server
 | energy_floor_dbfs | server default | Override the absolute energy gate (dBFS) for this session, range `[-90, 0]`; out-of-range returns `invalid_config` |
 | snr_min_db | server default | Override the adaptive SNR gate (dB) for this session, range `[0, 40]`; `0` disables this gate |
 | speaker_threshold | server default | Online clustering cosine threshold, range `[0.2, 0.9]` (requires `capabilities.speaker_labels=true`) |
-| speaker_min_seg_ms | server default | Short-segment gate (ms), range `[0, 10000]` |
+| speaker_min_seg_ms | server default | Short-segment threshold in ms, range `[0, 10000]`. Shorter segments can only match existing speakers. An unmatched segment has no label and does not trigger a processing error. |
 | speaker_max | server default | Max speakers, range `[1, 50]` |
 | speaker_id_threshold | server default | Voiceprint identification threshold, range `[0, 1]` (requires `capabilities.speaker_identification=true`) |
 | speaker_id_margin | server default | Voiceprint top1-top2 margin, range `[0, 1]` |
 | max_end_silence_ms | server default | Endpoint trailing silence (ms), range `[200, 2000]`: smaller = faster output but choppier; larger = won't interrupt but slower |
 | max_segment_sec | server default | Long-sentence fallback split (seconds), range `[1, 60]` |
-| with_punc / with_words / diarize | server default | standard mode: disable punctuation / word timestamps / diarization (off only; can't enable a model that isn't loaded) |
+| with_punc / with_words / diarize | server default | Check `stream.features`. Whole-utterance modes can skip local restoration. Only standard supports loaded word times and speaker labels per session. |
 
 > **Clamping & soft notices**: these overrides affect only the current session; out-of-range / wrong-type → `invalid_config` (fatal).
 > A well-formed param whose feature isn't enabled (e.g. `diarize:true` with no speaker engine loaded) does NOT error —
@@ -237,7 +247,7 @@ All server-to-client messages use a uniform envelope and carry a `type`:
 
 | type | Fields | Description |
 |------|--------|-------------|
-| `session.created` | `protocol`("qwen3-asr-stream") / `protocol_version`("1.0") / `mode` / `backend` / `sample_rate` / `capabilities` / `limits` | Sent on connect; `capabilities` contains `partial_results` / `word_timestamps` / `languages_auto` / `speaker_labels` / `speaker_identification`, plus tunability flags `noise_filter_tunable` / `speaker_tunable` / `endpoint_tunable` / `output_toggles` (whether the corresponding overrides can be tuned in this session); `limits` contains `max_frame_bytes` / `max_backlog_bytes` — clients pushing faster than real time should pace themselves accordingly (use `final.end` as processing-progress feedback and keep the unprocessed backlog below the limit) |
+| `session.created` | `protocol`("qwen3-asr-stream") / `protocol_version`("1.0") / `mode` / `backend` / `sample_rate` / `capabilities` / `limits` | Sent on connect; `capabilities` contains `features` / `partial_results` / `word_timestamps` / `languages_auto` / `speaker_labels` / `speaker_identification`, plus tunability flags `noise_filter_tunable` / `speaker_tunable` / `endpoint_tunable` / `output_toggles` (whether the corresponding overrides can be tuned in this session); `limits` contains `max_frame_bytes` / `max_backlog_bytes` — clients pushing faster than real time should pace themselves accordingly (use `final.end` as processing-progress feedback and keep the unprocessed backlog below the limit) |
 | `partial` | `seg_id` / `text` | Intermediate result (only for backends with `partial_results=true`; vad-offline does not produce them) |
 | `final` | `seg_id` / `text` / `start` / `end` / `words` / `speaker` / `speaker_name` / `speaker_id` / `scene` / `scene_scores` | Finalized sentence-level result; `start`/`end` in milliseconds; `words` only when `word_timestamps=true`; `speaker` (anonymous label A/B/C…) only when `speaker_labels=true` and this segment is decidable; `speaker_name` only when `identify_speakers=true` and a voiceprint matches; `speaker_id` (voiceprint-DB uuid) only when `return_speaker_id=true` and matched/enrolled; `scene` (segment's dominant scene) / `scene_scores` (per-bucket distribution) only when `capabilities.stream.scene=true`, semantics identical to offline `segments[].scene` / `scene_scores` |
 | `enroll.ack` | `label` / `speaker_id` / `name` / `matched_existing` | Acknowledgement of a successful explicit `enroll`: `speaker_id` is the speaker's uuid, `name` the final display name; `matched_existing=true` means it matched an existing speaker and appended a template (no new row) |
@@ -248,7 +258,7 @@ All server-to-client messages use a uniform envelope and carry a `type`:
 `final` example:
 
 ```json
-{"type": "final", "seg_id": 0, "text": "甚至出现交易几乎停滞的情况。", "start": 320, "end": 3520, "words": null}
+{"type": "final", "seg_id": 0, "text": "甚至出现交易几乎停滞的情况。", "start": 320, "end": 3520}
 ```
 
 `scene` example:
@@ -263,13 +273,21 @@ Values of `code` in the uniform `error` envelope:
 
 | code | fatal | Description |
 |------|-------|-------------|
+| `params_ignored` | no | Unsupported option, typically after `start`. Upstream punctuation may become known only at the end of the utterance. |
+| `auxiliary_failed` | no | `message` lists failed steps. An utterance warning carries the `seg_id` of the single following `final`. Continue receiving without replaying audio. |
 | `invalid_config` | yes | `start` message validation failed (e.g. `audio_fs` out of range) |
 | `frame_too_large` | no | Frame exceeds 2MB; the frame is dropped |
 | `backlog_overflow` | yes | Processing backlog exceeds 8MB (~4 minutes of audio); session disconnected |
 | `feed_failed` | no | A segment failed to process; skipped, session continues |
 | `enroll_failed` | no | An `enroll` message failed (malformed / missing consent / unknown label / insufficient sample duration / feature not enabled / DB error); no disconnect |
 | `session_timeout` | yes | Session exceeded the max duration (default 1 hour) |
-| `internal` | yes | Internal error |
+| `internal` | yes | Includes failed transcription. No successful `final` for that utterance. |
+
+For example, a missing word alignment leaves the transcript available. `final.start/end` use milliseconds. `final.words[].start/end` use seconds from session start.
+
+```json
+{"type":"error","code":"auxiliary_failed","message":"辅助处理未完成: with_words","seg_id":0,"fatal":false}
+```
 
 ### WebSocket Close Codes
 

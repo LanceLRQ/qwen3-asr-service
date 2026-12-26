@@ -13,7 +13,7 @@ The HTTP service and [Python entry point](development_EN.md#call-the-offline-pip
 
 Python callers own their input files. The service cleans up HTTP uploads. A timeout or disconnect requests cooperative cancellation. The slot and uploaded file are released only after in-flight inference exits.
 
-In remote mode each VAD chunk goes to the Qwen HTTP server. Local components handle sentence segmentation, optional speaker labels and optional word alignment (`--remote-enable-align`). Without word times, within-chunk sentence boundaries are estimated from text length. By default, remote and standard modes share the VAD-based realtime session. The remote gateway sends each finished utterance upstream. With `--remote-stream-url`, the gateway sends incoming audio chunks to a separate Qwen streaming demo and returns cumulative partial transcripts. Local vLLM uses incremental decoding.
+Remote mode sends each VAD chunk to the HTTP transcription service. It accepts plain text, the Qwen language prefix and verified word times in chunk-relative seconds. `--remote-word-timestamps` requests word times from a compatible upstream. `--remote-enable-align` adds local alignment for missing or invalid chunks. Standard and remote share the whole-utterance VAD path. Remote incremental decoding requires a separate `--remote-stream-url` service. Local vLLM uses its native decoder. See [capabilities by mode](api/v2/basics_EN.md#choosing-capabilities-by-mode).
 
 ## Project Structure
 
@@ -39,13 +39,17 @@ asr-service/
 │   │   ├── qwen_asr_engine.py     # Qwen3-ASR recognition engine (GPU)
 │   │   ├── openvino_asr_engine.py # OpenVINO ASR engine (CPU)
 │   │   ├── processor_numpy.py     # Pure NumPy Mel extraction + BPE decoding
+│   │   ├── remote_asr_engine.py   # Remote HTTP language and word-time conversion
 │   │   ├── vad_engine.py          # FSMN-VAD voice activity detection engine
+│   │   ├── streaming_vad_engine.py # Per-session VAD state and millisecond events
 │   │   └── punc_engine.py         # CT-Transformer punctuation engine
 │   ├── pipeline/
 │   │   ├── asr_pipeline.py        # ASR pipeline orchestration
+│   │   ├── offline_auxiliary.py   # Offline speaker labels and missing-output checks
 │   │   └── audio_preprocessor.py  # ffmpeg format conversion
 │   ├── runtime/
 │   │   ├── device.py              # Device detection and selection
+│   │   ├── capabilities.py        # Feature sources and per-mode controls
 │   │   ├── assembly.py            # Shared offline engine setup for HTTP and Python
 │   │   ├── offline.py             # Shared inference slot for direct calls and tasks
 │   │   ├── task_manager.py        # Task queue management

@@ -1,0 +1,67 @@
+{
+  "samples": [
+    {"config": "standard", "sample": "short", "segments": 1, "words": 6, "warnings": [], "speakers": ["A"], "text_sha256": "048abbdca6a432a2e3f80f11b63a38796f2b043a98010bb55aec894517501346", "entry_sha256": {"http_sync": "e5943e6ef10e982c6e9c9bcc829f95f5aa2f0c8eac2e69a7a9988cda31cb092d", "http_task": "e5943e6ef10e982c6e9c9bcc829f95f5aa2f0c8eac2e69a7a9988cda31cb092d", "python_direct": "e5943e6ef10e982c6e9c9bcc829f95f5aa2f0c8eac2e69a7a9988cda31cb092d", "python_task": "e5943e6ef10e982c6e9c9bcc829f95f5aa2f0c8eac2e69a7a9988cda31cb092d"}, "s3_delta": {"segments": 0, "words": 0}},
+    {"config": "standard", "sample": "dialogue", "segments": 3, "words": 18, "warnings": [], "speakers": ["A"], "text_sha256": "a397350b8b73b62624f7f552ba2f3d9a58b3f14f217ca642e28f9816e07926cc", "entry_sha256": {"http_sync": "fed14b93e7566db25f666fea2a831b4390ab39c94e4dd59dbaa2e6129cd3eb9a", "http_task": "fed14b93e7566db25f666fea2a831b4390ab39c94e4dd59dbaa2e6129cd3eb9a", "python_direct": "fed14b93e7566db25f666fea2a831b4390ab39c94e4dd59dbaa2e6129cd3eb9a", "python_task": "fed14b93e7566db25f666fea2a831b4390ab39c94e4dd59dbaa2e6129cd3eb9a"}, "s3_delta": {"segments": 0, "words": 0}},
+    {"config": "standard", "sample": "silence", "segments": 0, "words": 0, "warnings": [], "speakers": [], "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "entry_sha256": {"http_sync": "7ccea0264555831555a7d8168781e8fe6c87def911cdc5d87996d36734ef9fd6", "http_task": "7ccea0264555831555a7d8168781e8fe6c87def911cdc5d87996d36734ef9fd6", "python_direct": "7ccea0264555831555a7d8168781e8fe6c87def911cdc5d87996d36734ef9fd6", "python_task": "7ccea0264555831555a7d8168781e8fe6c87def911cdc5d87996d36734ef9fd6"}, "s3_delta": {"segments": 0, "words": 0}},
+    {"config": "standard", "sample": "noise", "segments": 0, "words": 0, "warnings": [], "speakers": [], "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "s3_delta": {"segments": 0, "words": 0}},
+    {"config": "standard", "sample": "long", "segments": 30, "words": 180, "warnings": [], "speakers": ["A", "B", "C"], "text_sha256": "db3a15b7333f1ac4f0572d9116716a80451244819b6988a6a8feea95bf91c385", "entry_sha256": {"http_sync": "43070f307c5b0b99bf86347eb74a07c0118efe5cc2280d8f47bd4bd599b3f035", "http_task": "43070f307c5b0b99bf86347eb74a07c0118efe5cc2280d8f47bd4bd599b3f035", "python_direct": "43070f307c5b0b99bf86347eb74a07c0118efe5cc2280d8f47bd4bd599b3f035", "python_task": "43070f307c5b0b99bf86347eb74a07c0118efe5cc2280d8f47bd4bd599b3f035"}, "s3_delta": {"segments": 0, "words": 0}},
+    {"config": "vllm", "sample": "short", "segments": 1, "words": 6, "warnings": [], "speakers": ["A"], "text_sha256": "048abbdca6a432a2e3f80f11b63a38796f2b043a98010bb55aec894517501346", "s3_delta": {"segments": 0, "words": 0}},
+    {"config": "vllm", "sample": "dialogue", "segments": 3, "words": 18, "warnings": [], "speakers": ["A"], "text_sha256": "53dc33ac34081ccbe90db9caad832662af3797941eb72e9b2a99ebf0f0cf7673", "s3_delta": {"segments": 0, "words": 0}},
+    {"config": "vllm", "sample": "silence", "segments": 4, "words": 13, "warnings": [], "speakers": ["A"], "text_sha256": "a7c021c41194a3dc2e7083e917c78c8491d59435ba5df1f255ec4dc8db4fb747", "no_speaker_overlap_s": [[2.88, 2.88], [3.68, 3.68]], "s3_delta": {"segments": 0, "words": 0}},
+    {"config": "vllm", "sample": "noise", "segments": 1, "words": 2, "warnings": [], "speakers": ["A"], "text_sha256": "eb86bd79d9a9c072c03c586de6e151783e90572aad7b3c1761cdd1ec396352ab", "s3_delta": {"segments": -1, "words": 0}},
+    {"config": "vllm", "sample": "long", "segments": 30, "words": 180, "warnings": ["diarize"], "speakers": ["A", "B", "C", "D"], "text_sha256": "482f8e24e9184272c7337f4c074b91e518e461f90df89ce3a8159e390bb111d1", "no_speaker_overlap_s": [[43.767, 44.727], [75.92, 75.92]], "s3_delta": {"segments": 6, "words": 0}},
+    {"config": "remote-only", "sample": "short", "segments": 1, "words": 0, "warnings": ["with_words", "diarize"], "speakers": [], "text_sha256": "048abbdca6a432a2e3f80f11b63a38796f2b043a98010bb55aec894517501346"},
+    {"config": "remote-only", "sample": "dialogue", "segments": 3, "words": 0, "warnings": ["with_words", "diarize"], "speakers": [], "text_sha256": "a397350b8b73b62624f7f552ba2f3d9a58b3f14f217ca642e28f9816e07926cc", "s3_delta": {"segments": 0, "words": 0}},
+    {"config": "remote-only", "sample": "silence", "segments": 0, "words": 0, "warnings": [], "speakers": [], "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+    {"config": "remote-only", "sample": "noise", "segments": 0, "words": 0, "warnings": [], "speakers": [], "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+    {"config": "remote-only", "sample": "long", "segments": 30, "words": 0, "warnings": ["with_words", "diarize"], "speakers": [], "text_sha256": "0e80e5f3553ded4d8c516211b6960d004fcd91fbd3115854cb27d6f13501b700"},
+    {"config": "remote-align", "sample": "short", "segments": 1, "words": 6, "warnings": ["diarize"], "speakers": [], "text_sha256": "048abbdca6a432a2e3f80f11b63a38796f2b043a98010bb55aec894517501346"},
+    {"config": "remote-align", "sample": "dialogue", "segments": 3, "words": 18, "warnings": ["diarize"], "speakers": [], "text_sha256": "a397350b8b73b62624f7f552ba2f3d9a58b3f14f217ca642e28f9816e07926cc", "s3_delta": {"segments": 0, "words": 0}},
+    {"config": "remote-align", "sample": "silence", "segments": 0, "words": 0, "warnings": [], "speakers": [], "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+    {"config": "remote-align", "sample": "noise", "segments": 0, "words": 0, "warnings": [], "speakers": [], "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+    {"config": "remote-align", "sample": "long", "segments": 30, "words": 180, "warnings": ["diarize"], "speakers": [], "text_sha256": "db3a15b7333f1ac4f0572d9116716a80451244819b6988a6a8feea95bf91c385"},
+    {"config": "remote-speaker", "sample": "short", "segments": 1, "words": 0, "warnings": ["with_words"], "speakers": ["A"], "text_sha256": "048abbdca6a432a2e3f80f11b63a38796f2b043a98010bb55aec894517501346", "s3_delta": {"segments": 0, "words": 0}},
+    {"config": "remote-speaker", "sample": "dialogue", "segments": 3, "words": 0, "warnings": ["with_words"], "speakers": ["A"], "text_sha256": "a397350b8b73b62624f7f552ba2f3d9a58b3f14f217ca642e28f9816e07926cc", "s3_delta": {"segments": 0, "words": 0}},
+    {"config": "remote-speaker", "sample": "silence", "segments": 0, "words": 0, "warnings": [], "speakers": [], "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "s3_delta": {"segments": 0, "words": 0}},
+    {"config": "remote-speaker", "sample": "noise", "segments": 0, "words": 0, "warnings": [], "speakers": [], "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "s3_delta": {"segments": 0, "words": 0}},
+    {"config": "remote-speaker", "sample": "long", "segments": 30, "words": 0, "warnings": ["with_words"], "speakers": ["A", "B", "C"], "text_sha256": "0e80e5f3553ded4d8c516211b6960d004fcd91fbd3115854cb27d6f13501b700", "s3_delta": {"segments": 0, "words": 0}},
+    {"config": "remote-all", "sample": "short", "segments": 1, "words": 6, "warnings": [], "speakers": ["A"], "text_sha256": "048abbdca6a432a2e3f80f11b63a38796f2b043a98010bb55aec894517501346", "s3_delta": {"segments": 0, "words": 0}},
+    {"config": "remote-all", "sample": "dialogue", "segments": 3, "words": 18, "warnings": [], "speakers": ["A"], "text_sha256": "a397350b8b73b62624f7f552ba2f3d9a58b3f14f217ca642e28f9816e07926cc", "s3_delta": {"segments": 0, "words": 0}},
+    {"config": "remote-all", "sample": "silence", "segments": 0, "words": 0, "warnings": [], "speakers": [], "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "s3_delta": {"segments": 0, "words": 0}},
+    {"config": "remote-all", "sample": "noise", "segments": 0, "words": 0, "warnings": [], "speakers": [], "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "s3_delta": {"segments": 0, "words": 0}},
+    {"config": "remote-all", "sample": "long", "segments": 30, "words": 180, "warnings": [], "speakers": ["A", "B", "C"], "text_sha256": "db3a15b7333f1ac4f0572d9116716a80451244819b6988a6a8feea95bf91c385", "s3_delta": {"segments": 0, "words": 0}}
+  ],
+  "components": [
+    {"model": "qwen3-asr", "vad": "fsmn", "restore": true, "vad_calls": 1, "asr_calls": 3, "restore_calls": 0, "warnings": [], "text": "The blue train leaves at noon.Please meet me at the station.I will bring the yellow bag.", "segments": 3},
+    {"model": "pocketsphinx-en-us", "vad": "fsmn", "restore": true, "vad_calls": 1, "asr_calls": 3, "restore_calls": 3, "warnings": [], "text": "The bullet train leaves at noon.Please meet me at the station.I will bring the yellow band.", "segments": 3},
+    {"model": "pocketsphinx-en-us", "vad": "energy", "restore": true, "vad_calls": 1, "asr_calls": 2, "restore_calls": 2, "warnings": [], "text": "Blood drained leaves at noon, please meet me at the station.I will bring the yellow band.", "segments": 2},
+    {"model": "pocketsphinx-en-us", "vad": "energy", "restore": false, "vad_calls": 1, "asr_calls": 2, "restore_calls": 0, "warnings": ["with_punc"], "text": "blood drained leaves at noon please meet me at the station i will bring the yellow band", "segments": 2}
+  ],
+  "structured": [
+    {"with_words": true, "language": "English", "words_per_segment": [6, 6, 6], "warnings": [], "text": "The blue train leaves at noon.Please meet me at the station.I will bring the yellow bag."},
+    {"with_words": false, "language": "English", "words_per_segment": [0, 0, 0], "warnings": [], "text": "The blue train leaves at noon.Please meet me at the station.I will bring the yellow bag."}
+  ],
+  "text_only_alignment": [
+    {"language": null, "requested": true, "asr_calls": 3, "align_calls": 0, "segments": 3, "words": [0, 0, 0], "warnings": ["with_words"]},
+    {"language": "en", "requested": true, "asr_calls": 3, "align_calls": 3, "segments": 3, "words": [6, 6, 6], "warnings": []},
+    {"language": "en", "requested": false, "asr_calls": 3, "align_calls": 0, "segments": 3, "words": [0, 0, 0], "warnings": []}
+  ],
+  "fixed_embeddings": [
+    {"revision": "s5", "windows": 50, "cluster_count_frequencies": {"2": 2, "3": 30, "4": 8}},
+    {"revision": "s6", "windows": 50, "cluster_count_frequencies": {"2": 6, "3": 25, "4": 9}}
+  ],
+  "vad_offline_ms": [
+    {"before": [[910, 3030], [3850, 6050], [6900, 8870]], "after": [[910, 3030], [3850, 6050], [6900, 8870]]}
+  ],
+  "vad_stream_ms": [
+    {"threshold_ms": 300, "events": [{"type": "start", "start": 910, "end": null}, {"type": "end", "start": null, "end": 3030}, {"type": "start", "start": 3850, "end": null}, {"type": "end", "start": null, "end": 6050}, {"type": "start", "start": 6900, "end": null}, {"type": "end", "start": null, "end": 8870}], "interleaved_equals_isolated": true},
+    {"threshold_ms": 1500, "events": [{"type": "start", "start": 910, "end": null}, {"type": "end", "start": null, "end": 6050}, {"type": "start", "start": 7030, "end": null}, {"type": "end", "start": null, "end": 9750}], "interleaved_equals_isolated": true}
+  ],
+  "vllm_same_output_split": [
+    {"sample": "short", "before": 1, "after": 1, "words": 6, "text_and_words_equal": true},
+    {"sample": "dialogue", "before": 3, "after": 3, "words": 18, "text_and_words_equal": true},
+    {"sample": "silence", "before": 1, "after": 1, "words": 1, "text_and_words_equal": true},
+    {"sample": "noise", "before": 2, "after": 1, "words": 2, "text_and_words_equal": true},
+    {"sample": "long", "before": 24, "after": 30, "words": 180, "text_and_words_equal": true}
+  ]
+}

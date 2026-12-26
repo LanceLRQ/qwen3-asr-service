@@ -32,11 +32,14 @@
 |------|------|--------|------|
 | `--serve-mode` | `standard` / `vllm` / `remote` | `standard` | 运行模式；`vllm`=vLLM 原生流式（GPU 专用，partial→final 实时 + 离线 `/v2/asr`） |
 | `--remote-base-url` | API 基址 | 未设置 | remote 必填，指向离线服务，例如 `http://offline:8001/v1`。 |
+| `--remote-model` | 模型别名 | `qwen3-asr` | `/models` 只能确认别名。需分别确认语种、词时间和增量能力。 |
+| `--remote-word-timestamps` / `--no-remote-word-timestamps` | 布尔 | 关闭 | YAML 键为 `remote_word_timestamps`。仅在确认上游支持 `verbose_json`、word 粒度和片段相对秒数后开启。请求 `with_words=false` 时不向上游索取词时间，跳过本地对齐。 |
+| `--remote-enable-align` / `--no-remote-align` | 布尔 | 关闭 | YAML 键为 `remote_enable_align`。远端离线转写缺词或词时间无效时，按支持的语种在本地补齐。远端实时仍不提供词时间。 |
 | `--remote-stream-url` | HTTP(S) origin | 未设置 | YAML 键为 `remote_stream_url`。开启实时后使用独立的 qwen-asr-demo-streaming 服务，例如 `http://demo:8000`。省略时使用 VAD 整句转写。 |
 | `--device` | `auto` / `cuda` / `cpu` | `auto` | 运行设备，`auto` 自动检测（≥6GB 显存选 1.7B，4–6GB 选 0.6B，<4GB 关对齐，无 GPU 回退 CPU/OpenVINO） |
 | `--model-size` | `0.6b` / `1.7b` | 按显存自动选择 | ASR 模型大小 |
 | `--enable-align` / `--no-align` | - | 开启 | 对齐模型（单词级时间戳）；CPU 模式强制关闭 |
-| `--use-punc` / `--no-punc` | - | 关闭 | 标点恢复 |
+| `--use-punc` / `--no-punc` | - | 关闭 | 在 standard、remote 的离线和整句处理中加载 CT-Transformer，按块补齐。关闭恢复仍保留模型原有标点。 |
 | `--model-source` | `modelscope` / `huggingface` | `modelscope` | 模型下载源（国内推荐 modelscope） |
 
 ### 服务
@@ -287,7 +290,7 @@ api_key: "sk-your-key"
 | 增量结果（实时） | 无（按段 final） | **有 partial→final** |
 | 词级时间戳 | 支持 | **离线支持**（ForcedAligner，默认开）；实时不支持 |
 | 说话人分离/识别 | 支持 | **离线支持**（CAM++，需 `--enable-speaker`；滑窗用能量 VAD）；实时不支持 |
-| 标点 | CT-Transformer（可关） | 模型原生（**不可单独关**） |
+| 标点 | 原生，可选 CT-Transformer 补齐 | 仅原生 |
 | 离线分段边界 | FSMN-VAD | 标点优先 / 整文兜底（边界较粗） |
 | 设备 | GPU / CPU | **仅 CUDA GPU**（直接禁用 CPU，无 CPU 容器） |
 | 吞吐 | 多会话并发 | 单流串行（generate 串行，吞吐 ≈ standard） |
@@ -297,7 +300,7 @@ api_key: "sk-your-key"
 
 **离线转写（`/v2/asr`）**：vllm 模式离线复用与 standard **完全一致的异步任务契约**（`POST /v2/asr` 返回 `task_id` → 轮询 `GET /v2/tasks/{id}`、持久化、取消），ASR 走 vLLM 批量 `transcribe`。与 standard 的差异均为**质量差异、不破坏 result 结构**，并以 `result.warnings` 标注：
 - **分段**：模型原生标点优先断句（句末 `。！？；` 切句，超 `--max-segment` 的长句在逗号处细切），词级时间戳仅用于定位 start/end；无对齐器时退化为词间隙（`--vllm-segment-gap-ms`，默认 500ms）/ 整文单段。边界精度低于 FSMN-VAD。
-- **标点**：Qwen3-ASR 模型原生输出（已含标点），无法单独关闭；请求 `with_punc=false` 仅记入 `warnings`。
+- **标点**由 Qwen3-ASR 输出，部分片段可能缺失。有声结果保留原生标点，请求 `with_punc=false` 时在 `warnings` 中提示 `with_punc`。
 - **词级时间戳**：`--vllm-enable-align`（默认开）经 ForcedAligner 产出，与 standard 同款；`--no-vllm-align` 可关以省显存。
   - ⚠️ **长音频对齐 OOM**：对齐器是主进程内的独立 transformers 模型，其显存**不计入 `gpu_memory_utilization`**（该参数只约束 vLLM EngineCore 子进程）。`transcribe` 内部按 ≤180s 切块，但默认（`max_inference_batch_size=-1`）会把一个文件的**全部块一次性**喂对齐器前向——长音频（如 30 分钟≈10 块）激活叠加即 `CUDA out of memory`（短音频只 1 块、不受影响）。对策（按推荐序）：① **`--vllm-infer-batch-size`**（默认已改为 `4`）逐批对齐，峰值显存随批大小线性下降，仍在 GPU、最快；长音频仍 OOM 则降到 `1`；② `--vllm-align-device cpu` 把对齐器移到 CPU（无 GPU 争用，稳但慢）；③ 降 `--gpu-memory-utilization` 留更多 GPU 余量；④ `--no-vllm-align` 放弃词级时间戳。
 - **长音频与进度**：离线对超过 `vllm_offline_chunk_sec`（默认 180s）的音频按静音边界**逐块转写**，转写进度（0.1→0.85）随块实时更新、并可在块间响应取消（短音频整段直转）。块由 qwen_asr 同款切法产生、拼接=原音频，质量与整段一致；调小 `vllm_offline_chunk_sec` 可让进度更细、峰值显存更省。

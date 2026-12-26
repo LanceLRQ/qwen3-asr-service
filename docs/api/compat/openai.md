@@ -4,7 +4,7 @@
 
 为已接入 **OpenAI** 语音生态的客户端提供 drop-in 垫片：把 SDK 的 base url 指向本服务的 `/compat/openai/v1` 前缀即可对接，无需改动业务代码。客户端 base_url = `http://<host>:8765/compat/openai/v1`。
 
-> 离线接口需启动时 `--enable-openai-api`；实时转写另需 `--enable-stream`。认证与客户端指向见[兼容接口概览](../compat.md#2-认证)。
+> 启动时开启 `--enable-openai-api`。standard 和 remote 的实时接口还需 `--enable-stream`。详见[认证](../compat.md#2-认证)。
 
 ## 目录
 
@@ -103,7 +103,7 @@ GET /models
 WS /realtime
 ```
 
-OpenAI Realtime transcription 会话（standard 模式需 `--enable-stream`；vLLM 模式 `--serve-mode vllm` 下随 `--enable-openai-api` 自动挂载，无需 `--enable-stream`）。ws base = `ws://<host>:8765/compat/openai/v1`。
+OpenAI Realtime transcription 会话（standard 和 remote 模式需 `--enable-stream`；vLLM 模式 `--serve-mode vllm` 下随 `--enable-openai-api` 自动挂载，无需 `--enable-stream`）。ws base = `ws://<host>:8765/compat/openai/v1`。
 
 1. 服务端 → `session.created`（连接即下发）
 2. 客户端 → `session.update`：配置语言/采样率（兼容 GA `session.audio.input` 与 beta 字段路径）
@@ -111,7 +111,7 @@ OpenAI Realtime transcription 会话（standard 模式需 `--enable-stream`；vL
 4. 客户端 → `input_audio_buffer.commit`（或关闭连接）触发末句冲刷
 5. 服务端 → 每句 `conversation.item.input_audio_transcription.completed`：`{"item_id":"item_0","transcript":"识别整句"}`
 
-> **能力与限制**：取决于运行模式——**standard**（VAD-offline，`partial_results=false`）只产整句 `…completed`，不产逐字 `…delta`；**vLLM**（`--serve-mode vllm`，原生流式，`partial_results=true`）在句内逐步下发 `…delta`，句末再发 `…completed` 整句。vLLM 的 `…delta` 为 **best-effort**：partial 是当前句累计文本且可能修订，仅纯追加时取新增后缀作 delta、修订帧跳过，权威全文仍以 `…completed` 为准。
+> **能力与限制**  standard 和远端整句只发送 `…completed`。原生 vLLM 和远端增量仅在文本追加时发送 `…delta`。中间文本可能修订，以 `…completed` 全文为准。远端增量需独立的 `--remote-stream-url` 服务，限一个会话。
 
 ---
 

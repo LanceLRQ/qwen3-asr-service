@@ -57,6 +57,10 @@ For a queued task, use `await asyncio.to_thread(service.tasks.wait_done, task_id
 
 An offline engine returns `ASRResult` for each input, carrying chunk identity, text, optional language, and optional `WordTime` entries in seconds from the start of that chunk. Convert vendor responses inside the engine. Declare offline, batch, word-time and incremental decoding capabilities explicitly. The pipeline converts to global seconds once; protocol adapters handle public units. For effective offline timestamps, query `GET /v2/capabilities` and read `word_timestamps`. In remote mode, `--remote-enable-align` loads a separate local aligner. Request `with_words=false` to skip alignment for a file.
 
+For a new adapter, follow the [recorded upstream response](baselines/s6-capabilities/verbose.json). The remote adapter reads top-level `language` and `words[].word/start/end`. It validates times in seconds relative to the submitted clip. A malformed list invalidates that chunk's words only. Choose the first valid language from structured metadata, the Qwen prefix and the request. Never infer units from numeric values.
+
+Offline VAD `detect(path)` returns millisecond intervals. `create_session` shares the adapter's inference lock and gives each stream its own state. `feed` and `flush` emit millisecond boundaries. Call `close` to release the session. A punctuation adapter implements `restore(text)` and preserves spoken content. The speaker engine takes a 16 kHz mono waveform and windows in seconds via `embed_windows`. Cluster labels are selected with `label_for(start, end)` in seconds. See the [S6 checks](baselines/s6-capabilities/README.md).
+
 See the [S5 verification report](baselines/s5-offline/README.md) for requests, results and reproduction steps across all four entry points. See the [S3 offline comparison](baselines/s3-offline/README.md) for measurements across six runtime configurations.
 
 ## Table of Contents

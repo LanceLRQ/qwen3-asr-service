@@ -13,7 +13,7 @@ HTTP 服务与 [Python 入口](development.md#在-python-中调用离线流程)�
 
 Python 原文件归调用方。HTTP 上传文件由服务清理。超时或断连触发协作取消，正在执行的推理退出后才释放名额、清理文件。
 
-remote 模式逐块向独立 Qwen 服务发送音频，本地完成分句、可选说话人处理和可选词级对齐（`--remote-enable-align`）。没有词时间时，块内分句按字符比例估时。remote 默认与 standard 共用 VAD 整句实时流程，向上游发送已切出的语音段。设置 `--remote-stream-url` 后，实时会话将新增音频发给独立 Qwen streaming demo，按累计快照输出句中结果。vLLM 模式使用原生增量解码。
+remote 模式逐块发送语音到 HTTP 转写服务，接收纯文本、Qwen 语种前缀或已验证的片段相对秒数。`--remote-word-timestamps` 主动请求上游词时间，`--remote-enable-align` 只对缺失或无效的块做本地对齐。standard 和 remote 共用 VAD 整句实时流程，远端句中增量需独立的 `--remote-stream-url` 服务。本地 vLLM 使用原生增量解码。详见[分模式能力矩阵](api/v2/basics.md#按模式选择能力)。
 
 ## 项目结构
 
@@ -39,13 +39,17 @@ asr-service/
 │   │   ├── qwen_asr_engine.py     # Qwen3-ASR 识别引擎（GPU）
 │   │   ├── openvino_asr_engine.py # OpenVINO ASR 引擎（CPU）
 │   │   ├── processor_numpy.py     # 纯 NumPy Mel 提取 + BPE 解码
+│   │   ├── remote_asr_engine.py   # 远端 HTTP 语种和词时间转换
 │   │   ├── vad_engine.py          # FSMN-VAD 语音检测引擎
+│   │   ├── streaming_vad_engine.py # 在线 VAD 会话缓存和毫秒事件
 │   │   └── punc_engine.py         # CT-Transformer 标点引擎
 │   ├── pipeline/
 │   │   ├── asr_pipeline.py        # ASR 流水线编排
+│   │   ├── offline_auxiliary.py   # 离线说话人处理和缺项检查
 │   │   └── audio_preprocessor.py  # ffmpeg 格式转换
 │   ├── runtime/
 │   │   ├── device.py              # 设备检测与选择
+│   │   ├── capabilities.py        # 分模式声明能力来源和关闭条件
 │   │   ├── assembly.py            # HTTP 与 Python 共用的离线引擎装配
 │   │   ├── offline.py             # 直接调用和队列任务共用推理名额
 │   │   ├── task_manager.py        # 任务队列管理

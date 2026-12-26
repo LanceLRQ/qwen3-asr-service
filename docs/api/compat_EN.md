@@ -12,7 +12,7 @@ Drop-in compatibility shims for clients already built against the **OpenAI** or 
 > python -m app.main --serve-mode vllm --enable-openai-api --enable-dashscope-api --api-key sk-xxx
 > ```
 
-**Design principle**: honest degradation — capabilities this service lacks (translation, temperature, prompt, hotwords, per-token deltas, etc.) are **explicitly ignored/warned or rejected, never silently faked**.
+Compatibility endpoints retain the provider's response format. Use the native API to inspect configured capabilities and per-request warnings.
 
 ## Documentation map
 
@@ -64,3 +64,32 @@ When the service is started with `--api-key`, all compat endpoints require `Auth
 - Need to **integrate an existing OpenAI/DashScope ecosystem** (SDKs, off-the-shelf clients) → use the compat APIs.
 - Need this service's **full feature set** (voiceprint DB, task list/cancel, unified realtime envelope, per-request parameter overrides) → use native [API v2](v2_EN.md).
 - Very long audio: the OpenAI sync endpoint is bounded by `--openai-sync-timeout`; for very long clips prefer the DashScope async compat or native v2 async.
+
+## Fields and degradation
+
+| Endpoint | What the client receives | Transcription failure |
+| --- | --- | --- |
+| OpenAI HTTP | `verbose_json` with word granularity returns available `words[].word/start/end` in seconds. The language field prefers the request hint. No speaker labels. SSE streams text after decoding. | HTTP 500, `internal_error` |
+| DashScope HTTP | Transcript sentences and words use milliseconds. `speaker_id` is an anonymous integer (A maps to 0). | Failed subtask, `InternalError` |
+| OpenAI WS | Complete text in `completed`, append-only suffixes in `delta` for incremental modes. No word times or speakers. | `error` |
+| DashScope WS | Cumulative partials for incremental modes. Final sentences may contain words in milliseconds. No speaker labels. | `task-failed` |
+
+These responses omit voiceprint identities, native `warnings` and the nonfatal `params_ignored` and `auxiliary_failed` notices. Punctuation stays in the text. Check [deployment capabilities](v2/basics_EN.md) before choosing an endpoint. For missing fields, use the native result for the same request options.
+
+Set `ASR_API_KEY`, provide `speech.wav` and replace the example URL with a reachable copy. Poll the [DashScope task](compat/dashscope_EN.md#poll) for the transcript URL.
+
+```bash
+base=http://127.0.0.1:8765
+curl -fsS "$base/v2/capabilities"
+curl -fsS -H "Authorization: Bearer $ASR_API_KEY" \
+  -F file=@speech.wav -F language=en -F with_words=true -F diarize=true \
+  "$base/v2/asr/sync"
+curl -fsS -H "Authorization: Bearer $ASR_API_KEY" \
+  -F file=@speech.wav -F model=qwen3-asr-1.7b -F language=en \
+  -F response_format=verbose_json -F 'timestamp_granularities[]=word' \
+  "$base/compat/openai/v1/audio/transcriptions"
+curl -fsS -H "Authorization: Bearer $ASR_API_KEY" \
+  -H 'Content-Type: application/json' -H 'X-DashScope-Async: enable' \
+  -d '{"model":"paraformer-v2","input":{"file_urls":["https://example.com/speech.wav"]},"parameters":{"language_hints":["en"],"diarization_enabled":true}}' \
+  "$base/compat/dashscope/api/v1/services/audio/asr/transcription"
+```

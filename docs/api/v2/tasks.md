@@ -128,12 +128,12 @@ GET /v2/tasks/{task_id}
 | `full_text` | 全文拼接 |
 | `language` | 归一化的语种提示或后端回填的语种，未提供时可为 `null` |
 | `align_enabled` | 当前配置具备词时间能力。各段实际输出以 `words` 为准 |
-| `punc_enabled` | 当前配置的标点能力，包括本地 vLLM 的原生标点 |
-| `warnings` | 可选字符串数组，列出未生效或未完整满足的请求项，例如 `["with_words"]` |
+| `punc_enabled` | 保留原含义。standard 和 remote 表示本地标点恢复模型已加载，vLLM 表示原生标点能力。实际文本可能已自带标点 |
+| `warnings` | 可选、去重的参数名数组。`with_words`、`with_punc`、`diarize` 等表示请求未完全满足，也可能是已启用的步骤运行失败。结合[装配声明](basics.md#按模式选择能力)及分段判断。正常未命中声纹仍保留匿名标签。两个声纹阈值沿用同一提示 `speaker_id_threshold/margin` |
 
 开启说话人分离（`enable_speaker`）后 `result` 增量字段（关闭时不出现，语义详见[说话人管理](speakers.md#说话人分离与声纹识别)）：
 
-- `segments[].speaker`：匿名标签 `A`/`B`/`C`…（按首次开口顺序）；
+- `segments[].speaker`：匿名标签 `A`/`B`/`C`…（按首次开口顺序）。没有重叠的说话人窗口时省略。正时长语句缺少标签时，`warnings` 包含 `diarize`，其他语句保留已有标签。零时长语句无法参与投票，单独缺少这类标签不会触发提示。
 - `segments[].speaker_name`：声纹命中时的真名（仅 `identify_speakers=true` 且命中）；
 - `segments[].speaker_id` 在请求 `return_speaker_id=true` 且命中或登记声纹时返回。
 - 顶层 `speakers`：说话人列表——纯分离时为 `["A","B"]`；声纹识别时升级为映射表

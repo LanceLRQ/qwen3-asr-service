@@ -32,7 +32,7 @@
 - Both modes share the **same contract**: `segments / full_text / words / speaker / speakers / warnings` fields are identical; zero changes for frontends and SDKs.
 - vLLM implementation differences (trade-offs):
   - Segmentation: **punctuation-first** (split at sentence-end punctuation + word-level timestamp positioning), no FSMN fine segmentation.
-  - Punctuation: **model-native**, always present, cannot be turned off individually (a request to disable it is recorded in `warnings`).
+  - **Punctuation** comes from the model and may be absent on individual chunks. Disabling it leaves the original text intact and reports `with_punc` for speech.
   - **Long-audio chunked transcription** (see 2.5).
 
 ### 2.3 Speaker diarization / identification
@@ -65,7 +65,7 @@
 | Segmentation | FSMN-VAD fine segmentation | punctuation-first (word-timestamp positioning) |
 | Word timestamps | Offline and native realtime finals with alignment enabled | Offline with alignment enabled; absent in realtime |
 | Audio tagging | Optional YAMNet | Unavailable |
-| Punctuation | CT-Transformer (can disable) | model-native (always on, not separately disableable) |
+| Punctuation | Native with optional CT-Transformer fallback | Native only |
 | Speaker diarization / ID | ✅ (FSMN-VAD + CAM++) | ✅ (energy VAD + CAM++) |
 | Compat offline (OpenAI/DashScope) | ✅ | ✅ |
 | Compat realtime — whole sentence | ✅ (needs `--enable-stream`) | ✅ (with compat switches, no `--enable-stream`) |

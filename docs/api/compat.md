@@ -12,7 +12,7 @@
 > python -m app.main --serve-mode vllm --enable-openai-api --enable-dashscope-api --api-key sk-xxx
 > ```
 
-**设计原则**：诚实降级——上游协议里本服务不具备的能力（翻译、温度、引导词、热词、逐字增量等）一律**显式忽略并告警或报错，绝不静默伪造**。
+兼容接口保留各协议的响应格式。需要确认部署能力和单次降级原因时，使用原生接口。
 
 ## 文档导航
 
@@ -64,3 +64,32 @@
 - 需要**对接已有 OpenAI/DashScope 生态**（SDK、现成客户端）→ 用兼容接口。
 - 需要本服务**全部能力**（声纹库、任务列表/取消、统一实时信封、按请求覆盖参数）→ 用原生 [API v2](v2.md)。
 - 超长音频：OpenAI 同步端点受 `--openai-sync-timeout` 限制，超长建议走 DashScope 异步兼容或原生 v2 异步。
+
+## 字段和降级反馈
+
+| 接口 | 能收到的结果 | 主转写失败 |
+| --- | --- | --- |
+| OpenAI HTTP | `verbose_json` 配合 word 粒度时，顶层 `words[].word/start/end` 只含有效词，时间为秒。语种优先使用请求提示。无说话人标签。SSE 在解码完成后分段发送文本。 | HTTP 500，`internal_error` |
+| DashScope HTTP | 二跳结果的句子和词时间均为毫秒。`speaker_id` 是匿名整数，A 对应 0。 | 子任务失败，`InternalError` |
+| OpenAI WS | `completed` 为完整文本。增量模式仅在追加时发送 `delta` 后缀。无词时间和说话人标签。 | `error` |
+| DashScope WS | 增量模式返回累计中间文本。最终句可带毫秒词时间，无说话人标签。 | `task-failed` |
+
+四种响应均保留正文标点，不透传声纹身份、原生 `warnings` 或非致命的 `params_ignored` 和 `auxiliary_failed`。选择接口前可查询[部署能力](v2/basics.md)。排查单次缺项时，使用相同选项查看原生结果。
+
+设置 `ASR_API_KEY`，准备 `speech.wav`，把示例 URL 换成服务可访问的同一音频。提交后[轮询 DashScope 任务](compat/dashscope.md#轮询)取得转写结果地址。
+
+```bash
+base=http://127.0.0.1:8765
+curl -fsS "$base/v2/capabilities"
+curl -fsS -H "Authorization: Bearer $ASR_API_KEY" \
+  -F file=@speech.wav -F language=en -F with_words=true -F diarize=true \
+  "$base/v2/asr/sync"
+curl -fsS -H "Authorization: Bearer $ASR_API_KEY" \
+  -F file=@speech.wav -F model=qwen3-asr-1.7b -F language=en \
+  -F response_format=verbose_json -F 'timestamp_granularities[]=word' \
+  "$base/compat/openai/v1/audio/transcriptions"
+curl -fsS -H "Authorization: Bearer $ASR_API_KEY" \
+  -H 'Content-Type: application/json' -H 'X-DashScope-Async: enable' \
+  -d '{"model":"paraformer-v2","input":{"file_urls":["https://example.com/speech.wav"]},"parameters":{"language_hints":["en"],"diarization_enabled":true}}' \
+  "$base/compat/dashscope/api/v1/services/audio/asr/transcription"
+```

@@ -61,8 +61,8 @@ curl -X POST http://127.0.0.1:8765/v2/asr \
 | language | string | null | 识别语言提示，`null`/省略=自动检测；取值与归一化规则见[下方说明](#语言代码取值与归一化) |
 | identify_speakers | bool | false | 对分离出的说话人做声纹识别（需说话人分离与[声纹库](speakers.md#说话人分离与声纹识别)均已启用） |
 | return_speaker_id | bool | false | 命中/登记的说话人在 `segments[].speaker_id` 回传声纹库 uuid（供客户端记忆声纹；`result.speakers[]` 映射恒含 `speaker_id`，本开关仅控制是否落到段级） |
-| with_punc | bool | 服务端默认 | standard 和 remote 可关闭本地标点恢复。vLLM 使用模型原生标点，关闭请求会记入 warnings |
-| with_words | bool | 服务端默认 | 是否输出词级时间戳（需对齐模型已加载） |
+| with_punc | bool | 服务端默认 | 仅给缺少句末标点的块补齐。关闭时跳过恢复，保留识别文本中已有的标点 |
+| with_words | bool | 服务端默认 | 使用有效的原生词时间，缺失时尝试已加载的对齐器。关闭后不请求词时间、不对齐 |
 | diarize | bool | 服务端默认 | 是否做说话人分离（关闭可省算力；需说话人引擎已加载） |
 | max_segment | int | 服务端默认 | VAD 切片合并最大时长（秒），范围 `[1, 30]` |
 | speaker_id_threshold | float | 服务端默认 | 声纹 1:N 识别阈，范围 `[0, 1]`（需声纹库已启用） |
@@ -70,6 +70,16 @@ curl -X POST http://127.0.0.1:8765/v2/asr \
 | scene_preset | string | 服务端默认 | 场景预设 `balanced`、`live` 或 `music`，未知名称回退到 `balanced`。需启用音频标注和场景识别 |
 
 省略 `with_punc`、`with_words` 或 `diarize` 时沿用服务端默认值。显式传 `true` 或 `false` 请求开启或关闭。声纹识别依赖说话人分离，`return_speaker_id` 和两个声纹阈值依赖 `identify_speakers=true`。数值越界返回 400。未生效的选项见同步响应的 `warnings` 或任务的 `result.warnings`。
+
+#### 逐块补齐与降级
+
+四个[离线入口](../../development.md#在-python-中调用离线流程)共用以下规则。
+
+1. 先判断句末标点。`到了！`、`“Wait.”` 都会保留，`3.14` 中的点不算句末。只有缺标点的有声块才调用已加载的恢复模型。关闭恢复时，若后端无法关闭原生标点，保留原文并提示 `with_punc`。
+2. 在标点确定后，按块核对词序、正文覆盖、时间单调性和边界。合法词时间无需语种即可采用。需对齐的块依次采用有效的上游 `language`、Qwen 文本前缀、请求语种。语种未知或对齐器不支持时跳过补齐。分句后再检查一次，其他块的有效词时间保留。
+3. 标点、对齐或说话人步骤最终失败时，正文仍可用。读取去重的 `warnings`，再按段检查 `words` 和 `speaker`。正常静音、未请求的关闭项和成功补齐不产生相应提示。远端主转写失败时，原生同步 HTTP 返回 502，队列任务进入 `failed`。
+
+例如纯文本上游没有语言信息，且本地已开启 `--remote-enable-align` 时，可在上面的请求中加 `language=en`。省略语言且没有原生词时间时，请求 `with_words=true` 只返回正文和 `with_words` 提示。详见[能力矩阵](basics.md#按模式选择能力)。
 
 #### 语言代码取值与归一化
 
@@ -156,7 +166,7 @@ curl -X POST http://127.0.0.1:8765/v2/audio/tag \
 WS /v2/asr/stream
 ```
 
-**前置条件**：vLLM 模式默认挂载；standard 模式需启用实时（`--enable-stream` 或配置 `enable_stream: true`）。未启用时端点不存在；可先 [`GET /v2/capabilities`](basics.md#能力查询) 预检 `stream.enabled`。
+**前置条件**：vLLM 模式默认挂载；standard 和 remote 模式需启用实时（`--enable-stream` 或配置 `enable_stream: true`）。未启用时端点不存在；可先 [`GET /v2/capabilities`](basics.md#能力查询) 预检 `stream.enabled`。
 
 > 浏览器测试页：启动加 `--web` 后访问 `/web-ui/stream`（支持麦克风与音频文件模拟推流）。
 
@@ -201,13 +211,13 @@ WS /v2/asr/stream
 | energy_floor_dbfs | 服务端默认 | 本会话覆盖绝对能量门（dBFS），范围 `[-90, 0]`，越界回 `invalid_config` |
 | snr_min_db | 服务端默认 | 本会话覆盖自适应信噪比门（dB），范围 `[0, 40]`，`0`=关闭该门 |
 | speaker_threshold | 服务端默认 | 在线归簇余弦阈值，范围 `[0.2, 0.9]`（需 `capabilities.speaker_labels=true`） |
-| speaker_min_seg_ms | 服务端默认 | 短段门槛（毫秒），范围 `[0, 10000]` |
+| speaker_min_seg_ms | 服务端默认 | 短段门槛（毫秒），范围 `[0, 10000]`。短于门槛的语音只匹配已有说话人，未匹配时省略标签，不报处理失败 |
 | speaker_max | 服务端默认 | 说话人数上限，范围 `[1, 50]` |
 | speaker_id_threshold | 服务端默认 | 声纹识别阈，范围 `[0, 1]`（需 `capabilities.speaker_identification=true`） |
 | speaker_id_margin | 服务端默认 | 声纹 top1-top2 margin，范围 `[0, 1]` |
 | max_end_silence_ms | 服务端默认 | 断句尾静音（毫秒），范围 `[200, 2000]`：调小出字更快、易切碎；调大不打断、出字慢 |
 | max_segment_sec | 服务端默认 | 长句兜底切分（秒），范围 `[1, 60]` |
-| with_punc / with_words / diarize | 服务端默认 | standard 模式可关闭标点 / 词级时间戳 / 说话人分离（只能关，不能开启未加载的模型） |
+| with_punc / with_words / diarize | 服务端默认 | 按 `stream.features` 选择。整句模式可跳过本地标点恢复。仅 standard 可按会话启用已装配的词时间和说话人 |
 
 > **范围钳制与软提示**：以上覆盖仅影响本会话；数值越界 / 类型错误 → `invalid_config`（致命）。
 > 参数合法但对应功能未启用（如 `diarize:true` 但服务端未加载说话人引擎）→ 不报错，
@@ -241,7 +251,7 @@ WS /v2/asr/stream
 
 | type | 字段 | 说明 |
 |------|------|------|
-| `session.created` | `protocol`("qwen3-asr-stream") / `protocol_version`("1.0") / `mode` / `backend` / `sample_rate` / `capabilities` / `limits` | 连接建立即下发；`capabilities` 含 `partial_results` / `word_timestamps` / `languages_auto` / `speaker_labels` / `speaker_identification` / `scene`（实时场景通知是否下发），以及可调声明 `noise_filter_tunable` / `speaker_tunable` / `endpoint_tunable` / `output_toggles`（标示对应覆盖项本会话是否可调）；`limits` 含 `max_frame_bytes` / `max_backlog_bytes`，超实时推流的客户端应据此控速（参考 `final.end` 反馈的处理进度，保持未处理积压低于上限） |
+| `session.created` | `protocol`("qwen3-asr-stream") / `protocol_version`("1.0") / `mode` / `backend` / `sample_rate` / `capabilities` / `limits` | 连接建立即下发；`capabilities` 含 `features` / `partial_results` / `word_timestamps` / `languages_auto` / `speaker_labels` / `speaker_identification` / `scene`（实时场景通知是否下发），以及可调声明 `noise_filter_tunable` / `speaker_tunable` / `endpoint_tunable` / `output_toggles`（标示对应覆盖项本会话是否可调）；`limits` 含 `max_frame_bytes` / `max_backlog_bytes`，超实时推流的客户端应据此控速（参考 `final.end` 反馈的处理进度，保持未处理积压低于上限） |
 | `partial` | `seg_id` / `text` | 中间结果（仅 `partial_results=true` 的后端，vad-offline 不产生） |
 | `final` | `seg_id` / `text` / `start` / `end` / `words` / `speaker` / `speaker_name` / `speaker_id` / `scene` / `scene_scores` | 句级定稿结果；`start`/`end` 为毫秒；`words` 仅 `word_timestamps=true` 时存在；`speaker`（匿名标签 A/B/C…）仅 `speaker_labels=true` 且本段可判定时存在；`speaker_name` 仅 `identify_speakers=true` 且声纹命中时存在；`speaker_id`（声纹库 uuid）仅 `return_speaker_id=true` 且命中/已登记时存在；`scene`（该段主场景）/`scene_scores`（各桶概率分布）仅 `capabilities.stream.scene=true` 时存在，语义同离线 `segments[].scene` / `scene_scores` |
 | `enroll.ack` | `label` / `speaker_id` / `name` / `matched_existing` | 显式 `enroll` 成功回执：`speaker_id` 为该说话人 uuid，`name` 为最终显示名；`matched_existing=true` 表示命中既有说话人并追加模板（未新建） |
@@ -252,7 +262,7 @@ WS /v2/asr/stream
 `final` 示例：
 
 ```json
-{"type": "final", "seg_id": 0, "text": "甚至出现交易几乎停滞的情况。", "start": 320, "end": 3520, "words": null}
+{"type": "final", "seg_id": 0, "text": "甚至出现交易几乎停滞的情况。", "start": 320, "end": 3520}
 ```
 
 `scene` 示例：
@@ -267,13 +277,21 @@ WS /v2/asr/stream
 
 | code | fatal | 说明 |
 |------|-------|------|
+| `params_ignored` | 否 | 选项无法生效。通常在 `start` 后发送，远端原生标点也可能在收到该句结果后才能确认 |
+| `auxiliary_failed` | 否 | 辅助步骤失败。`message` 列出受影响项，句级提示以 `seg_id` 对应紧随的唯一 `final`。无需重发音频 |
 | `invalid_config` | 是 | `start` 消息校验失败（如 `audio_fs` 越界） |
 | `frame_too_large` | 否 | 单帧超过 2MB，该帧被丢弃 |
 | `backlog_overflow` | 是 | 处理积压超过 8MB（约 4 分钟音频），会话断开 |
 | `feed_failed` | 否 | 某段音频处理失败，跳过该段继续 |
 | `enroll_failed` | 否 | `enroll` 消息登记失败（格式不合法 / 缺 consent / 未知 label / 样本时长不足 / 功能未启用 / 库故障），不断连 |
 | `session_timeout` | 是 | 会话超过最长时长（默认 1 小时） |
-| `internal` | 是 | 内部错误 |
+| `internal` | 是 | 包括主转写失败。该段没有成功的 `final` |
+
+例如某句的词时间无法补齐时，继续接收正文。`final.start/end` 为毫秒，`final.words[].start/end` 为相对会话起点的秒数。
+
+```json
+{"type":"error","code":"auxiliary_failed","message":"辅助处理未完成: with_words","seg_id":0,"fatal":false}
+```
 
 ### WebSocket 关闭码
 

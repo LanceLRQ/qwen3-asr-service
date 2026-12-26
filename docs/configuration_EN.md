@@ -32,11 +32,14 @@ All parameters are passed through `bash start.sh <args>`. Config-file key = long
 |-----------|--------|---------|-------------|
 | `--serve-mode` | `standard` / `vllm` / `remote` | `standard` | Serving mode; `vllm` = vLLM native streaming (GPU-only, partial→final realtime + offline `/v2/asr`) |
 | `--remote-base-url` | API URL | Unset | Required in remote mode. The offline server exposes its API under this base, e.g. `http://offline:8001/v1`. |
+| `--remote-model` | Alias | `qwen3-asr` | `/models` confirms the alias only. Check language support, timestamps and streaming separately. |
+| `--remote-word-timestamps` / `--no-remote-word-timestamps` | Boolean | Disabled | YAML `remote_word_timestamps`. Enable only for a verified `verbose_json` upstream with word granularity and chunk-relative seconds. `with_words=false` skips the request for timestamps and local alignment. |
+| `--remote-enable-align` / `--no-remote-align` | Boolean | Disabled | YAML `remote_enable_align`. Locally align offline chunks with missing or invalid words when a supported language is available. This does not add words to remote realtime sessions. |
 | `--remote-stream-url` | HTTP(S) origin | Unset | YAML key `remote_stream_url`. With `--enable-stream`, select a separate qwen-asr-demo-streaming server, e.g. `http://demo:8000`. Omit for whole-utterance VAD. |
 | `--device` | `auto` / `cuda` / `cpu` | `auto` | Device; `auto` detects (≥6GB VRAM → 1.7B, 4–6GB → 0.6B, <4GB disables alignment, no GPU falls back to CPU/OpenVINO) |
 | `--model-size` | `0.6b` / `1.7b` | Auto by VRAM | ASR model size |
 | `--enable-align` / `--no-align` | - | Enabled | Alignment model (word-level timestamps); force-disabled in CPU mode |
-| `--use-punc` / `--no-punc` | - | Disabled | Punctuation restoration |
+| `--use-punc` / `--no-punc` | - | Disabled | Load CT-Transformer for missing punctuation in standard or remote whole-utterance processing. Disabling restoration preserves model punctuation. |
 | `--model-source` | `modelscope` / `huggingface` | `modelscope` | Model download source |
 
 ### Service
@@ -276,7 +279,7 @@ api_key: "sk-your-key"
 | Incremental results (realtime) | none (per-segment final) | **partial→final** |
 | Word timestamps | supported | **offline supported** (ForcedAligner, on by default); not in realtime |
 | Speaker diarization/ID | supported | **offline supported** (CAM++, requires `--enable-speaker`; energy-VAD windowing); not in realtime |
-| Punctuation | CT-Transformer (toggleable) | model-native (**cannot be turned off**) |
+| Punctuation | Native with optional CT-Transformer fallback | Native only |
 | Offline segment boundaries | FSMN-VAD | punctuation-first / whole-text fallback (coarser) |
 | Device | GPU / CPU | **CUDA GPU only** (CPU disabled by design, no CPU image) |
 | Throughput | concurrent sessions | single-stream serial (generate is serial; ≈ standard) |
@@ -286,7 +289,7 @@ api_key: "sk-your-key"
 
 **Offline transcription (`/v2/asr`)**: vllm mode reuses the **exact same async task contract** as standard (`POST /v2/asr` → `task_id` → poll `GET /v2/tasks/{id}`, persistence, cancel), with ASR via vLLM batched `transcribe`. All differences from standard are **quality differences that do not break the result structure**, and are flagged in `result.warnings`:
 - **Segmentation**: punctuation-first splitting on model-native sentence punctuation (`。！？；`, with comma sub-split for sentences exceeding `--max-segment`); word timestamps only locate start/end. Falls back to inter-word gap (`--vllm-segment-gap-ms`, default 500ms) / a single whole-text segment when the aligner is off. Boundary precision is lower than FSMN-VAD.
-- **Punctuation**: produced natively by Qwen3-ASR (already punctuated); cannot be turned off — `with_punc=false` is recorded in `warnings`.
+- **Punctuation** comes from Qwen3-ASR. It may be absent on individual chunks. `with_punc=false` preserves existing punctuation and adds `with_punc` to `warnings` for speech.
 - **Word timestamps**: `--vllm-enable-align` (on by default) via ForcedAligner, same as standard; `--no-vllm-align` disables it to save VRAM.
   - ⚠️ **Long-audio alignment OOM**: the aligner is a standalone transformers model in the main process and its VRAM is **not counted in `gpu_memory_utilization`** (which only bounds the vLLM EngineCore subprocess). `transcribe` chunks internally at ≤180s, but by default (`max_inference_batch_size=-1`) it feeds **all** of a file's chunks into the aligner forward at once — long audio (e.g. 30 min ≈ 10 chunks) stacks activations and hits `CUDA out of memory` (short audio is a single chunk and is unaffected). Remedies (recommended order): ① **`--vllm-infer-batch-size`** (now defaults to `4`) aligns batch-by-batch, peak VRAM drops linearly with batch size, stays on GPU and is fastest — drop to `1` if long audio still OOMs; ② `--vllm-align-device cpu` to run the aligner on CPU (no GPU contention, slower but safe); ③ lower `--gpu-memory-utilization` to leave more GPU headroom; ④ `--no-vllm-align` to drop word timestamps.
 - **Long audio & progress**: offline audio longer than `vllm_offline_chunk_sec` (default 180s) is transcribed **chunk by chunk** at silence boundaries, so transcription progress (0.1→0.85) updates per chunk and cancellation is honored between chunks (short audio is transcribed in one pass). Chunks use qwen_asr's own splitting (concatenation reproduces the original), so quality matches whole-file transcription; lowering `vllm_offline_chunk_sec` gives finer progress and lower peak VRAM.

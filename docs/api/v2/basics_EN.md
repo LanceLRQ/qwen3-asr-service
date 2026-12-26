@@ -68,7 +68,7 @@ GET /v2/health
   "speaker_db_enabled": false,
   "asr_backend": "qwen_asr",
   "vad_backend": "pytorch",
-  "punc_backend": "pytorch",
+  "punc_backend": "disabled",
   "config_file": "config.yaml",
   "capabilities": {
     "mode": "standard",
@@ -94,8 +94,8 @@ GET /v2/health
 | mode | Serving mode: `standard` / `vllm` / `remote` |
 | device | Running device: `cuda` / `cpu` |
 | model_size | ASR model size: `0.6b` / `1.7b` |
-| align_enabled | Whether the alignment model is enabled (word-level timestamps) |
-| punc_enabled | Whether punctuation restoration is enabled |
+| align_enabled | Availability of offline word timestamps, including explicit upstream support |
+| punc_enabled | Local restoration in standard and remote modes, native punctuation in vLLM |
 | speaker_enabled | Whether speaker diarization is enabled (`enable_speaker`) |
 | speaker_db_enabled | Whether the voiceprint database is available (enabled and model_tag matches) |
 | asr_backend | ASR backend: `qwen_asr` / `openvino` / `vllm` / `remote` |
@@ -112,12 +112,21 @@ GET /v2/health
 GET /v2/capabilities
 ```
 
-Returns the current serving mode and capability declaration (clients can use it to detect real-time availability):
+The following excerpt shows a standard deployment with both compatibility APIs and whole-utterance streaming enabled.
 
 ```json
 {
   "mode": "standard",
   "offline_api": true,
+  "languages_auto": true,
+  "features": {
+    "vad": {"native": false, "auxiliary": "fsmn", "can_disable": false},
+    "punctuation": {"native": true, "auxiliary": null, "can_disable": false},
+    "word_timestamps": {"native": true, "auxiliary": "aligner", "can_disable": true},
+    "speaker_labels": {"native": false, "auxiliary": "speaker", "can_disable": true},
+    "partial_results": {"native": false, "auxiliary": null, "can_disable": false}
+  },
+  "compat": {"openai": true, "dashscope": true, "realtime": true, "realtime_partial": false},
   "word_timestamps": true,
   "speaker_labels": true,
   "speaker_identification": false,
@@ -148,10 +157,37 @@ Returns the current serving mode and capability declaration (clients can use it 
 | audio_tagging | Whether audio tagging is enabled (`--enable-audio-tagging`; gates `POST /v2/audio/tag` and the offline `audio_events` field) |
 | scene | Whether scene detection is available (the offline `segments[].scene` field) |
 | stream.enabled | Whether the real-time endpoint is mounted (standard and remote require `--enable-stream`; vLLM always mounts it) |
+| compat | `openai` and `dashscope` indicate which HTTP endpoints are mounted. `realtime` indicates at least one compatible WebSocket endpoint. `realtime_partial` indicates incremental results on those endpoints. |
 | stream.backend | `vad-offline` / `remote-qwen-streaming` / `vllm-native` |
 | stream.max_sessions | Concurrent session limit (0 when disabled, 1 for the remote streaming demo) |
 | stream.partial_results | Whether intermediate `partial` results are produced (false for vad-offline) |
-| stream.word_timestamps | Whether `final` carries word-level timestamps (standard follows alignment; false for vLLM) |
+| stream.word_timestamps | Word timing in `final`. Requires standard mode with alignment loaded. |
 | stream.speaker_labels | Whether real-time `final` carries speaker labels |
 | stream.scene | Whether the real-time stream emits `scene` messages |
 | defaults | Current effective defaults of the overridable params (real-time `start` fields / offline Form fields), reflecting actual config; used by the Web UI for input placeholders |
+
+### Choosing capabilities by mode
+
+`GET /v2/health` returns the same `capabilities` as `GET /v2/capabilities`. Python exposes the offline subset through `service.capabilities`. In the native WebSocket handshake, `session.created.capabilities.features` corresponds to `stream.features` over HTTP. Check `stream.enabled` before connecting.
+
+| Path | Speech boundaries | Punctuation | Word times | Speaker labels | Partial results |
+| --- | --- | --- | --- | --- | --- |
+| Standard offline | FSMN | Native, optional local restoration | CUDA with alignment | Optional | No |
+| vLLM offline | Model chunks, energy VAD for diarization | Native | With alignment | Optional | No |
+| Remote offline | FSMN | Upstream, optional local restoration | Upstream or local alignment | Optional | No |
+| Standard whole utterances | FSMN | Native, optional local restoration | With alignment | Optional, short utterances can remain unlabeled | No |
+| Remote whole utterances | FSMN | Upstream, optional local restoration | No | No | No |
+| Native vLLM streaming | Energy endpoint | Native | No | No | Yes |
+| Remote streaming | Energy endpoint | Separate streaming server | No | No | Yes, one session |
+
+`features` and `stream.features` describe `vad`, `punctuation`, `word_timestamps`, `speaker_labels` and `partial_results`. A remote deployment with a local aligner can report the following for `features.word_timestamps`.
+
+```json
+{"native": null, "auxiliary": "aligner", "can_disable": true}
+```
+
+- `native` describes what the transcription backend can return. `null` means unconfirmed. The upstream `/models` list confirms only a model alias. Remote offline `languages_auto=false` means the gateway cannot guarantee language detection. It still accepts valid detected languages.
+- `auxiliary` names an active component such as `fsmn`, `energy`, `punc`, `aligner` or `speaker`. Disabled or failed components report `null`. The local Qwen backend and fallback path can share one aligner.
+- `can_disable` indicates whether the caller can guarantee that an output or step is off. Use `with_words=false` and `diarize=false` to omit word times and speaker labels. The latter also skips vLLM offline speaker VAD. `with_punc=false` skips restoration and preserves native punctuation. Deployment selects streaming endpoints and partial results.
+
+One missing result leaves these declarations unchanged. Check each segment and compare [the request options](transcription_EN.md#submit-asr-task) with [result warnings](tasks_EN.md#result-structure).

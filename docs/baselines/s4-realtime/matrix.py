@@ -55,8 +55,8 @@ async def trial(args, protocol, case, clips, row):
             row["reconnect_ms"] = round((origin - row.pop("_aborted")) * 1000)
         if protocol != "dashscope":
             kind, msg = await event()
-            if kind != "session.created" or (protocol == "native" and msg["mode"] != "remote"):
-                raise ValueError("会话未就绪或非 remote 模式")
+            if kind != "session.created" or (protocol == "native" and msg["mode"] != args.mode):
+                raise ValueError("会话未就绪或模式不符")
         await ws.send(json.dumps(start[protocol]))
         if protocol != "native":
             if (await event())[0] != {"openai": "session.updated", "dashscope": "task-started"}[protocol]:
@@ -125,7 +125,8 @@ async def main(args):
              f"flite=text={line}", "-ar", "16000", "-ac", "1", "-f", "s16le", "-"]) for line in TEXTS]
     rows = []
     for protocol in PATHS:
-        for case in (("cancel",) if args.cancel_only else ("two", "stop", "disconnect", "slow")):
+        cases = ("two", "stop", "disconnect") if args.mode == "standard" else ("two", "stop", "disconnect", "slow")
+        for case in (("cancel",) if args.cancel_only else cases):
             row = dict(protocol=protocol, case=case, events=[], end_to_final_ms=[])
             rows.append(row)
             injected = False
@@ -180,6 +181,7 @@ async def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", choices=("remote", "standard"), default="remote")
     parser.add_argument("--base", default="ws://127.0.0.1:18766")
     parser.add_argument("--slow-base", default="ws://127.0.0.1:18768")
     parser.add_argument("--cancel-only", action="store_true")

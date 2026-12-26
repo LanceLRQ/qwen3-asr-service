@@ -57,6 +57,10 @@ async def transcribe_clip(service, path):
 
 离线后端为每个输入返回 `ASRResult`，携带片段标识、文本、可选语言和可选的 `WordTime`。词时间以秒计，从该片段起点算起。后端负责转换供应方响应，并显式声明离线、批处理、词时间及实时增量能力。流程层将时间换算为全局秒数，协议层负责输出单位。查询 `GET /v2/capabilities` 的 `word_timestamps` 可获知当前组合的离线词时间能力。远端模式可用 `--remote-enable-align` 加载独立本地对齐器，单次请求可用 `with_words=false` 跳过对齐。
 
+新增适配器时可参考[上游实测样例](baselines/s6-capabilities/verbose.json)。远端读取顶层 `language` 和 `words[].word/start/end`，按提交片段起点校验秒数。词表格式错误仅丢弃该块词时间。语种依次取有效的结构化字段、Qwen 前缀和请求提示。不能根据数值大小猜测单位。
+
+离线 VAD 的 `detect(path)` 返回毫秒区间。`create_session` 共享适配器推理锁，每个会话独立维护状态。`feed` 和 `flush` 产生毫秒边界事件，`close` 释放状态。标点适配器的 `restore(text)` 应保留正文。说话人引擎的 `embed_windows` 接收 16 kHz 单声道音频和以秒为单位的滑窗。聚类后用 `label_for(start, end)` 按秒查询标签。示例见 [S6 验收记录](baselines/s6-capabilities/README.md)。
+
 四个入口的请求、输出和复现步骤见 [S5 离线验收](baselines/s5-offline/README.md)。六种运行组合的实测结果见 [S3 离线验收](baselines/s3-offline/README.md)。
 
 ## 目录

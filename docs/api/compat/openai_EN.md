@@ -4,7 +4,7 @@
 
 Drop-in shim for clients already built against the **OpenAI** speech ecosystem: point the SDK's base url at this service's `/compat/openai/v1` prefix — no business-code changes. Client base_url = `http://<host>:8765/compat/openai/v1`.
 
-> Offline endpoints need `--enable-openai-api` at startup; realtime additionally needs `--enable-stream`. Authentication and client pointing: see the [Compatibility APIs Overview](../compat_EN.md#2-authentication).
+> Enable `--enable-openai-api`. Standard and remote modes also require `--enable-stream` for realtime. See [authentication](../compat_EN.md#2-authentication).
 
 ## Table of Contents
 
@@ -103,7 +103,7 @@ GET /models
 WS /realtime
 ```
 
-OpenAI Realtime transcription session (standard mode needs `--enable-stream`; under vLLM mode `--serve-mode vllm` it auto-mounts with `--enable-openai-api`, no `--enable-stream` needed). ws base = `ws://<host>:8765/compat/openai/v1`.
+OpenAI Realtime transcription session (standard and remote modes need `--enable-stream`; under vLLM mode `--serve-mode vllm` it auto-mounts with `--enable-openai-api`, no `--enable-stream` needed). ws base = `ws://<host>:8765/compat/openai/v1`.
 
 1. Server → `session.created` (sent on connect)
 2. Client → `session.update`: configure language/sample rate (accepts GA `session.audio.input` and beta field paths)
@@ -111,7 +111,7 @@ OpenAI Realtime transcription session (standard mode needs `--enable-stream`; un
 4. Client → `input_audio_buffer.commit` (or close) flushes the trailing sentence
 5. Server → per sentence `conversation.item.input_audio_transcription.completed`: `{"item_id":"item_0","transcript":"full sentence"}`
 
-> **Capabilities & limits**: depends on the serving mode — **standard** (VAD-offline, `partial_results=false`) emits only whole-sentence `…completed`, never per-token `…delta`; **vLLM** (`--serve-mode vllm`, native streaming, `partial_results=true`) streams `…delta` within a sentence, then a final `…completed`. The vLLM `…delta` is **best-effort**: partials are the running cumulative text of the current sentence and may be revised, so only a pure append yields a delta suffix, revision frames are skipped, and the authoritative full text is still the `…completed` event.
+> **Capabilities & limits**  Standard and remote whole-utterance sessions emit only `…completed`. Native vLLM and incremental remote sessions also send `…delta` for appended text. Revisions can replace earlier text, so always use the full `…completed` transcript. Incremental remote requires a separate `--remote-stream-url` service and supports a single session.
 
 ---
 

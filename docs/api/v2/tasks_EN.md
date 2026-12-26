@@ -127,12 +127,12 @@ Response (completed):
 | `full_text` | Concatenated full text |
 | `language` | Normalized hint or language supplied by the backend. May be `null` when unavailable. |
 | `align_enabled` | Word timing is available in the current configuration. Check each segment for `words`. |
-| `punc_enabled` | Punctuation capability of this configuration, including local vLLM's native punctuation. |
-| `warnings` | Optional string array of ignored or partially fulfilled options, e.g. `["with_words"]`. |
+| `punc_enabled` | Local restoration is loaded in standard or remote mode, or vLLM supplies native punctuation. Text can already contain punctuation even when this flag is false. |
+| `warnings` | Optional list of unique option names. `with_words`, `with_punc` or `diarize` can indicate unavailable output or a failed step. Check the [loaded components](basics_EN.md#choosing-capabilities-by-mode) and individual segments. A voiceprint miss keeps anonymous labels. Both voiceprint thresholds use the existing `speaker_id_threshold/margin` warning. |
 
 With speaker diarization enabled (`enable_speaker`), `result` gains the following fields (absent when disabled; semantics in [Speaker Management](speakers_EN.md#speaker-diarization--voiceprint-identification)):
 
-- `segments[].speaker`: anonymous label `A`/`B`/`C`… (ordered by first time speaking);
+- `segments[].speaker`: anonymous label `A`/`B`/`C`… in order of first appearance. A sentence without an overlapping speaker window has no label. If a sentence of positive duration lacks a label, `warnings` includes `diarize` and other labels remain intact. A zero-duration sentence alone cannot trigger this warning because it has no overlap to vote on.
 - `segments[].speaker_name`: the real name when a voiceprint matches (only when `identify_speakers=true` and a match is found);
 - `segments[].speaker_id` is returned when `return_speaker_id=true` and a voiceprint is matched or enrolled.
 - top-level `speakers`: the speaker list — `["A","B"]` for plain diarization; upgraded to a mapping table
