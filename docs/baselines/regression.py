@@ -1,4 +1,4 @@
-"""当前本地后端的跨阶段回归。历史版本的原始断言见各阶段目录。"""
+"""当前本地后端和 CPU 远端网关的跨阶段回归。历史版本的原始断言见各阶段目录。"""
 import argparse
 from contextlib import nullcontext
 import hashlib
@@ -33,11 +33,16 @@ def run(http, service, args):
     health = http.get("/v2/health").raise_for_status().json()
     caps = http.get("/v2/capabilities").raise_for_status().json()
     assert caps == health["capabilities"] and caps["mode"] == args.mode
-    assert health["device"] == "cuda" and health["model_size"] == "1.7b"
+    remote = args.mode == "remote"
+    if remote:
+        assert health["device"] == "cpu" and health["model_size"] is None
+    else:
+        assert health["device"] == "cuda" and health["model_size"] == "1.7b"
     aligned = not args.missing_aligner
     assert caps["speaker_labels"] and health["align_enabled"] == caps["word_timestamps"] == aligned
     feature = caps["features"]["word_timestamps"]
-    assert feature["native"] == aligned and feature["auxiliary"] == ("aligner" if aligned else None)
+    assert feature["native"] == (None if remote else aligned)
+    assert feature["auxiliary"] == ("aligner" if aligned else None)
     assert caps["stream"]["word_timestamps"] == (args.mode == "standard" and aligned)
     if args.mode == "vllm":
         vad = {"native": False, "auxiliary": "silero+energy", "can_disable": False}
@@ -94,6 +99,27 @@ def run(http, service, args):
                 assert measured[key] <= reference[key], (case, key, measured[key], reference[key])
             report[case] = dict(measured, warnings=expected_warnings)
             print(case, measured["turns"], measured["words"], "OK", flush=True)
+            if aligned and words and name in ("short", "zh-short"):
+                # 单人短句的原始词时间固定，显式限长只能改变分段。
+                expected = [w for seg in result["segments"] for w in seg["words"]]
+                for limit in (1, 2, 5, 30):
+                    key = f"{case}/max_segment={limit}"
+                    before = count()
+                    start = time.monotonic()
+                    limited = transcribe(http, path, sync=True, max_segment=limit, **fields)
+                    elapsed = time.monotonic() - start
+                    assert count() == before, key
+                    assert transcribe(http, path, max_segment=limit, **fields) == limited, key
+                    assert count() == before + 1, key
+                    assert limited["full_text"] == result["full_text"], key
+                    segments = limited["segments"]
+                    assert [w for s in segments for w in s.get("words", [])] == expected, key
+                    assert all(s["end"] - s["start"] <= limit + .001 or len(s["words"]) == 1
+                               for s in segments), key
+                    row = measure(name, sample, dict(result=limited, client_s=round(elapsed, 3)))
+                    assert not row["issues"] and row["turns"] == measured["turns"], (key, row)
+                    report[key] = row
+                    print(key, row["segments"], row["words"], "OK", flush=True)
     disabled = transcribe(http, args.audio / "dialogue.wav", sync=True, language="en",
                           with_words=False, diarize=False)
     assert disabled["full_text"] and disabled["segments"] and not disabled.get("warnings")
@@ -104,7 +130,7 @@ def run(http, service, args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["standard", "vllm"])
+    parser.add_argument("mode", choices=["standard", "vllm", "remote"])
     parser.add_argument("audio", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--missing-aligner", action="store_true")
