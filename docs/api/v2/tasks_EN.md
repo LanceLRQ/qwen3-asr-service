@@ -133,6 +133,7 @@ Response (completed):
 With speaker diarization enabled (`enable_speaker`), `result` gains the following fields (absent when disabled; semantics in [Speaker Management](speakers_EN.md#speaker-diarization--voiceprint-identification)):
 
 - `segments[].speaker`: anonymous label `A`/`B`/`C`… in order of first appearance. A sentence without an overlapping speaker window has no label. If a sentence of positive duration lacks a label, `warnings` includes `diarize` and other labels remain intact. A zero-duration sentence alone cannot trigger this warning because it has no overlap to vote on.
+- When word timing is disabled or the aligner is unavailable, local vLLM diarization splits the audio at pauses between speakers. Segment boundaries may include silence. Untimed segments spanning multiple speakers have no label. A speaker with no corresponding transcript also triggers a `diarize` warning. The top-level `speakers` list still contains the detected clusters.
 - `segments[].speaker_name`: the real name when a voiceprint matches (only when `identify_speakers=true` and a match is found);
 - `segments[].speaker_id` is returned when `return_speaker_id=true` and a voiceprint is matched or enrolled.
 - top-level `speakers`: the speaker list — `["A","B"]` for plain diarization; upgraded to a mapping table

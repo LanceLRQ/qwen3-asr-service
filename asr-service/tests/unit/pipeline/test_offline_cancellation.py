@@ -43,7 +43,9 @@ def test_cancel_keeps_transcript_without_starting_next_stage(mode, stage, monkey
     monkeypatch.setattr(vllm_offline, "convert_to_wav", copyfile)
     monkeypatch.setattr(cfg, "MAX_SEGMENT_DURATION", 1)
     monkeypatch.setattr(cfg, "VLLM_OFFLINE_CHUNK_SEC", 1)
-    engine = SimpleNamespace(capabilities=BackendCapabilities(), split_chunks=Mock(return_value=[]),
+    # vLLM 有词时间时在 ASR 后分离。无词时间的预分离取消另测。
+    engine = SimpleNamespace(capabilities=BackendCapabilities(word_timestamps=mode == "vllm"),
+                             split_chunks=Mock(return_value=[]),
                              transcribe=Mock(return_value=ASRResult("你好。")))
     spans = [(0, 1000), (1000, 2000)]
     vad = SimpleNamespace(detect=Mock(return_value=spans))

@@ -222,6 +222,100 @@ def test_run_with_diarization(patched_spk):
     assert "diarize" not in r.get("warnings", [])
 
 
+class _TwoVoices:
+    def embed_windows(self, wav, windows):
+        # 0–2 秒和 4 秒以后是 A，中间是 B。
+        return np.array([[0., 1.] if 2 <= a < 4 else [1., 0.] for a, b in windows])
+
+
+@pytest.mark.parametrize("align, requested", [(True, False), (False, True), (False, None)])
+def test_untimed_speaker_turns_use_audio_boundaries(patched_spk, align, requested):
+    from unittest.mock import Mock
+
+    vad = Mock()
+    vad.detect.return_value = [(0, 700), (1100, 1700), (2300, 3600), (4400, 5000)]
+    eng = _Engine(align=align, chunk_results=[_trans("早"), _trans("安"), _trans("好")])
+    eng.aligner = Mock()
+    opts = {"diarize": True}
+    if requested is not None:
+        opts["with_words"] = requested
+    result = vo.run_vllm_offline(eng, "/x.wav", options=opts, speaker_engine=_TwoVoices(), energy_vad=vad)
+
+    assert result["full_text"] == "早安好"
+    assert result["segments"] == [
+        {"start": 0., "end": 2., "text": "早", "speaker": "A"},
+        {"start": 2., "end": 4., "text": "安", "speaker": "B"},
+        {"start": 4., "end": 5., "text": "好", "speaker": "A"},
+    ]
+    assert result["speakers"] == ["A", "B"]
+    assert result.get("warnings", []) == (["with_words"] if requested else [])
+    assert [(len(audio[0]), words) for audio, _, words in eng.transcribe_calls] == [
+        (32000, False), (32000, False), (16000, False)]
+    eng.aligner.align.assert_not_called()
+    vad.detect.assert_called_once()
+
+
+@pytest.mark.parametrize("request_words", [False, True])
+def test_unsplittable_mixed_speech_reports_degradation(patched_spk, request_words):
+    # 一个连续语音区间内有两个人。关闭词时间或对齐失败时，不能整段冒认一人。
+    eng = _Engine(result=_trans("甲乙。"))
+    result = vo.run_vllm_offline(eng, "/x.wav", options={"with_words": request_words},
+                                 speaker_engine=_TwoVoices(), energy_vad=_EnergyVAD(),
+                                 identify_speakers=True, speaker_service=_SpeakerService())
+    assert result["segments"] == [{"start": 0., "end": 5., "text": "甲乙。"}]
+    assert sorted(result["warnings"]) == ["diarize", "identify_speakers"] + (
+        ["with_words"] if request_words else [])
+
+
+def test_cancel_during_untimed_speaker_detection_skips_recognition(patched_spk):
+    from unittest.mock import Mock
+
+    eng = _Engine(align=False, result=_trans("不应产生"))
+    vad = Mock()
+    vad.detect.return_value = [(0, 2000), (3000, 5000)]
+    speaker = Mock()
+    result = vo.run_vllm_offline(eng, "/x.wav", speaker_engine=speaker, energy_vad=vad,
+                                 cancelled=lambda: vad.detect.called)
+    assert not eng.transcribe_calls and not result["segments"]
+    speaker.embed_windows.assert_not_called()
+
+
+def test_untimed_speaker_chunks_keep_millisecond_precision(patched_spk):
+    import soundfile as sf
+
+    patched_spk.setattr(vo, "convert_to_wav", lambda i, o: sf.write(o, np.zeros(80004), 16000))
+    patched_spk.setattr(vo, "get_audio_duration", lambda p: 5.00025)
+    result = vo.run_vllm_offline(_Engine(align=False, result=_trans("你好。")), "/x.wav",
+                                 speaker_engine=_SpeakerEngine(), energy_vad=_EnergyVAD())
+    assert result["segments"] == [{"start": 0., "end": 5., "text": "你好。", "speaker": "A"}]
+
+
+def test_untimed_missing_turn_cannot_silently_collapse_speakers(patched_spk):
+    from unittest.mock import Mock
+
+    vad = Mock()
+    vad.detect.return_value = [(0, 1700), (2300, 3600), (4400, 5000)]
+    eng = _Engine(align=False, chunk_results=[_trans("甲。"), _trans(""), _trans("丙。")])
+    result = vo.run_vllm_offline(eng, "/x.wav", speaker_engine=_TwoVoices(), energy_vad=vad)
+    assert result["full_text"] == "甲。丙。"
+    assert result["speakers"] == ["A", "B"]
+    assert [seg["speaker"] for seg in result["segments"]] == ["A", "A"]
+    assert result["warnings"] == ["diarize"]
+
+
+def test_cancel_during_untimed_embedding_keeps_asr_and_enrollment_idle(patched_spk):
+    from unittest.mock import Mock
+
+    speaker = Mock()
+    speaker.embed_windows.return_value = np.ones((6, 2))
+    service = _SpeakerService()
+    eng = _Engine(align=False, result=_trans("不应产生"))
+    result = vo.run_vllm_offline(eng, "/x.wav", speaker_engine=speaker, energy_vad=_EnergyVAD(),
+                                 identify_speakers=True, speaker_service=service,
+                                 cancelled=lambda: speaker.embed_windows.called)
+    assert not result["segments"] and not eng.transcribe_calls and not service.calls
+
+
 def test_zero_duration_sentence_cannot_vote_for_speaker(patched_spk):
     """真实静音回放中，vLLM 可能给出同起止时间的句子，零重叠不代表分离失败。"""
     engine = _Engine(result=_trans("First. Second.", [("First", 0.0, 0.08), ("Second", 2.88, 2.88)]))

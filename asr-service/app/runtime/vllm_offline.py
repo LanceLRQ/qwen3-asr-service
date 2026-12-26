@@ -9,7 +9,7 @@ transcribe → 标点优先分段 → （可选）说话人分离/识别叠加 �
 - 顶层不 import vllm/qwen_asr/torch（仅经传入的 engine/speaker_engine 间接调用），依赖中性，
   standard venv 可单测（mock 引擎）。切块也经 engine.split_chunks（qwen_asr 在引擎侧惰性 import）。
 - 长音频按静音边界逐块转写：转写阶段(0.1→0.85)逐块报进度 + 块间查取消 + 压峰值显存；
-  短音频（≤VLLM_OFFLINE_CHUNK_SEC）单块直转，行为不变。
+  无词时间且需要说话人时，先在不同说话人之间的停顿处切块。
 - 说话人滑窗来源 = 传入的离线能量 VAD（无 funasr VAD），镜像 standard 的 vad_segments 路径。
 """
 import logging
@@ -62,9 +62,23 @@ def run_vllm_offline(engine, audio_path, *, language=None, options=None, identif
         if progress_callback:
             progress_callback(0.1)
         want_words = with_words and engine.capabilities.word_timestamps
+        diar = None
+        cuts = []
+        if speaker_enabled and diarize and not want_words:
+            # 无词时间时只能在识别前切音频。切在换人停顿中点，保留所有采样。
+            diar, spans = _diarize(speaker_engine, energy_vad, wav_path, duration, settings, cancelled)
+            if cancelled and cancelled():
+                return _result([], "", language, engine, warnings)
+            if diar is not None and len(diar.labels_in_order) > 1:
+                previous, previous_end = None, 0
+                for start, end in spans:
+                    label = diar.label_for(start / 1000, end / 1000)
+                    if previous and label and previous != label and previous_end < start:
+                        cuts.append((previous_end + start) / 2000)
+                    previous, previous_end = label, end
         # 长音频按静音切块逐块转写：转写阶段 0.1→0.85 逐块报进度 + 块间查取消 + 压峰值显存
         transcribed = _transcribe_progressive(
-            engine, wav_path, duration, language, want_words, progress_callback, cancelled, settings)
+            engine, wav_path, duration, language, want_words, progress_callback, cancelled, settings, cuts)
         if transcribed is None:                       # 转写途中取消
             return _result([], "", language, engine, warnings)
         transcribed = [c for c in transcribed if c["text"].strip()]
@@ -81,13 +95,14 @@ def run_vllm_offline(engine, audio_path, *, language=None, options=None, identif
         for left, right in zip(transcribed, transcribed[1:]):
             right["text"] = chunk_separator(left["text"], right["text"]) + right["text"]
         full_text = "".join(chunk["text"] for chunk in transcribed)
-        if want_words and any(not c["words"] for c in transcribed):
+        if (want_words or diar is not None) and any(not c["words"] for c in transcribed):
             segments = []
             for c in transcribed:
                 if c["words"]:
                     segments.extend(_segment(c["text"], c["words"], duration, max_segment, settings))
-                elif c["text"].strip():
-                    segments.append({k: c[k] for k in ("start", "end", "text")})
+                else:
+                    segments.append({"start": round(c["start"], 3), "end": round(c["end"], 3),
+                                     "text": c["text"]})
         else:
             words = [w for c in transcribed for w in c["words"] or ()]
             segments = _segment(full_text, words, duration, max_segment, settings)
@@ -96,16 +111,11 @@ def run_vllm_offline(engine, audio_path, *, language=None, options=None, identif
         if speaker_enabled and diarize and segments and not (cancelled and cancelled()):
             if progress_callback:
                 progress_callback(0.9)
-            try:
-                spans = energy_vad.detect(wav_path) if energy_vad is not None else []
-                if not (cancelled and cancelled()):
-                    diar = diarize_audio(speaker_engine, wav_path, spans or [(0, int(duration * 1000))],
-                                         settings, cancelled)
-                    if diar is not None:
-                        service = speaker_service if identify_speakers and not (cancelled and cancelled()) else None
-                        speakers = label_speakers(diar, segments, service, opts, warnings)
-            except Exception:
-                logger.warning("说话人分离失败，保留转写")
+            if want_words:
+                diar, _ = _diarize(speaker_engine, energy_vad, wav_path, duration, settings, cancelled)
+            if diar is not None and not (cancelled and cancelled()):
+                service = speaker_service if identify_speakers else None
+                speakers = label_speakers(diar, segments, service, opts, warnings, strict_untimed=True)
             if progress_callback:
                 progress_callback(0.95)
         if progress_callback:
@@ -115,17 +125,28 @@ def run_vllm_offline(engine, audio_path, *, language=None, options=None, identif
                              identify_speakers=identify_speakers, id_enabled=spk_id_ready)
 
 
+def _diarize(speaker, vad, wav_path, duration, settings, cancelled):
+    try:
+        spans = vad.detect(wav_path) if vad is not None else []
+        if not (cancelled and cancelled()):
+            diar = diarize_audio(speaker, wav_path, spans or [(0, int(duration * 1000))],
+                                  settings, cancelled)
+            return diar, spans
+    except Exception:
+        logger.warning("说话人分离失败，保留转写")
+    return None, []
+
+
 _PROGRESS_TRANSCRIBE_LO = 0.1
 _PROGRESS_TRANSCRIBE_HI = 0.85
 
 
 def _transcribe_progressive(engine, wav_path, duration, language, want_words,
-                            progress_callback, cancelled, settings):
+                            progress_callback, cancelled, settings, cuts):
     """长音频按静音切块逐块转写，转写阶段 0.1→0.85 逐块报进度、块间查取消。
 
-    返回带绝对时间的识别块；途中取消返回 None。短音频（≤VLLM_OFFLINE_CHUNK_SEC）整段
-    单块直转（行为不变）。切块经 engine.split_chunks（qwen_asr 同款静音切块，块拼接=原音频）
-    →与整段转写质量一致，且每次只对齐一块、峰值显存随块走。词时间戳按块 offset 归到绝对时间。
+    返回带绝对时间的识别块，途中取消返回 None。换人切点以秒计，超长轮次仍按
+    engine.split_chunks 切分。词时间戳按块 offset 归到绝对时间。
     """
     import soundfile as sf
     chunk_sec = float(settings.VLLM_OFFLINE_CHUNK_SEC)
@@ -135,13 +156,19 @@ def _transcribe_progressive(engine, wav_path, duration, language, want_words,
 
     if want_words:
         chunk_sec = min(chunk_sec, MAX_ALIGNMENT_SECONDS)
-    if duration <= chunk_sec:
-        chunks = [(wav, 0.0)]
-    else:
-        chunks = engine.split_chunks(wav, sr, chunk_sec)
-        if not chunks:
+    chunks = []
+    boundaries = [0, *(round(t * sr) for t in cuts), len(wav)]
+    for start, end in zip(boundaries, boundaries[1:]):
+        turn = wav[start:end]
+        turn_duration = len(turn) / sr if cuts else duration
+        if turn_duration <= chunk_sec:
+            chunks.append((turn, start / sr))
+            continue
+        parts = engine.split_chunks(turn, sr, chunk_sec)
+        if not parts:
             size = int(chunk_sec * sr)
-            chunks = [(wav[i:i + size], i / sr) for i in range(0, len(wav), size)]
+            parts = [(turn[i:i + size], i / sr) for i in range(0, len(turn), size)]
+        chunks.extend((part, start / sr + offset) for part, offset in parts)
 
     total = len(chunks)
     span = _PROGRESS_TRANSCRIBE_HI - _PROGRESS_TRANSCRIBE_LO

@@ -230,14 +230,14 @@ class DiarizationResult:
         self._labels = np.asarray(labels, dtype=int)
         self._embs = np.asarray(embeddings)
 
-    def label_for(self, start: float, end: float) -> str | None:
-        """段 [start,end]（秒）与各窗的重叠时长加权投票；无重叠窗 → None。"""
+    def label_for(self, start: float, end: float, *, require_single=False) -> str | None:
+        """按窗口重叠时长投票。无词时间的粗分段可要求所有重叠窗口同属一人。"""
         votes: dict[int, float] = {}
         for (wst, wed), lab in zip(self._windows, self._labels):
             overlap = min(end, wed) - max(start, wst)
             if overlap > 0:
                 votes[int(lab)] = votes.get(int(lab), 0.0) + overlap
-        if not votes:
+        if not votes or (require_single and len(votes) > 1):
             return None
         return speaker_label(max(votes, key=votes.get))  # 平票取先开口者（dict 插入序）
 
