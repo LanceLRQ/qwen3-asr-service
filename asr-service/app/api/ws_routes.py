@@ -13,7 +13,8 @@ from uuid import uuid4
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 import app.config as cfg
-from app.engines.remote_asr_engine import RemoteASRError
+from app.engines.asr_result import TranscriptionError
+from app.pipeline.sentence_segmenter import has_recognized_punctuation, has_sentence_punctuation
 from app.api.ws_schemas import SessionCreated, SessionClosed, ErrorMsg, EnrollMsg, EnrollAck
 
 logger = logging.getLogger(__name__)
@@ -116,7 +117,7 @@ async def stream(ws: WebSocket):
             ws.receive_json(), timeout=deadline - loop.time())
         logger.info(f"[stream] 收到 start: {start_msg}")
         try:
-            warnings = session.configure(start_msg)
+            warnings = session.configure(start_msg) or []
         except ValueError as e:
             # 配置校验失败属客户端错误，消息为服务端自产文案，可直接回传
             await ws.send_json(ErrorMsg(
@@ -126,7 +127,7 @@ async def stream(ws: WebSocket):
         if warnings:
             await ws.send_json(ErrorMsg(
                 code="params_ignored",
-                message="以下参数因对应功能未启用被忽略: " + ", ".join(warnings),
+                message="以下参数无法生效: " + ", ".join(warnings),
                 fatal=False).model_dump())
 
         # ── 收发解耦：接收循环只入队，独立任务消费（VAD/ASR/发送）──
@@ -134,14 +135,33 @@ async def stream(ws: WebSocket):
         # 避免 websockets 接收队列满 → 读帧暂停 → keepalive 误判超时杀连接。
         frame_q: asyncio.Queue = asyncio.Queue()
 
+        async def _send_event(event):
+            nonlocal sent_msgs
+            failed = event.pop("warnings", [])
+            if (event["type"] == "final" and event["text"].strip()
+                    and "with_punc" not in warnings):
+                # 远端可能只能从本次返回判断是否自带标点。增量后端也以 final 为准。
+                if start_msg.get("with_punc") is True and not has_sentence_punctuation(event["text"]):
+                    failed.append("with_punc")
+                elif start_msg.get("with_punc") is False and has_recognized_punctuation(event["text"]):
+                    await ws.send_json(ErrorMsg(code="params_ignored", seg_id=event["seg_id"],
+                                                message="原生标点无法关闭: with_punc").model_dump())
+                    sent_msgs += 1
+            if failed:
+                await ws.send_json(ErrorMsg(
+                    code="auxiliary_failed", seg_id=event["seg_id"],
+                    message="辅助处理未完成: " + ", ".join(dict.fromkeys(failed))).model_dump())
+                sent_msgs += 1
+            await ws.send_json(event)
+            sent_msgs += 1
+
         async def _consume():
             nonlocal backlog_bytes, sent_msgs
             while True:
                 item = await frame_q.get()
                 if item is None:                    # stop 哨兵：冲刷末句后结束
                     async for r in session.flush():
-                        await ws.send_json(r)
-                        sent_msgs += 1
+                        await _send_event(r)
                     return
                 if isinstance(item, tuple):
                     # 控制消息走消费协程（与 final 同一发送方，避免并发写 WS）
@@ -164,9 +184,8 @@ async def stream(ws: WebSocket):
                     continue
                 try:
                     async for r in session.feed_audio(item):
-                        await ws.send_json(r)
-                        sent_msgs += 1
-                except (WebSocketDisconnect, RemoteASRError):
+                        await _send_event(r)
+                except (WebSocketDisconnect, TranscriptionError):
                     raise                           # 连接已断，交由主循环统一收尾
                 except Exception as e:
                     logger.warning(f"音频处理失败: {e}", exc_info=True)

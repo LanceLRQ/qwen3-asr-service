@@ -7,6 +7,7 @@ from functools import partial
 
 from app import config as cfg
 from app.offline import OfflineASR
+from app.runtime.capabilities import feature_sources
 from app.runtime.device import detect_device, resolve_device, auto_select_model_size, should_disable_align
 
 logger = logging.getLogger(__name__)
@@ -65,7 +66,8 @@ def _load_standard(args, device, vram_gb, resources):
     if remote:
         from app.engines.remote_asr_engine import RemoteASREngine
         asr_engine = RemoteASREngine(args.remote_base_url, args.remote_model,
-                                     args.remote_api_key, args.remote_timeout)
+                                     args.remote_api_key, args.remote_timeout,
+                                     word_timestamps=getattr(args, "remote_word_timestamps", False))
         asr_backend = "remote"
     elif is_cpu:
         from app.engines.openvino_asr_engine import OpenVINOASREngine
@@ -213,10 +215,19 @@ def load_offline(args):
                 tagger=models.tagger, scene_map=models.scene_map,
             ).run
 
+        native = models.asr.capabilities
+        remote = models.backend == "remote"
         capabilities = {
             "mode": cfg.SERVE_MODE,
-            "offline_api": models.asr.capabilities.offline,
-            "word_timestamps": models.asr.capabilities.word_timestamps or models.aligner is not None,
+            "offline_api": native.offline,
+            "languages_auto": not remote,
+            "features": feature_sources(
+                vad=models.vad.source if models.vad else None,
+                punctuation=native.punctuation, restore=models.punc is not None,
+                word_timestamps=native.word_timestamps or (None if remote else False),
+                align=models.aligner is not None or (vllm and native.word_timestamps),
+                speaker=models.speaker is not None),
+            "word_timestamps": native.word_timestamps or models.aligner is not None,
             "speaker_labels": models.speaker is not None,
             "speaker_identification": linked is not None,
             "audio_tagging": models.tagger is not None,

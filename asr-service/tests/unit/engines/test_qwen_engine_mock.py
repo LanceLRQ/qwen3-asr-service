@@ -189,3 +189,13 @@ def test_request_without_words_skips_loaded_aligner(batch):
     transcribe(audio, with_words=False)
     eng._model.transcribe.assert_called_once_with(
         audio=audio, language=None, return_time_stamps=False)
+
+
+def test_stream_can_skip_loaded_aligner_without_replaying_asr():
+    engine = QwenASREngine(enable_align=True)
+    engine._model = MagicMock()
+    engine._model.transcribe.return_value = [SimpleNamespace(text="hi", language="English", time_stamps=None)]
+    result = engine.transcribe_array(np.zeros(1600), with_words=False)
+    assert result.text == "hi" and result.words is None
+    engine._model.transcribe.assert_called_once()
+    assert engine._model.transcribe.call_args.kwargs["return_time_stamps"] is False

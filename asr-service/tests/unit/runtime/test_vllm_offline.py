@@ -143,38 +143,31 @@ def test_segment_clamps_corrupt_duration():
     assert segs[0]["end"] - segs[0]["start"] <= 5 + 0.01  # 钳制到 max_segment
 
 
-# ── _collect_warnings ─────────────────────────────────────
-def test_warnings_all():
-    w = vo._collect_warnings(
-        _Engine(align=False),
-        {"with_punc": False, "with_words": True, "diarize": True, "speaker_id_threshold": 0.5,
-         "scene_preset": "balanced", "return_speaker_id": True},
+# ── 原生结果提示 ──────────────────────────────────────────────
+def test_warnings_all(patched):
+    result = vo.run_vllm_offline(
+        _Engine(align=False, result=_trans("有声。")), "/x.wav",
+        options={"with_punc": False, "with_words": True, "diarize": True, "speaker_id_threshold": 0.5,
+                 "scene_preset": "balanced", "return_speaker_id": True},
         identify_speakers=True)
-    assert set(w) == {"with_punc", "with_words", "diarize",
-                      "identify_speakers", "speaker_id_threshold/margin", "scene_preset", "return_speaker_id"}
+    assert set(result["warnings"]) == {"with_punc", "with_words", "diarize", "identify_speakers",
+                                      "speaker_id_threshold/margin", "scene_preset", "return_speaker_id"}
 
 
-def test_warnings_clean_when_align_on():
-    # 对齐器开 + 仅请求 words → 无 warning
-    assert vo._collect_warnings(_Engine(align=True), {"with_words": True}, False) == []
+def test_warnings_clean_when_align_on(patched):
+    engine = _Engine(result=_trans("有声。", [("有声", 0, 0.4)]))
+    assert "warnings" not in vo.run_vllm_offline(engine, "/x.wav", options={"with_words": True})
 
 
-def test_warnings_diarize_suppressed_when_speaker_on():
-    """说话人引擎挂载（speaker_enabled）→ diarize 不再软提示（Phase 2）。"""
-    w = vo._collect_warnings(_Engine(align=True), {"diarize": True}, False,
-                             speaker_enabled=True, spk_id_ready=False)
-    assert "diarize" not in w
-
-
-def test_warnings_identify_when_no_speaker_db():
-    """开了说话人分离但无声纹库（spk_id_ready=False）→ identify/id 阈值软提示。"""
-    w = vo._collect_warnings(
-        _Engine(align=True),
-        {"diarize": True, "speaker_id_threshold": 0.5}, True,
-        speaker_enabled=True, spk_id_ready=False)
-    assert "diarize" not in w
-    assert "identify_speakers" in w
-    assert "speaker_id_threshold/margin" in w
+@pytest.mark.parametrize("identify", [False, True])
+def test_warnings_with_speaker_but_no_db(patched_spk, identify):
+    opts = {"diarize": True}
+    if identify:
+        opts["speaker_id_threshold"] = 0.5
+    result = vo.run_vllm_offline(
+        _Engine(align=False, result=_trans("有声。")), "/x.wav", options=opts,
+        identify_speakers=identify, speaker_engine=_SpeakerEngine(), energy_vad=_EnergyVAD())
+    assert result.get("warnings", []) == (["identify_speakers", "speaker_id_threshold/margin"] if identify else [])
 
 
 # ── 说话人分离 / 识别（Phase 2，mock 引擎/服务，复用真实 speaker_cluster）──
@@ -189,7 +182,7 @@ class _SpeakerEngine:
 
 
 class _EnergyVAD:
-    def detect_array(self, wav, sr):
+    def detect(self, path):
         return [(0, 5000)]
 
 
@@ -197,7 +190,7 @@ class _SpeakerService:
     def __init__(self):
         self.calls = []
 
-    def map_and_enroll_clusters(self, clusters, *, id_threshold=None, id_margin=None):
+    def map_and_enroll_clusters(self, clusters, *, id_threshold=None, id_margin=None, failed_labels=None):
         self.calls.append((clusters, id_threshold, id_margin))
         return [{"label": "A", "speaker_id": "sp1", "name": "张三", "score": 0.9}]
 
@@ -227,6 +220,17 @@ def test_run_with_diarization(patched_spk):
     assert len(r["segments"]) == 2
     assert all(s.get("speaker") == "A" for s in r["segments"])
     assert "diarize" not in r.get("warnings", [])
+
+
+def test_zero_duration_sentence_cannot_vote_for_speaker(patched_spk):
+    """真实静音回放中，vLLM 可能给出同起止时间的句子，零重叠不代表分离失败。"""
+    engine = _Engine(result=_trans("First. Second.", [("First", 0.0, 0.08), ("Second", 2.88, 2.88)]))
+    result = vo.run_vllm_offline(engine, "/x.wav", speaker_engine=_SpeakerEngine(),
+                                 options={"diarize": True, "with_words": True})
+
+    assert [s.get("speaker") for s in result["segments"]] == ["A", None]
+    assert result["segments"][1]["words"] == [{"text": "Second", "start": 2.88, "end": 2.88}]
+    assert "warnings" not in result
 
 
 def test_run_with_identification(patched_spk):
@@ -416,3 +420,46 @@ def test_cancel_during_transcribe_skips_retry_and_alignment(patched, failed):
     engine.transcribe.assert_called_once()
     engine.aligner.align.assert_not_called()
     assert result["segments"] == [] and result["full_text"] == ""
+
+
+@pytest.mark.parametrize("repaired", [False, True])
+def test_mixed_english_chunks_preserve_boundaries_and_language(monkeypatch, tmp_path, repaired):
+    from unittest.mock import Mock
+
+    _prog_patch(monkeypatch, tmp_path, duration=400.0)
+    eng = _Engine(chunk_results=[
+        ASRResult(" the", "English", (WordTime("the", 0, 0.2),)),
+        ASRResult("train. ", "English", (WordTime("wrong", 0, 0.2),))])
+    eng.aligner = Mock()
+    eng.aligner.align.return_value = [{"text": "train", "start": 0.1, "end": 0.3}] if repaired else []
+    result = vo.run_vllm_offline(eng, "/x.wav", options={"with_punc": True})
+    eng.aligner.align.assert_called_once()
+    assert result["language"] == "English"
+    assert result["full_text"] == "".join(s["text"] for s in result["segments"]) == "the train."
+    assert set(result["warnings"]) == ({"with_punc"} if repaired else {"with_punc", "with_words"})
+    assert result["segments"][0]["words"][0]["start"] == 0
+    if repaired:
+        assert result["segments"][-1]["words"][-1]["start"] == 3.1
+
+
+def test_vllm_speaker_and_words_fail_independently(patched_spk):
+    from unittest.mock import Mock
+
+    engine = _Engine(result=_trans("保留正文"))
+    engine.aligner = Mock()
+    engine.aligner.align.side_effect = RuntimeError("private")
+    speaker = Mock()
+    speaker.embed_windows.side_effect = RuntimeError("private")
+    result = vo.run_vllm_offline(engine, "/x.wav", speaker_engine=speaker, options={"with_punc": True})
+    assert result["full_text"] == "保留正文"
+    assert sorted(result["warnings"]) == ["diarize", "with_punc", "with_words"]
+    assert "private" not in str(result)
+    speaker.embed_windows.assert_called_once()
+    engine.aligner.align.assert_called_once()
+
+
+def test_no_speech_does_not_need_disabled_components(patched):
+    result = vo.run_vllm_offline(_Engine(align=False), "/x.wav",
+                                 options={"with_punc": True, "with_words": True, "diarize": True})
+    assert result["segments"] == []
+    assert "warnings" not in result

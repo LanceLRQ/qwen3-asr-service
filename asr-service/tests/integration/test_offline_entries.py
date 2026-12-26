@@ -1,7 +1,7 @@
 """三种离线模式 × 四种输入 × 四个入口。每组用同一份完整业务结果作对照。"""
 from functools import partial
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
@@ -82,8 +82,26 @@ def test_offline_entries(backend, entry, case, tmp_path):
     source = tmp_path / "audio.wav"
     levels = {"short": [0.25], "multi": [0.25, 0, -0.25], "silence": [0], "unavailable": [-0.25]}
     sf.write(source, np.repeat(levels[case], 16000).astype("float32"), 16000)
-    original = source.read_bytes()
     options = {"language": "zh-CN", "with_words": case != "short", "diarize": case == "unavailable"}
+    result = _submit(entry, service, client, source, options, work, uploads)
+
+    segments = []
+    if case == "short":
+        segments = [{"text": "早安。", "start": 0.0, "end": 1.0}]
+    elif case in ("multi", "unavailable"):
+        tokens = ["早安", "再见"] if case == "multi" else ["再见"]
+        for i, token in enumerate(tokens):
+            word = {"text": token, "start": 2 * i + 0.1, "end": 2 * i + 0.8}
+            segments.append({**word, "text": token + "。", "words": [word]})
+    expected = {"full_text": "".join(s["text"] for s in segments), "segments": segments,
+                "language": "Chinese", "align_enabled": True, "punc_enabled": mode == "vllm"}
+    if case == "unavailable":
+        expected["warnings"] = ["diarize"]
+    assert result == expected
+
+
+def _submit(entry, service, client, source, options, work, uploads):
+    original = source.read_bytes()
     before = {task["task_id"] for task in service.tasks.list_tasks()}
     if entry == "python":
         result = service.transcribe(str(source), **options)
@@ -109,17 +127,54 @@ def test_offline_entries(backend, entry, case, tmp_path):
     assert {task["task_id"] for task in service.tasks.list_tasks()} == before
     assert source.read_bytes() == original
     assert not list(uploads.glob("*")) and not list(work.iterdir())
+    return result
 
-    segments = []
-    if case == "short":
-        segments = [{"text": "早安。", "start": 0.0, "end": 1.0}]
-    elif case in ("multi", "unavailable"):
-        tokens = ["早安", "再见"] if case == "multi" else ["再见"]
-        for i, token in enumerate(tokens):
-            word = {"text": token, "start": 2 * i + 0.1, "end": 2 * i + 0.8}
-            segments.append({**word, "text": token + "。", "words": [word]})
-    expected = {"full_text": "".join(s["text"] for s in segments), "segments": segments,
-                "language": "Chinese", "align_enabled": True, "punc_enabled": mode == "vllm"}
-    if case == "unavailable":
-        expected["warnings"] = ["diarize"]
-    assert result == expected
+
+@pytest.mark.parametrize("entry", ["python", "python-task", "http", "http-task"])
+@pytest.mark.parametrize("case", [
+    "with_words", "with_punc", "diarize", "all", "success", "silence", "disabled", "unavailable",
+])
+def test_auxiliary_failures_per_entry(entry, case, tmp_path, make_wav, monkeypatch):
+    from shutil import copyfile
+
+    monkeypatch.setattr("app.pipeline.asr_pipeline.convert_to_wav", copyfile)
+    work, uploads = tmp_path / "work", tmp_path / "uploads"
+    work.mkdir()
+    source = tmp_path / "audio.wav"
+    make_wav(4)
+    engine = SimpleNamespace(capabilities=BackendCapabilities(),
+                             transcribe=Mock(return_value=ASRResult("测试", "Chinese")))
+    vad = SimpleNamespace(detect=Mock(return_value=[] if case == "silence" else [(0, 1200), (2500, 3900)]))
+    punc = SimpleNamespace(restore=Mock(return_value="测试。"))
+    aligner = SimpleNamespace(align=Mock(return_value=[{"text": "测试", "start": 0.1, "end": 0.9}]))
+    speaker = SimpleNamespace(embed_windows=Mock(side_effect=lambda wav, windows:
+                                                 np.tile([1., 0.], (len(windows), 1))))
+    steps = {"with_punc": punc.restore, "with_words": aligner.align, "diarize": speaker.embed_windows}
+    failed = [name for name in steps if case in (name, "all", "unavailable")]
+    for name in failed:
+        steps[name].side_effect = RuntimeError("private-token")
+    args = {} if case == "unavailable" else dict(punc_engine=punc, aligner=aligner, speaker_engine=speaker)
+    pipe = ASRPipeline(engine, vad, **args, work_dir=work)
+    options = {key: case != "disabled" for key in steps}
+    with patch.multiple(cfg, API_KEY=None, MAX_SEGMENT_DURATION=2), \
+            patch.multiple(routes, UPLOADS_DIR=str(uploads), _task_manager=None, _task_store=None,
+                           _tagger=None, _scene_map=None, _runner=None), \
+            OfflineASR(pipe.run, {"mode": "standard"}) as service:
+        routes.init_routes(service.tasks, runner=service.runner)
+        app = FastAPI()
+        app.include_router(routes.build_offline_router("/v2"))
+        with TestClient(app) as client:
+            result = _submit(entry, service, client, source, options, work, uploads)
+    vad.detect.assert_called_once()
+    assert "private-token" not in str(result)
+    assert sorted(result.get("warnings", [])) == sorted(failed)
+    assert engine.transcribe.call_count == (0 if case == "silence" else 2)
+    active = case not in ("disabled", "silence", "unavailable")
+    assert [fn.call_count for fn in steps.values()] == ([2, 2, 1] if active else [0, 0, 0])
+    if case == "silence":
+        assert result["segments"] == [] and not result["full_text"]
+        return
+    assert result["full_text"] == ("测试。" if active and "with_punc" not in failed else "测试") * 2
+    for seg in result["segments"]:
+        assert ("words" in seg) is (active and "with_words" not in failed)
+        assert ("speaker" in seg) is (active and "diarize" not in failed)

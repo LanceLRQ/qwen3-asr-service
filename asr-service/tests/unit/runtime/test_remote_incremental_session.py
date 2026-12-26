@@ -42,12 +42,16 @@ def demo(monkeypatch):
 async def test_wire_endpoint_flush_and_reconfigure(demo):
     backend, calls, _ = demo
     assert backend.mode == "remote" and backend.backend == "remote-qwen-streaming"
-    assert backend.capabilities == {
+    assert {k: v for k, v in backend.capabilities.items() if k != "features"} == {
         "partial_results": True, "languages_auto": True, "word_timestamps": False,
         "speaker_labels": False, "output_toggles": False,
     }
+    features = backend.capabilities["features"]
+    assert features["partial_results"]["native"] and not features["word_timestamps"]["native"]
+    assert features["vad"]["auxiliary"] == "energy"
     assert await backend.acquire() and not await backend.acquire()
     session = backend.create_session("ws")
+    assert session.configure({"with_words": False, "diarize": False, "with_punc": False}) == ["with_punc"]
     assert session.configure({}) == []
     assert await collect(session.feed_audio(bytes(3200))) == []
     assert await collect(session.feed_audio(VOICE)) == [{"type": "partial", "seg_id": 0, "text": "chunk"}]

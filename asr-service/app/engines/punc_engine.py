@@ -1,4 +1,5 @@
 import logging
+import re
 import sys
 import threading
 
@@ -54,9 +55,11 @@ class PuncEngine:
 
         with self._infer_lock:
             res = self._model.generate(input=text)
-        if res and len(res) > 0:
-            return res[0].get("text", text)
-        return text
+        if not res or not res[0].get("text"):
+            return text
+        # CT-Transformer 会在原有逗号后再插入逗号，并在英文句首带空格。
+        restored = res[0]["text"].strip()
+        return re.sub(r"([，,。；;！？!?、])\1+", lambda m: m[0] if m[0] in text else m[1], restored)
 
     def unload(self):
         self._model = None

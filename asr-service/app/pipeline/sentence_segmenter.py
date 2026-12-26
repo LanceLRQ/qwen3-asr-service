@@ -20,10 +20,15 @@ evolution.md §二.4 的落地：把"处理用的 ASR 切块（受 MAX_SEGMENT_D
 
 输出句子级 segments（同形），其中 start/end 为绝对秒，words/speaker 视有无透传。
 """
+import logging
 import math
+import re
 
 from app import config as cfg
 
+logger = logging.getLogger(__name__)
+
+_CLOSING = "”’」』》）】)]}\"'"
 _SENTENCE_PUNCT = "。！？!?;；"   # 句末标点（中英）
 _CLAUSE_PUNCT = "，,、"          # 子句标点（超长句弱切点）
 _FAIL_MARK = "[识别失败]"
@@ -212,7 +217,7 @@ def _chunk_end_is_hard(piece, chunk, nxt, speaker, long_pause, short_pause):
         return True
     gap = float(nxt["start"]) - float(chunk["end"])
     spk_change = _speaker_changed(speaker, nxt.get("speaker"))
-    if _ends_with_sentence_punct(piece["text"]) and (gap >= short_pause or spk_change):
+    if has_sentence_punctuation(piece["text"]) and (gap >= short_pause or spk_change):
         return True              # 块末标点 + 真实停顿/换人 → 真句末
     return gap >= long_pause or spk_change   # 无标点也可被长停顿/换人切开
 
@@ -236,10 +241,7 @@ def _split_chunk_pieces(chunk, long_pause):
 
     positions = _word_positions(text, words) if words else None
 
-    cuts = set()
-    for i in range(n):
-        if _is_sentence_end_at(text, i):
-            cuts.add(i + 1)                          # 在标点之后切
+    cuts = set(sentence_cuts(text))
     if words and positions:
         for wi in range(len(words) - 1):
             if (words[wi + 1]["start"] - words[wi]["end"]) >= long_pause:
@@ -357,9 +359,47 @@ def _word_positions(full_text, words):
     return positions
 
 
-def _ends_with_sentence_punct(text):
-    t = text.rstrip()
+def sentence_cuts(text):
+    """连续句末符号和右引号、右括号留在前句。"""
+    i = 0
+    while i < len(text):
+        if _is_sentence_end_at(text, i):
+            i += 1
+            while i < len(text) and text[i] in _SENTENCE_PUNCT + _CLOSING:
+                i += 1
+            yield i
+        else:
+            i += 1
+
+
+def has_recognized_punctuation(text):
+    """上游未声明标点能力时，句内的逗号也表明关闭请求无法生效。"""
+    return any(ch in _CLAUSE_PUNCT or _is_sentence_end_at(text, i) for i, ch in enumerate(text))
+
+
+def has_sentence_punctuation(text):
+    t = text.rstrip().rstrip(_CLOSING).rstrip()
     return bool(t) and _is_sentence_end_at(t, len(t) - 1)
+
+
+def _spoken_content(text):
+    # 比较正文时允许恢复大小写、空白和标点，但保留数字内部的小数点。
+    return re.sub(r"[\s，,。！？!?;；、]|(?<!\d)\.|\.(?!\d)", "", text).casefold()
+
+
+def restore_punctuation(text, engine):
+    """返回有完整句末标点的文本，补齐失败或未配置时由调用方保留原文。"""
+    if has_sentence_punctuation(text):
+        return text
+    if engine is not None:
+        try:
+            restored = engine.restore(text)
+            if (restored and has_sentence_punctuation(restored)
+                    and _spoken_content(restored) == _spoken_content(text)):
+                return restored
+        except Exception:
+            logger.warning("标点恢复失败，保留原文")
+    return None
 
 
 def _is_sentence_end_at(text, i):
@@ -377,7 +417,7 @@ def _is_english_period_end(text, i):
     if i == 0:
         return False
     prev = text[i - 1]
-    if not prev.isalnum():
+    if not prev.isalnum() and prev not in _CLOSING:
         return False                       # .env / 连续标点 / 句点前是空白
     nxt = text[i + 1] if i + 1 < len(text) else ""
     if prev.isdigit() and nxt.isdigit():
@@ -387,7 +427,7 @@ def _is_english_period_end(text, i):
     if (nxt.isupper() or _is_cjk(nxt)) and not nxt.isspace():
         return _alpha_run_len(text, i) >= 2
     # 真句末信号：到文本结尾 / 后接空白；后接小写等 → 词内点（e.g 首点 / domain）
-    if not (nxt == "" or nxt.isspace()):
+    if not (nxt == "" or nxt.isspace() or nxt in _CLOSING):
         return False
     if _preceding_token_is_abbrev(text, i):
         return False                       # Mr. / Dr. / etc. / e.g. / i.e. / U.S.

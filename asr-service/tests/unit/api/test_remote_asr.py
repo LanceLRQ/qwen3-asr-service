@@ -75,6 +75,15 @@ def test_remote_assembly_and_transcription(isolated_create_app, monkeypatch, tmp
     assert capabilities["stream"]["backend"] == "vad-offline"
     assert capabilities["stream"]["partial_results"] is False
     assert capabilities["stream"]["word_timestamps"] is False
+    assert capabilities["features"]["word_timestamps"] == {
+        "native": None, "auxiliary": "aligner" if align is True else None,
+        "can_disable": True,
+    }
+    assert capabilities["features"]["punctuation"]["native"] is None
+    assert capabilities["languages_auto"] is False
+    assert capabilities["stream"]["features"]["word_timestamps"]["auxiliary"] is None
+    assert capabilities["stream"]["features"]["vad"]["auxiliary"] == "fsmn"
+    assert health["capabilities"] == capabilities
     assert capabilities["compat"]["openai"] and capabilities["compat"]["realtime"]
     assert client.get("/compat/openai/v1/models").json()["data"][0]["id"] == "qwen3-asr"
     paths = {route.path for route in app.routes}
@@ -195,7 +204,53 @@ def test_remote_stream_origin_assembly(isolated_create_app, monkeypatch, tmp_pat
             backend = ws_routes._backend
             assert backend.mode == "remote"
             assert stream["max_sessions"] == 1
+            assert stream["features"] == backend.capabilities["features"]
+            assert stream["features"]["partial_results"]["native"]
+            assert stream["features"]["vad"]["auxiliary"] == "energy"
             if compat:
                 assert ws_bridge._backend is backend
         else:
             factory.assert_not_called()
+
+
+@pytest.mark.usefixtures("isolated_create_app")
+@pytest.mark.parametrize("native, align, speaker", [
+    (False, False, False), (False, True, False), (False, False, True),
+    (False, True, True), (True, False, False), (True, True, True),
+])
+def test_remote_offline_sources_are_not_realtime_features(monkeypatch, native, align, speaker):
+    import app.main as main
+    from app.offline import open_offline
+
+    _mock_standard_engines(monkeypatch)
+    monkeypatch.setattr("app.engines.remote_asr_engine.RemoteASREngine.load", lambda self: None)
+    monkeypatch.setattr("app.engines.forced_alignment.ForcedAlignment.load", lambda device: object())
+    monkeypatch.setattr("app.engines.speaker_embedding_engine.SpeakerEmbeddingEngine", Mock())
+    args = ["--no-config", "--serve-mode", "remote", "--remote-base-url", "http://asr/v1",
+            "--enable-stream"]
+    if native:
+        args.append("--remote-word-timestamps")
+    if align:
+        args.append("--remote-enable-align")
+    if speaker:
+        args.append("--enable-speaker")
+    with open_offline(args) as service:
+        offline = service.capabilities
+    with TestClient(main.create_app(main.parse_args(args))) as client:
+        caps = client.get("/v2/capabilities").json()
+        assert all(caps[key] == value for key, value in offline.items())
+        assert caps == client.get("/v2/health").json()["capabilities"]
+        assert caps["word_timestamps"] == (native or align)
+        assert caps["speaker_labels"] is speaker
+        assert caps["features"]["word_timestamps"]["native"] is (True if native else None)
+        assert caps["features"]["word_timestamps"]["auxiliary"] == ("aligner" if align else None)
+        stream = caps["stream"]
+        assert not stream["word_timestamps"] and not stream["speaker_labels"]
+        with client.websocket_connect("/v2/asr/stream") as ws:
+            hello = ws.receive_json()
+            assert stream["features"] == hello["capabilities"]["features"]
+            assert not stream["features"]["speaker_labels"]["auxiliary"]
+            ws.send_json({"type": "start", "with_words": True, "diarize": True})
+            assert ws.receive_json()["code"] == "params_ignored"
+            ws.send_json({"type": "stop"})
+            assert ws.receive_json()["type"] == "session.closed"

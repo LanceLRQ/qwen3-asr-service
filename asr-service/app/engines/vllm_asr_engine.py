@@ -169,7 +169,8 @@ class VLLMASREngine:
 
     @property
     def capabilities(self) -> BackendCapabilities:
-        return BackendCapabilities(realtime_incremental=True, word_timestamps=self._enable_align)
+        return BackendCapabilities(realtime_incremental=True, word_timestamps=self._enable_align,
+                                   punctuation=True)
 
     @property
     def align_enabled(self) -> bool:

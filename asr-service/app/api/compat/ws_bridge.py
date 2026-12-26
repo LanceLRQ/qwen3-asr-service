@@ -18,7 +18,7 @@ adapter 鸭子接口：
 partial 分发：route B 只产整句 final；vLLM 路线 A 会产 partial 增量。消费循环 _emit 把
 type=="partial" 的事件交 adapter.translate_partials（若实现，R2 增量下发：OpenAI delta /
 DashScope 中间 result-generated），未实现则跳过（R1 finals-only，整句行为同 standard）；
-type!="partial" 一律交 translate_finals。adapter 缺 translate_partials 时行为与 R1 完全一致。
+只有 final 交 translate_finals，原生提示不透传。adapter 缺 translate_partials 时行为与 R1 完全一致。
 """
 import asyncio
 import logging
@@ -29,7 +29,7 @@ from starlette.websockets import WebSocketState
 
 import app.config as cfg
 from app.api.ws_routes import receive_while_consuming, release_stream_session, verify_ws_token
-from app.engines.remote_asr_engine import RemoteASRError
+from app.engines.asr_result import TranscriptionError
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +72,8 @@ async def _run_round(ws: WebSocket, adapter, session, deadline, loop, holder) ->
             for ev in fn(f):
                 await ws.send_json(ev)
             return
+        if f.get("type") != "final":
+            return
         for ev in adapter.translate_finals(f):
             await ws.send_json(ev)
 
@@ -89,7 +91,7 @@ async def _run_round(ws: WebSocket, adapter, session, deadline, loop, holder) ->
             try:
                 async for f in session.feed_audio(item):
                     await _emit(f)
-            except (WebSocketDisconnect, RemoteASRError):
+            except (WebSocketDisconnect, TranscriptionError):
                 raise
             except Exception as e:
                 logger.warning(f"[compat-ws] 音频处理失败: {e}", exc_info=True)

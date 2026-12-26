@@ -44,7 +44,7 @@ def valid_words(text, words, start, end):
     previous = round(start, 3)
     for word in words or ():
         token = word["text"]
-        if not token or not previous <= word["start"] <= word["end"] <= round(end, 3):
+        if not token.strip() or not previous <= word["start"] <= word["end"] <= round(end, 3):
             return False
         index = text.find(token, cursor)
         if index < 0 or not _separators(text[cursor:index]):
@@ -61,7 +61,8 @@ def _separators(text):
 def resolve_words(text, words, start, end, aligner, audio, language):
     if valid_words(text, words, start, end):
         return words
-    if aligner is not None and text.strip() and 0 < end - start <= MAX_ALIGNMENT_SECONDS:
+    language = to_engine_language(language)
+    if aligner is not None and language and text.strip() and 0 < end - start <= MAX_ALIGNMENT_SECONDS:
         try:
             local = aligner.align(audio, text, language)
             shifted = [dict(w, start=round(w["start"] + start, 3),

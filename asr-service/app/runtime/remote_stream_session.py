@@ -7,6 +7,7 @@ import httpx
 
 from app.engines.remote_asr_engine import RemoteASRError
 from app.runtime.vllm_stream_session import EnergyEndpointer
+from app.runtime.capabilities import feature_sources, ignored_incremental_option
 from app.utils.audio_resampler import TARGET_SR, pcm_bytes_to_array, resample_to_16k
 
 logger = logging.getLogger(__name__)
@@ -16,6 +17,7 @@ class RemoteStreamBackend:
     mode = "remote"
     backend = "remote-qwen-streaming"
     capabilities = {
+        "features": feature_sources(vad="energy", punctuation=True, word_timestamps=False, partial=True),
         "partial_results": True, "word_timestamps": False, "languages_auto": True,
         "speaker_labels": False, "output_toggles": False,
     }
@@ -75,7 +77,7 @@ class RemoteStreamSession:
         if not 8000 <= rate <= 96000:
             raise ValueError("audio_fs 必须在 [8000, 96000] 范围内")
         warnings = [key for key, value in cfg.items()
-                    if key not in ("type", "audio_fs", "wav_name") and value is not None]
+                    if key not in ("type", "audio_fs", "wav_name") and ignored_incremental_option(key, value)]
         if self._busy or self._upstream is not None:
             if rate != self.audio_fs:
                 raise ValueError("活动句期间不能更改采样率")

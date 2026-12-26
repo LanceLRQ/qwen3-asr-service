@@ -18,8 +18,10 @@ import os
 import re
 
 from app import config as cfg
+from app.pipeline.offline_auxiliary import diarize_audio, finish_result, label_speakers
 from app.pipeline.audio_preprocessor import convert_to_wav, get_audio_duration
-from app.engines.forced_alignment import MAX_ALIGNMENT_SECONDS, resolve_words, valid_words
+from app.engines.forced_alignment import MAX_ALIGNMENT_SECONDS, resolve_words
+from app.pipeline.sentence_segmenter import chunk_separator, has_sentence_punctuation, sentence_cuts
 from app.utils.result_parser import extract_words
 
 logger = logging.getLogger(__name__)
@@ -37,15 +39,9 @@ def run_vllm_offline(engine, audio_path, *, language=None, options=None, identif
     with_words = opts.get("with_words", True)
     max_segment = opts.get("max_segment")        # 秒；None → settings.MAX_SEGMENT_DURATION
     diarize = opts.get("diarize", True)
-    id_threshold = opts.get("speaker_id_threshold")
-    id_margin = opts.get("speaker_id_margin")
-    return_speaker_id = bool(opts.get("return_speaker_id", False))
-
     speaker_enabled = speaker_engine is not None
-    # 声纹识别真正能跑的前提：声纹库 + 说话人引擎 + diarize 同时就位（对齐 asr_pipeline）
     spk_id_ready = speaker_service is not None and speaker_enabled and diarize
-    warnings = _collect_warnings(engine, opts, identify_speakers,
-                                 speaker_enabled=speaker_enabled, spk_id_ready=spk_id_ready)
+    warnings = ["scene_preset"] if opts.get("scene_preset") else []
 
     with TemporaryDirectory(dir=work_dir) as workspace:
         if progress_callback:
@@ -71,9 +67,21 @@ def run_vllm_offline(engine, audio_path, *, language=None, options=None, identif
             engine, wav_path, duration, language, want_words, progress_callback, cancelled, settings)
         if transcribed is None:                       # 转写途中取消
             return _result([], "", language, engine, warnings)
-        full_text = "".join(chunk["text"] for chunk in transcribed).strip()
-        if want_words and any(c["text"].strip() and not c["words"] for c in transcribed):
-            warnings.append("with_words")
+        transcribed = [c for c in transcribed if c["text"].strip()]
+        if not language:
+            language = next((c["language"] for c in transcribed if c["language"]), None)
+        if transcribed and opts.get("with_punc") is False:
+            warnings.append("with_punc")  # 原生标点不可关闭
+        if opts.get("with_punc") is True and any(
+                not has_sentence_punctuation(c["text"]) for c in transcribed):
+            warnings.append("with_punc")
+        if transcribed:
+            transcribed[0]["text"] = transcribed[0]["text"].lstrip()
+            transcribed[-1]["text"] = transcribed[-1]["text"].rstrip()
+        for left, right in zip(transcribed, transcribed[1:]):
+            right["text"] = chunk_separator(left["text"], right["text"]) + right["text"]
+        full_text = "".join(chunk["text"] for chunk in transcribed)
+        if want_words and any(not c["words"] for c in transcribed):
             segments = []
             for c in transcribed:
                 if c["words"]:
@@ -83,25 +91,28 @@ def run_vllm_offline(engine, audio_path, *, language=None, options=None, identif
         else:
             words = [w for c in transcribed for w in c["words"] or ()]
             segments = _segment(full_text, words, duration, max_segment, settings)
-        for seg in segments:
-            if seg.get("words") and not valid_words(
-                    seg["text"], seg["words"], seg["start"], seg["end"]):
-                del seg["words"]
-                if "with_words" not in warnings:
-                    warnings.append("with_words")
 
-        # 说话人分离/识别（可选；容错——失败只丢标签，不破坏转写）
         speakers = None
         if speaker_enabled and diarize and segments and not (cancelled and cancelled()):
-            speakers = _diarize_and_identify(
-                speaker_engine, speaker_service, energy_vad, wav_path, segments, duration,
-                identify_speakers=identify_speakers, id_threshold=id_threshold, id_margin=id_margin,
-                return_speaker_id=return_speaker_id, progress_callback=progress_callback,
-                settings=settings, cancelled=cancelled)
-
+            if progress_callback:
+                progress_callback(0.9)
+            try:
+                spans = energy_vad.detect(wav_path) if energy_vad is not None else []
+                if not (cancelled and cancelled()):
+                    diar = diarize_audio(speaker_engine, wav_path, spans or [(0, int(duration * 1000))],
+                                         settings, cancelled)
+                    if diar is not None:
+                        service = speaker_service if identify_speakers and not (cancelled and cancelled()) else None
+                        speakers = label_speakers(diar, segments, service, opts, warnings)
+            except Exception:
+                logger.warning("说话人分离失败，保留转写")
+            if progress_callback:
+                progress_callback(0.95)
         if progress_callback:
             progress_callback(1.0)
-        return _result(segments, full_text, language, engine, warnings, speakers=speakers)
+        result = _result(segments, full_text, language, engine, warnings, speakers=speakers)
+        return finish_result(result, opts, warnings, speaker_enabled=speaker_enabled,
+                             identify_speakers=identify_speakers, id_enabled=spk_id_ready)
 
 
 _PROGRESS_TRANSCRIBE_LO = 0.1
@@ -157,117 +168,13 @@ def _transcribe_progressive(engine, wav_path, duration, language, want_words,
         if want_words:
             words = resolve_words(text, extract_words(results, float(offset)), float(offset),
                                   end, getattr(engine, "aligner", None), audio, results.language or language)
-        transcribed.append({"text": text, "start": float(offset), "end": end, "words": words})
+        transcribed.append({"text": text, "start": float(offset), "end": end,
+                            "words": words, "language": results.language})
         if progress_callback:
             progress_callback(round(_PROGRESS_TRANSCRIBE_LO + span * (i + 1) / total, 3))
     return transcribed
 
 
-def _collect_warnings(engine, opts: dict, identify_speakers: bool, *,
-                      speaker_enabled: bool = False, spk_id_ready: bool = False) -> list:
-    """请求了但本模式不支持/无法生效的项 → 软提示（随 result 返回，不报错）。
-
-    speaker_enabled=False（未挂说话人引擎）时 diarize/identify 全部软提示；挂载后仅在
-    识别前提缺失（无声纹库 / diarize 关）时对 identify/id 阈值软提示——对齐 asr_pipeline。
-    """
-    w = []
-    if opts.get("with_punc") is False:
-        w.append("with_punc")            # vLLM 标点由模型原生提供，无法单独关闭
-    if opts.get("with_words") is True and not engine.capabilities.word_timestamps:
-        w.append("with_words")           # 对齐器未加载
-    if opts.get("diarize") is True and not speaker_enabled:
-        w.append("diarize")              # 未挂说话人引擎（--enable-speaker 未开/加载失败）
-    if opts.get("scene_preset"):
-        w.append("scene_preset")
-    if opts.get("return_speaker_id") and not (identify_speakers and spk_id_ready):
-        w.append("return_speaker_id")
-    if identify_speakers and not spk_id_ready:
-        w.append("identify_speakers")
-    if (opts.get("speaker_id_threshold") is not None
-            or opts.get("speaker_id_margin") is not None) and not (identify_speakers and spk_id_ready):
-        w.append("speaker_id_threshold/margin")
-    return w
-
-
-def _diarize_and_identify(speaker_engine, speaker_service, energy_vad, wav_path, segments,
-                          duration, *, identify_speakers, id_threshold, id_margin,
-                          return_speaker_id=False, progress_callback=None, settings=cfg, cancelled=None):
-    """说话人分离（+可选声纹识别/自动登记），就地给 segments 叠加 speaker/speaker_name。
-
-    返回 speakers（labels_in_order 列表，或识别后带 speaker_id/name 的簇映射），无法分离
-    返回 None。永不抛错——容错对齐 standard：说话人失败不影响转写主链路。
-    镜像 asr_pipeline._run_diarization + 4.5/4.6 段，滑窗来源换成离线能量 VAD（无 funasr）。
-    """
-    import soundfile as sf
-    from app.engines.speaker_embedding_engine import make_windows
-    from app.runtime.speaker_cluster import DiarizationResult, cluster_offline
-
-    if progress_callback:
-        progress_callback(0.9)
-    speakers = None
-    diar = None
-    try:
-        # wav 读一次：VAD 区间与声纹滑窗共用同一数组（阶段 0 已保证 16k 单声道）
-        wav, sr = sf.read(wav_path, dtype="float32")
-        if wav.ndim > 1:                                  # 兜底：多声道取均值
-            wav = wav.mean(axis=1)
-        # 语音区间：离线能量 VAD（无 funasr）；缺省/无段时退化为整段
-        if cancelled and cancelled():
-            return None
-        vad_segments = energy_vad.detect_array(wav, sr) if energy_vad is not None else []
-        if cancelled and cancelled():
-            return None
-        if not vad_segments:
-            vad_segments = [(0, int(duration * 1000))]
-        windows = []
-        for st_ms, ed_ms in vad_segments:
-            windows.extend(make_windows(st_ms / 1000.0, ed_ms / 1000.0))
-        if not windows:
-            return None
-        if len(windows) > settings.SPEAKER_MAX_WINDOWS:        # 抽稀防谱聚类 N² 亲和阵内存
-            k = -(-len(windows) // settings.SPEAKER_MAX_WINDOWS)
-            windows = windows[::k]
-        embeddings = speaker_engine.embed_windows(wav, windows)
-        if cancelled and cancelled():
-            return None
-        labels = cluster_offline(embeddings, max_speakers=settings.SPEAKER_MAX)
-        diar = DiarizationResult(windows, labels, embeddings)
-        for seg in segments:
-            label = diar.label_for(seg["start"], seg["end"])
-            if label is not None:
-                seg["speaker"] = label
-        speakers = diar.labels_in_order
-        logger.info(f"[vllm-offline] 说话人分离完成: {len(speakers)} 人 {speakers}")
-    except Exception as e:
-        logger.warning(f"说话人分离失败，跳过: {e}")
-
-    # 声纹识别 + 自动登记（可选）：speakers 升级为带 speaker_id/name 的映射表；
-    # map_and_enroll_clusters 永不抛错（失败退回匿名）
-    if (identify_speakers and speaker_service is not None and diar is not None
-            and not (cancelled and cancelled())):
-        try:
-            mapping = speaker_service.map_and_enroll_clusters(
-                diar.clusters, id_threshold=id_threshold, id_margin=id_margin)
-            name_of = {m["label"]: m for m in mapping}
-            for seg in segments:
-                m = name_of.get(seg.get("speaker"))
-                if m and m.get("name"):
-                    seg["speaker_name"] = m["name"]
-                # speaker_id 仅在客户端请求时落到段级（speakers[] 映射恒含 id）
-                if return_speaker_id and m and m.get("speaker_id"):
-                    seg["speaker_id"] = m["speaker_id"]
-            speakers = mapping
-            named = sum(1 for m in mapping if m.get("name"))
-            logger.info(f"[vllm-offline] 声纹识别完成: {named}/{len(mapping)} 簇有名")
-        except Exception as e:
-            logger.warning(f"声纹识别失败，跳过: {e}")
-
-    if progress_callback:
-        progress_callback(0.95)
-    return speakers
-
-
-_SENTENCE_PUNCT = r"[。！？；!?;]"      # 句末标点（中英）→ 主切点
 _CLAUSE_PUNCT = r"[，,、]"              # 子句标点 → 超长句二次切
 _DURATION_CLAMP_FACTOR = 2.0           # 段时长超 max_seg×此值视为对齐器跨块损坏 → 钳制
 
@@ -292,14 +199,14 @@ def _segment(full_text: str, words, duration: float, max_segment, settings=cfg) 
     # 仅当调用方显式给定 max_segment 时，超长句才按逗号细切并对损坏时间戳钳制。
     max_seg = float(max_segment) if max_segment else None
 
-    sentence_cuts = [m.end() for m in re.finditer(_SENTENCE_PUNCT, full_text)]
-    if not sentence_cuts:
+    cuts = list(sentence_cuts(full_text))
+    if not cuts:
         return _clamp_segments(
             _segment_by_word_gap(full_text, words, positions, max_seg, settings), duration)
 
     # 句级切片；仅在显式 max_seg 时把超 max_seg 的句子在逗号处细切
     final = []
-    for c0, c1 in _spans(0, len(full_text), sentence_cuts):
+    for c0, c1 in _spans(0, len(full_text), cuts):
         if max_seg and _span_seconds(c0, c1, positions, words) > max_seg:
             sub = [c0 + m.end() for m in re.finditer(_CLAUSE_PUNCT, full_text[c0:c1])]
             final.extend(_spans(c0, c1, sub))
@@ -403,7 +310,7 @@ def _result(segments, full_text, language, engine, warnings, speakers=None) -> d
         "full_text": full_text,
         "language": language,
         "align_enabled": engine.capabilities.word_timestamps,
-        # vLLM 标点由模型原生提供（恒有，故 True）；非 CT-Transformer 且不可单独关闭，
+        # vLLM 标点由模型原生提供（表示能力，不保证每块都有）；非 CT-Transformer 且不可单独关闭，
         # with_punc=false 时进 warnings 表达"无法关闭"。与 standard 的 bool 类型对齐。
         "punc_enabled": True,
     }

@@ -2,6 +2,10 @@
 from dataclasses import dataclass
 
 
+class TranscriptionError(RuntimeError):
+    """主转写失败，实时会话必须终止，不能重放当前段。"""
+
+
 @dataclass(frozen=True)
 class WordTime:
     text: str
@@ -23,6 +27,7 @@ class BackendCapabilities:
     batch: bool = False
     word_timestamps: bool = False
     realtime_incremental: bool = False
+    punctuation: bool | None = False  # None 表示未确认上游是否提供原生标点
 
 
 def from_qwen(items, chunk_id: str | None) -> ASRResult:

@@ -5,12 +5,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from app.engines.asr_result import BackendCapabilities
 from app.runtime.stream_session import StreamSession
 
 
 def _make_session(*, speaker=None, speaker_service=None, punc=None, enable_words=False):
     return StreamSession(
-        "sid", MagicMock(), MagicMock(), punc,
+        "sid", MagicMock(), MagicMock(capabilities=BackendCapabilities()), punc,
         ThreadPoolExecutor(max_workers=1), asyncio.Semaphore(1),
         speaker=speaker, speaker_service=speaker_service, enable_words=enable_words,
     )

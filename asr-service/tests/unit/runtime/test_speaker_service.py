@@ -278,3 +278,13 @@ def test_enroll_or_merge_keeps_manual_name(env, store):
     assert res["matched_existing"] is True and res["speaker_id"] == sid0
     assert res["name"] == "李雷"                       # 既有具名不被覆盖
     assert store.speaker_count == 1
+
+
+@pytest.mark.parametrize("method", ["map_clusters", "map_and_enroll_clusters"])
+def test_mapping_failure_signal_is_separate_from_anonymous_result(env, store, method):
+    svc = make_service(store)
+    failed = []
+    result = getattr(svc, method)([{"label": "A"}, _cluster("B", unit(3), 1)], failed_labels=failed)
+    assert failed == ["A"]
+    assert result == [{"label": label, "speaker_id": None, "name": None, "score": None}
+                      for label in ("A", "B")]

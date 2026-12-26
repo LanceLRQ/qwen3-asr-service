@@ -47,19 +47,21 @@ def remote_service(tmp_path, monkeypatch, make_client, make_wav, tm_factory):
     return create
 
 
-@pytest.mark.parametrize("cause", ["connection", "timeout", 401, 429, 503, "invalid"])
+@pytest.mark.parametrize("cause", ["connection", "timeout", 401, 429, 503, "invalid", "internal"])
 @pytest.mark.parametrize("endpoint", ["native", "sync", "openai", "dashscope"])
 def test_upstream_failure_envelopes(cause, endpoint, tmp_path, monkeypatch,
                                     remote_service):
     errors = {
         "connection": "连接", "timeout": "超时", 401: "401", 429: "429",
-        503: "503", "invalid": "格式",
+        503: "503", "invalid": "格式", "internal": "内部处理错误，请检查服务日志",
     }
     requests = []
 
     def upstream(request):
         requests.append(request)
         assert request.method == "POST"
+        if cause == "internal":
+            raise RuntimeError("private-detail: secret-key")
         if cause == "connection":
             raise httpx.ConnectError("private-detail", request=request)
         if cause == "timeout":
@@ -95,10 +97,10 @@ def test_upstream_failure_envelopes(cause, endpoint, tmp_path, monkeypatch,
         message = result["message"]
     elif endpoint == "sync":
         response = client.post("/v2/asr/sync", files=files)
-        assert response.status_code == 502
+        assert response.status_code == (500 if cause == "internal" else 502)
         assert not manager.list_tasks()
         message = response.json()["detail"]
-        assert message == "远端转写服务请求失败"
+        assert message == ("同步转写失败" if cause == "internal" else "远端转写服务请求失败")
     elif endpoint == "openai":
         monkeypatch.setattr(openai_routes, "_task_manager", manager)
         register_compat_exception_handlers(client.app)

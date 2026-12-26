@@ -46,12 +46,12 @@ def test_cancel_keeps_transcript_without_starting_next_stage(mode, stage, monkey
     engine = SimpleNamespace(capabilities=BackendCapabilities(), split_chunks=Mock(return_value=[]),
                              transcribe=Mock(return_value=ASRResult("你好。")))
     spans = [(0, 1000), (1000, 2000)]
-    vad = SimpleNamespace(detect=Mock(return_value=spans), detect_array=Mock(return_value=spans))
+    vad = SimpleNamespace(detect=Mock(return_value=spans))
     speaker = SimpleNamespace(embed_windows=Mock(side_effect=lambda wav, windows: np.ones((len(windows), 2))))
     cluster = Mock(side_effect=lambda embeddings, **kw: np.zeros(len(embeddings), dtype=int))
     monkeypatch.setattr(speaker_cluster, "cluster_offline", cluster)
     enrollment = SimpleNamespace(map_and_enroll_clusters=Mock(return_value=[]))
-    stop = {"asr": engine.transcribe, "energy-vad": vad.detect_array,
+    stop = {"asr": engine.transcribe, "energy-vad": vad.detect,
             "embedding": speaker.embed_windows, "clustering": cluster}[stage]
     kwargs = dict(identify_speakers=True, cancelled=lambda: stop.called)
     if mode == "standard":

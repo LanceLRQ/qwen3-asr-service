@@ -153,6 +153,16 @@ def _mount_root(app: FastAPI) -> None:
         }
 
 
+def _compat_capabilities(args, stream_backend):
+    openai = getattr(args, "enable_openai_api", False)
+    dashscope = getattr(args, "enable_dashscope_api", False)
+    realtime = stream_backend is not None and (openai or dashscope)
+    return {
+        "openai": openai, "dashscope": dashscope, "realtime": realtime,
+        "realtime_partial": realtime and stream_backend.capabilities["partial_results"],
+    }
+
+
 def _assemble_standard(app, args, service, models):
     remote = cfg.SERVE_MODE == "remote"
     asr_engine, vad_engine, punc_engine = models.asr, models.vad, models.punc
@@ -177,6 +187,7 @@ def _assemble_standard(app, args, service, models):
         from app.runtime.stream_session import VadOfflineBackend
         stream_backend = VadOfflineBackend(
             asr_engine, vad_engine, punc_engine, mode=cfg.SERVE_MODE,
+            aligner=None if remote else models.aligner,
             speaker=None if remote else speaker_engine,
             speaker_service=linked_speaker_service,
             max_sessions=cfg.MAX_STREAM_SESSIONS,
@@ -209,6 +220,7 @@ def _assemble_standard(app, args, service, models):
     stream_caps = stream_backend.capabilities if stream_backend is not None else {}
     capabilities = {
         **service.capabilities,
+        "compat": _compat_capabilities(args, stream_backend),
         "scene_preset": cfg.SCENE_PRESET,
         "scene_presets": list(scene_mapper.SCENE_PRESETS.keys()),
         "stream": {
@@ -216,10 +228,7 @@ def _assemble_standard(app, args, service, models):
             "max_sessions": session_limit if stream_enabled else 0,
             "backend": stream_backend.backend if stream_enabled else None,
             "path": "/v2/asr/stream" if stream_enabled else None,
-            "partial_results": stream_caps.get("partial_results", False),
-            "word_timestamps": stream_caps.get("word_timestamps", False),
-            "speaker_labels": stream_caps.get("speaker_labels", False),
-            "scene": stream_caps.get("scene", False),
+            **stream_caps,
         },
         # 可覆盖参数的当前生效默认值（反映实际配置，供 Web UI 占位提示）
         "defaults": {
@@ -237,14 +246,6 @@ def _assemble_standard(app, args, service, models):
             "audio_tagging_panns_variant": cfg.AUDIO_TAGGING_PANNS_VARIANT,
         },
     }
-    if remote:
-        compat_stream = stream_enabled and (cfg.ENABLE_OPENAI_API or cfg.ENABLE_DASHSCOPE_API)
-        capabilities["compat"] = {
-            "openai": cfg.ENABLE_OPENAI_API,
-            "dashscope": cfg.ENABLE_DASHSCOPE_API,
-            "realtime": compat_stream,
-            "realtime_partial": compat_stream and capabilities["stream"]["partial_results"],
-        }
     service_info = {
         "status": "ready",
         "mode": cfg.SERVE_MODE,
@@ -291,8 +292,8 @@ def _assemble_standard(app, args, service, models):
         logger.info("实时转写已启用：WS /v2/asr/stream（%s）", stream_backend.backend)
 
     # 兼容接口（/compat/*）：可选挂载，与 v1/v2 完全隔离（错误信封按异常类型分派）
-    enable_openai = getattr(args, "enable_openai_api", False)
-    enable_dashscope = getattr(args, "enable_dashscope_api", False)
+    enable_openai = capabilities["compat"]["openai"]
+    enable_dashscope = capabilities["compat"]["dashscope"]
     if enable_openai or enable_dashscope:
         from app.api.compat import init_compat
         from app.api.compat.errors import register_compat_exception_handlers
@@ -359,14 +360,13 @@ def _assemble_vllm(app, args, service, models):
     task_store = service.task_store
     capabilities = {
         **service.capabilities,
+        "compat": _compat_capabilities(args, stream_backend),
         "stream": {
             "enabled": True,
             "backend": "vllm-native",
             "max_sessions": cfg.MAX_STREAM_SESSIONS,
             "path": "/v2/asr/stream",
-            "partial_results": engine.capabilities.realtime_incremental,
-            "word_timestamps": False,
-            "speaker_labels": False,                   # 流式说话人仍无（仅离线，见能力对照）
+            **stream_backend.capabilities,
         },
         # 离线可覆盖默认（Web UI 占位/对照用）；vLLM 无 FSMN，分段用标点优先
         "defaults": {
@@ -376,17 +376,6 @@ def _assemble_vllm(app, args, service, models):
             "speaker_id_threshold": cfg.SPEAKER_ID_THRESHOLD,
             "speaker_id_margin": cfg.SPEAKER_ID_MARGIN,
         },
-        # 兼容接口（Phase 3）：据 --enable-openai-api/--enable-dashscope-api 实挂；vLLM 流式恒开，
-        # 实时兼容随离线开关一并挂（无需 --enable-stream）。realtime_partial=R2 已下发增量
-        # （DashScope 中间 result-generated 干净 / OpenAI delta best-effort，见兼容文档）
-        "compat": {
-            "openai": getattr(args, "enable_openai_api", False),
-            "dashscope": getattr(args, "enable_dashscope_api", False),
-            "realtime": getattr(args, "enable_openai_api", False)
-            or getattr(args, "enable_dashscope_api", False),
-            "realtime_partial": getattr(args, "enable_openai_api", False)
-            or getattr(args, "enable_dashscope_api", False),
-        },
     }
     service_info = {
         "status": "ready",
@@ -394,7 +383,7 @@ def _assemble_vllm(app, args, service, models):
         "device": models.device,
         "model_size": models.model_size,
         "align_enabled": engine.capabilities.word_timestamps,
-        "punc_enabled": True,        # 模型原生标点（恒有，不可单独关；详见能力对照文档）
+        "punc_enabled": True,        # 模型原生标点不可单独关闭
         "speaker_enabled": capabilities["speaker_labels"],
         "speaker_db_enabled": speaker_db_enabled,
         "asr_backend": "vllm",
@@ -422,8 +411,8 @@ def _assemble_vllm(app, args, service, models):
     # 兼容接口（/compat/*，Phase 3）：离线复用 vLLM 任务层，实时复用 vLLM 流式后端。
     # 与 standard 唯一差异：vLLM 流式恒开，故实时兼容随离线开关挂载（无需 --enable-stream）；
     # 实时桥按协议映射 partial 和 final。compat 代码依赖中性，惰性导入。
-    enable_openai = getattr(args, "enable_openai_api", False)
-    enable_dashscope = getattr(args, "enable_dashscope_api", False)
+    enable_openai = capabilities["compat"]["openai"]
+    enable_dashscope = capabilities["compat"]["dashscope"]
     if enable_openai or enable_dashscope:
         from app.api.compat import init_compat
         from app.api.compat.errors import register_compat_exception_handlers
@@ -435,14 +424,14 @@ def _assemble_vllm(app, args, service, models):
         from app.api.compat.openai_ws_routes import build_openai_ws_router
         app.include_router(build_openai_router())
         app.include_router(build_openai_ws_router())
-        logger.info("OpenAI 兼容接口已启用：/compat/openai/v1/*（含实时 WS /realtime，整句下发）")
+        logger.info("OpenAI 兼容接口已启用：/compat/openai/v1/*（含实时 WS /realtime）")
     if enable_dashscope:
         from app.api.compat.dashscope_routes import build_dashscope_router
         from app.api.compat.dashscope_ws_routes import build_dashscope_ws_router
         app.include_router(build_dashscope_router())
         app.include_router(build_dashscope_ws_router())
         logger.info("DashScope 兼容接口已启用：/compat/dashscope/api/v1/*"
-                    "（含实时 WS /api-ws/v1/inference，整句下发）")
+                    "（含实时 WS /api-ws/v1/inference）")
 
     # 条件挂载 Web UI（演示页已内置 partial→final 实时渲染）
     if getattr(args, "web", False):

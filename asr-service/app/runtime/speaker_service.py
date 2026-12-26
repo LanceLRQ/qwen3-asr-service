@@ -161,11 +161,13 @@ class SpeakerService:
 
     def map_clusters(self, clusters: list[dict], *,
                      id_threshold: float | None = None,
-                     id_margin: float | None = None) -> list[dict]:
+                     id_margin: float | None = None,
+                     failed_labels: list[str] | None = None) -> list[dict]:
         """实时联动入口（仅识别，不自动登记）。
 
         clusters = [{"label", "centroid"}]；返回每簇 {"label","speaker_id","name","score"}，
         未命中/任何异常 → 该簇 speaker_id/name=None（识别失败永远优雅退回匿名）。
+        传入 failed_labels 可单独收集失败簇，正常未命中不计。
         id_threshold/id_margin 缺省=服务端 cfg（支持按会话覆盖）。
         """
         thr = cfg.SPEAKER_ID_THRESHOLD if id_threshold is None else id_threshold
@@ -182,6 +184,8 @@ class SpeakerService:
                 out.append({"label": label, **hit} if hit else self._anon(label))
             except Exception as e:
                 logger.warning(f"簇识别失败，退回匿名: {e}")
+                if failed_labels is not None:
+                    failed_labels.append(label)
                 out.append(self._anon(label))
         return out
 
@@ -225,13 +229,15 @@ class SpeakerService:
 
     def map_and_enroll_clusters(self, clusters: list[dict], *,
                                 id_threshold: float | None = None,
-                                id_margin: float | None = None) -> list[dict]:
+                                id_margin: float | None = None,
+                                failed_labels: list[str] | None = None) -> list[dict]:
         """离线联动入口（识别 + 自动登记）。
 
         clusters = [{"label","centroid","dur_sec"}]（S3 衔接面）。未命中且开启
         speaker_auto_enroll 且簇语音总时长过门槛 → 以「说话人_NN」占位名登记
         （source='auto'；开启自动登记 = 部署方声明已获数据主体同意，consent 同责）。
         已命中的说话人不自动追加模板（防投毒）。登记失败退回匿名，不影响转写。
+        传入 failed_labels 可单独收集失败簇，正常未命中不计。
         id_threshold/id_margin 缺省=服务端 cfg（支持按请求覆盖）。
 
         ★ 实时孪生：stream_session._lookup_speaker 的自动登记分支共用同一"未命中→占位登记"
@@ -264,5 +270,7 @@ class SpeakerService:
                     out.append(self._anon(label))
             except Exception as e:
                 logger.warning(f"簇识别/自动登记失败，退回匿名: {e}")
+                if failed_labels is not None:
+                    failed_labels.append(label)
                 out.append(self._anon(label))
         return out

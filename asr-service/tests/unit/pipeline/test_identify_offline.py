@@ -39,7 +39,7 @@ class FakeSpeakerService:
     def __init__(self):
         self.calls: list[list[dict]] = []
 
-    def map_and_enroll_clusters(self, clusters, *, id_threshold=None, id_margin=None):
+    def map_and_enroll_clusters(self, clusters, *, id_threshold=None, id_margin=None, failed_labels=None):
         self.calls.append(clusters)
         out = []
         for c in clusters:
@@ -104,7 +104,7 @@ def test_identify_clusters_interface_fields(run_env, tmp_path):
 
 def test_identify_miss_keeps_anonymous(run_env, tmp_path):
     class AllMissService:
-        def map_and_enroll_clusters(self, clusters, *, id_threshold=None, id_margin=None):
+        def map_and_enroll_clusters(self, clusters, *, id_threshold=None, id_margin=None, failed_labels=None):
             return [{"label": c["label"], "speaker_id": None, "name": None,
                      "score": None} for c in clusters]
 
@@ -150,3 +150,16 @@ def test_identify_with_diarize_off_warns_not_silent(run_env, tmp_path):
     assert service.calls == []                          # 未触达声纹库
     assert "identify_speakers" in result["warnings"]
     assert "speaker_id_threshold/margin" in result["warnings"]
+
+
+def test_failed_identification_keeps_anonymous_labels_and_warns(run_env, tmp_path):
+    from unittest.mock import Mock
+
+    service = Mock()
+    service.map_and_enroll_clusters.side_effect = RuntimeError("private")
+    pipe = _make_pipe(FakeSpeakerEngine(), service)
+    result = pipe.run(str(tmp_path / "a.mp3"), identify_speakers=True,
+                      options={"return_speaker_id": True})
+    assert result["speakers"] == ["A", "B"]
+    assert sorted(result["warnings"]) == ["identify_speakers", "return_speaker_id"]
+    assert "private" not in str(result)

@@ -15,6 +15,8 @@ import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+from app.engines.asr_result import TranscriptionError
+from app.runtime.capabilities import feature_sources, ignored_incremental_option
 from app.utils.audio_resampler import pcm_bytes_to_array, resample_to_16k
 from app.runtime.noise_gate import rms_dbfs
 from app.utils.validation import coerce_num_in_range
@@ -29,7 +31,7 @@ CHUNK_SIZE_SEC_RANGE = (0.5, 5.0)      # 与 vllm_asr_engine.clamp_chunk_size_se
 
 # 客户端可能下发、但 vllm 模式不支持的参数 → 软提示忽略（不报错）
 _UNSUPPORTED_KEYS = (
-    "with_words", "diarize", "with_punc",
+    "with_words", "diarize", "with_punc", "return_speaker_id", "scene_preset",
     "speaker_threshold", "speaker_min_seg_ms", "speaker_max",
     "speaker_id_threshold", "speaker_id_margin", "identify_speakers",
     "noise_filter", "energy_floor_dbfs", "snr_min_db",
@@ -124,7 +126,7 @@ class VllmStreamSession:
         self._total_ms = 0
         self._utt_samples = 0
         self._last_partial = ""
-        warnings = [k for k in _UNSUPPORTED_KEYS if cfg_msg.get(k) is not None]
+        warnings = [k for k in _UNSUPPORTED_KEYS if ignored_incremental_option(k, cfg_msg.get(k))]
         logger.info(f"[vllm-stream] 会话配置 sid={self.sid[:8]} audio_fs={self.audio_fs} "
                     f"language={self.language} chunk={self._chunk_size_sec or '默认'} "
                     f"忽略项={warnings or '无'}")
@@ -132,7 +134,10 @@ class VllmStreamSession:
 
     async def _in_thread(self, fn, *args):
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._executor, fn, *args)
+        try:
+            return await loop.run_in_executor(self._executor, fn, *args)
+        except Exception as exc:
+            raise TranscriptionError("vLLM 实时转写失败") from exc
 
     async def _begin_segment(self, start_ms):
         self._seg_start_ms = start_ms
@@ -150,6 +155,8 @@ class VllmStreamSession:
         self._seg_start_ms = None
         self._utt_samples = 0
         self._last_partial = ""
+        # commit 和强制截断都结束本句。等下一帧有声输入再建状态。
+        self._endpointer.reset()
         return msg
 
     async def feed_audio(self, pcm_bytes):
@@ -183,8 +190,6 @@ class VllmStreamSession:
         elif self.state is not None and self._utt_samples >= self._max_utt_samples:
             logger.info(f"[vllm-stream] 超长句兜底切分 sid={self.sid[:8]} end={self._total_ms}ms")
             yield await self._finish_segment(self._total_ms)
-            if self._endpointer.in_speech:          # 语音仍持续 → 立即开新句
-                await self._begin_segment(self._total_ms)
 
     async def flush(self):
         """收到 stop：冲刷未闭合句出 final。"""
@@ -215,6 +220,8 @@ class VllmStreamBackend:
         self._active = 0
         self._count_lock = threading.Lock()
         self.capabilities = {
+            "features": feature_sources(vad="energy", punctuation=True, word_timestamps=False,
+                                        partial=engine.capabilities.realtime_incremental),
             "partial_results": engine.capabilities.realtime_incremental,
             "word_timestamps": False,
             "languages_auto": True,

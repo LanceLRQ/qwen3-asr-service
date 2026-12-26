@@ -146,6 +146,7 @@ class QwenASREngine:
         sr: int = 16000,
         language: str | None = None,
         chunk_id: str | None = None,
+        *, with_words: bool = True,
     ) -> ASRResult:
         """对内存音频数组执行 ASR 识别（实时逐句解码，不落盘）。
 
@@ -164,7 +165,7 @@ class QwenASREngine:
             results = self._model.transcribe(
                 audio=(audio, sr),
                 language=language,
-                return_time_stamps=self._enable_align,
+                return_time_stamps=self._enable_align and with_words,
             )
         return from_qwen(results, chunk_id)
 
@@ -180,7 +181,7 @@ class QwenASREngine:
 
     @property
     def capabilities(self) -> BackendCapabilities:
-        return BackendCapabilities(batch=True, word_timestamps=self._enable_align)
+        return BackendCapabilities(batch=True, word_timestamps=self._enable_align, punctuation=True)
 
     @property
     def align_enabled(self) -> bool:

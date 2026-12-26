@@ -16,10 +16,18 @@ from app.runtime.stream_session import StreamSession, VadOfflineBackend
 
 
 class FakeSVAD:
-    def new_cache(self):
-        return {}
+    source = "test"
 
-    def process_chunk(self, arr, cache, is_final, max_end_silence_ms=None):
+    def create_session(self, **kwargs):
+        return self
+
+    def close(self):
+        pass
+
+    def flush(self):
+        return []
+
+    def feed(self, arr):
         return []                          # 不产 VAD 事件，专测 scene 旁路
 
 

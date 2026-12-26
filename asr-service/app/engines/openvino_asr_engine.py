@@ -99,7 +99,7 @@ class OpenVINOASREngine:
             f"OpenVINO ASR 模型已加载: size={self._model_size}, device=CPU"
         )
 
-    capabilities = BackendCapabilities()
+    capabilities = BackendCapabilities(punctuation=True)
 
     def transcribe(
         self,

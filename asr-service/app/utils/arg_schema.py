@@ -64,6 +64,11 @@ ARG_SPECS = (
             help_en="Align remote transcripts with the local forced aligner",
             negative_flags=("--no-remote-align",), negative_help="关闭远端转写对齐",
             negative_help_en="Disable local alignment of remote transcripts"),
+    ArgSpec("remote_word_timestamps", ("--remote-word-timestamps",), type=bool, default=False,
+            group="远端 ASR", help="上游支持 verbose_json 时请求离线词时间",
+            help_en="Request word timestamps from a verbose_json capable upstream",
+            negative_flags=("--no-remote-word-timestamps",), negative_help="不向上游请求词时间",
+            negative_help_en="Do not request word timestamps from the upstream"),
     ArgSpec("remote_timeout", ("--remote-timeout",), default=cfg.REMOTE_TIMEOUT, type=float,
             group="远端 ASR", help="上游 HTTP 超时（秒）", help_en="HTTP timeout in seconds"),
     ArgSpec(

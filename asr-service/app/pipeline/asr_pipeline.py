@@ -4,9 +4,10 @@ import logging
 import numpy as np
 import soundfile as sf
 
-from app.engines.forced_alignment import resolve_words, valid_words
+from app.engines.forced_alignment import resolve_words
+from app.pipeline.offline_auxiliary import diarize_audio, finish_result, label_speakers
 from app.pipeline.audio_preprocessor import convert_to_wav, get_audio_duration
-from app.pipeline.sentence_segmenter import segment_sentences
+from app.pipeline.sentence_segmenter import has_recognized_punctuation, restore_punctuation, segment_sentences
 from app.utils.result_parser import extract_words
 import app.config as cfg
 
@@ -68,29 +69,11 @@ class ASRPipeline:
         with_words = opts.get("with_words", True)
         diarize = opts.get("diarize", True)
         max_segment = opts.get("max_segment")            # None → cfg
-        id_threshold = opts.get("speaker_id_threshold")
-        id_margin = opts.get("speaker_id_margin")
-        return_speaker_id = bool(opts.get("return_speaker_id", False))
-        # 合法但功能未启用的参数 → 软提示（不报错），随 result 返回
         align_enabled = self.asr.capabilities.word_timestamps or self.aligner is not None
         warnings = []
-        if opts.get("with_punc") is True and self.punc is None:
-            warnings.append("with_punc")
-        if opts.get("with_words") is True and not align_enabled:
-            warnings.append("with_words")
-        if opts.get("diarize") is True and self.speaker is None:
-            warnings.append("diarize")
-        # 声纹识别真正能跑的前提：声纹库 + 说话人引擎 + diarize 同时就位（diarize 关时
-        # 不聚类，identify/id 阈值全部失效）——任一缺失即软提示，避免静默丢弃
         spk_id_ready = self.speaker_service is not None and self.speaker is not None and diarize
         if opts.get("scene_preset") and (self.tagger is None or not self.settings.SCENE_ENABLE):
             warnings.append("scene_preset")
-        if return_speaker_id and not (identify_speakers and spk_id_ready):
-            warnings.append("return_speaker_id")
-        if identify_speakers and not spk_id_ready:
-            warnings.append("identify_speakers")
-        if (id_threshold is not None or id_margin is not None) and not (identify_speakers and spk_id_ready):
-            warnings.append("speaker_id_threshold/margin")
 
         with TemporaryDirectory(dir=self.work_dir) as chunk_dir:
 
@@ -128,9 +111,8 @@ class ASRPipeline:
                 }
                 if self.speaker is not None and diarize:
                     result["speakers"] = []
-                if warnings:
-                    result["warnings"] = warnings
-                return result
+                return finish_result(result, opts, warnings, speaker_enabled=self.speaker is not None,
+                                     identify_speakers=identify_speakers, id_enabled=spk_id_ready)
 
             # 2. 合并相邻 VAD 段 + 切分写入 chunk 文件
             chunks = self._split_segments_to_chunks(
@@ -151,23 +133,23 @@ class ASRPipeline:
                     chunks, total_chunks, language, cancelled, progress_callback, with_words,
                 )
 
-            # 4. 标点恢复（可选）
-            if self.punc and with_punc:
-                punc_count = 0
-                for seg in segments:
-                    if cancelled and cancelled():
-                        break
-                    if seg["text"] and seg["text"] != "[识别失败]":
-                        try:
-                            original = seg["text"]
-                            seg["text"] = self.punc.restore(seg["text"])
-                            if seg["text"] != original:
-                                punc_count += 1
-                        except Exception as e:
-                            logger.warning(f"标点恢复失败，使用原始文本: {e}")
-                logger.info(f"[Pipeline] 标点恢复完成: {punc_count}/{len(segments)} 个段落有变化")
+            # 4. 用最终文本校验词时间。关闭标点只跳过补齐，不删除识别文本中的符号。
+            for seg in segments:
+                if cancelled and cancelled():
+                    break
+                text = seg["text"]
+                if text == "[识别失败]":
+                    continue
+                if with_punc:
+                    restored = restore_punctuation(text, self.punc)
+                    if restored:
+                        seg["text"] = restored
+                    elif self.punc is not None or opts.get("with_punc") is True:
+                        warnings.append("with_punc")
+                elif self.asr.capabilities.punctuation or has_recognized_punctuation(text):
+                    warnings.append("with_punc")
 
-            if with_words and align_enabled:
+            if with_words:
                 paths = {chunk["offset_sec"]: chunk["path"] for chunk in chunks}
                 for seg in segments:
                     if seg["text"] == "[识别失败]":
@@ -178,10 +160,8 @@ class ASRPipeline:
                         aligner, paths[seg["start"]], seg.get("language") or language)
                     if words:
                         seg["words"] = words
-                    elif "with_words" not in warnings:
-                        warnings.append("with_words")
 
-            if self._remote:
+            if self._remote or not language:
                 language = next((s["language"] for s in segments if s.get("language")), language)
 
             # 4.5 说话人分离（可选；容错：失败只丢标签，不破坏转写）。
@@ -212,40 +192,10 @@ class ASRPipeline:
                 segments, max_segment=max_segment, long_pause_ms=self.settings.SENTENCE_LONG_PAUSE_MS,
                 short_pause_ms=self.settings.SENTENCE_SHORT_PAUSE_MS, transcript_parts=transcript_parts)
 
-            for seg in segments:
-                if seg.get("words") and not valid_words(
-                        seg["text"], seg["words"], seg["start"], seg["end"]):
-                    del seg["words"]
-                    if "with_words" not in warnings:
-                        warnings.append("with_words")
-
-            # 4.7 句子级说话人标签精修 + 声纹识别/自动登记（可选）
+            # 4.7 分句后重新投票，声纹识别失败保留匿名标签。
             if diar is not None:
-                for seg in segments:
-                    label = diar.label_for(seg["start"], seg["end"])
-                    if label is not None:
-                        seg["speaker"] = label
-                speakers_result = diar.labels_in_order
-                logger.info(
-                    f"[Pipeline] 说话人分离完成: {len(speakers_result)} 人 {speakers_result}"
-                )
-                # 声纹识别 + 自动登记：speakers 升级为带 speaker_id/name 的映射表；
-                # map_and_enroll_clusters 永不抛错（失败退回匿名）
-                if (identify_speakers and self.speaker_service is not None
-                        and not (cancelled and cancelled())):
-                    mapping = self.speaker_service.map_and_enroll_clusters(
-                        diar.clusters, id_threshold=id_threshold, id_margin=id_margin)
-                    name_of = {m["label"]: m for m in mapping}
-                    for seg in segments:
-                        m = name_of.get(seg.get("speaker"))
-                        if m and m.get("name"):
-                            seg["speaker_name"] = m["name"]
-                        # speaker_id 仅在客户端请求时落到段级（speakers[] 映射恒含 id）
-                        if return_speaker_id and m and m.get("speaker_id"):
-                            seg["speaker_id"] = m["speaker_id"]
-                    speakers_result = mapping
-                    named = sum(1 for m in mapping if m.get("name"))
-                    logger.info(f"[Pipeline] 声纹识别完成: {named}/{len(mapping)} 簇有名")
+                service = self.speaker_service if identify_speakers and not (cancelled and cancelled()) else None
+                speakers_result = label_speakers(diar, segments, service, opts, warnings)
             if speaker_active and progress_callback:
                 progress_callback(0.95)
 
@@ -261,6 +211,7 @@ class ASRPipeline:
                         scene_preset=opts.get("scene_preset"))
                 except Exception as e:
                     logger.warning(f"音频标注失败，跳过: {e}")
+                    warnings.append("scene_preset" if opts.get("scene_preset") else "audio_tagging")
                     audio_events = None
 
             if progress_callback:
@@ -277,9 +228,8 @@ class ASRPipeline:
                 result["speakers"] = speakers_result
             if audio_events is not None:
                 result["audio_events"] = audio_events
-            if warnings:
-                result["warnings"] = warnings
-            return result
+            return finish_result(result, opts, warnings, speaker_enabled=self.speaker is not None,
+                                 identify_speakers=identify_speakers, id_enabled=spk_id_ready)
 
     def _transcribe_batched(
         self,
@@ -345,7 +295,7 @@ class ASRPipeline:
 
             for chunk_info, result in zip(batch_chunks, batch_results):
                 text = result.text
-                words = extract_words(result, chunk_info["offset_sec"]) if word_options.get("with_words") else None
+                words = extract_words(result, chunk_info["offset_sec"]) if with_words else None
 
                 segment = {
                     "start": chunk_info["offset_sec"],
@@ -380,7 +330,7 @@ class ASRPipeline:
     ) -> list[dict]:
         """逐 chunk 串行 ASR 识别（fallback 路径）"""
         segments = []
-        word_options = {"with_words": with_words} if self.asr.capabilities.word_timestamps else {}
+        word_options = {"with_words": with_words} if self._remote or self.asr.capabilities.word_timestamps else {}
         for i, chunk_info in enumerate(chunks):
             if cancelled and cancelled():
                 logger.info(f"[Pipeline] 任务已取消，已完成 {i}/{total_chunks} 个 chunk")
@@ -400,7 +350,7 @@ class ASRPipeline:
                 if self._remote and cancelled and cancelled():
                     break
                 text = results.text
-                words = extract_words(results, chunk_info["offset_sec"]) if word_options.get("with_words") else None
+                words = extract_words(results, chunk_info["offset_sec"]) if with_words else None
 
                 segment = {
                     "start": chunk_info["offset_sec"],
@@ -430,34 +380,7 @@ class ASRPipeline:
         return segments
 
     def _run_diarization(self, wav_path: str, vad_segments: list[tuple[int, int]], cancelled=None):
-        """说话人分离：原始 VAD 段（合并前）滑窗 → embedding → 全局聚类。
-
-        返回 DiarizationResult（label_for 投票 + clusters 衔接面，声纹库 V 系列用），取消时返回 None。
-        延迟导入：speaker 关闭时本模块零额外依赖。
-        """
-        from app.engines.speaker_embedding_engine import make_windows
-        from app.runtime.speaker_cluster import DiarizationResult, cluster_offline
-
-        windows: list[tuple[float, float]] = []
-        for start_ms, end_ms in vad_segments:
-            windows.extend(make_windows(start_ms / 1000.0, end_ms / 1000.0))
-        if not windows:
-            return DiarizationResult([], [], [])
-
-        # 窗数上限抽稀：规避超长音频谱聚类 N² 亲和阵内存
-        if len(windows) > self.settings.SPEAKER_MAX_WINDOWS:
-            k = -(-len(windows) // self.settings.SPEAKER_MAX_WINDOWS)
-            windows = windows[::k]
-            logger.info(f"[Pipeline] 说话人滑窗抽稀: 每 {k} 取 1 → {len(windows)} 窗")
-
-        wav, _sr = sf.read(wav_path, dtype="float32")  # 阶段 0 已保证 16k 单声道
-        if cancelled and cancelled():
-            return None
-        embeddings = self.speaker.embed_windows(wav, windows)
-        if cancelled and cancelled():
-            return None
-        labels = cluster_offline(embeddings, max_speakers=self.settings.SPEAKER_MAX)
-        return DiarizationResult(windows, labels, embeddings)
+        return diarize_audio(self.speaker, wav_path, vad_segments, self.settings, cancelled)
 
     def _run_tagging(self, wav_path: str, segments: list[dict],
                      scene_enable: bool = True, scene_preset: str | None = None) -> list[dict]:

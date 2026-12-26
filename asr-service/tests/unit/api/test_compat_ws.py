@@ -460,3 +460,29 @@ def test_compat_disconnect_closes_upstream_before_releasing_slot(ws_app):
         ws.close()
         assert released.wait(2)
     assert events == ["close upstream", "release slot"]
+
+
+@pytest.mark.parametrize("path", [OPENAI_WS, DASHSCOPE_WS])
+def test_native_warnings_are_not_translated_as_finals(ws_app, path):
+    events = [
+        {"type": "error", "code": "auxiliary_failed", "message": "private error", "fatal": False},
+        dict(FINAL, warnings=["with_words", "diarize"]),
+    ]
+    backend = FakeBackend(session_factory=lambda: FakeSession(flush_finals=events))
+    with ws_app(backend).websocket_connect(path) as ws:
+        if path == OPENAI_WS:
+            ws.receive_json()
+            ws.send_json({"type": "session.update", "session": {}})
+            ws.receive_json()
+            ws.send_json({"type": "input_audio_buffer.commit"})
+            frame = ws.receive_json()
+            assert frame["item_id"] == "item_0" and frame["transcript"] == FINAL["text"]
+        else:
+            ws.send_json({"header": {"action": "run-task", "task_id": "task"}, "payload": {}})
+            assert ws.receive_json()["header"]["event"] == "task-started"
+            ws.send_json({"header": {"action": "finish-task", "task_id": "task"}})
+            frame = ws.receive_json()
+            sentence = frame["payload"]["output"]["sentence"]
+            assert sentence["text"] == FINAL["text"] and sentence["sentence_id"] == 1
+            assert ws.receive_json()["header"]["event"] == "task-finished"
+        assert "warnings" not in str(frame) and "private" not in str(frame)

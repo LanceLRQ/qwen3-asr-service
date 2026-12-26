@@ -38,7 +38,7 @@
       'adv.output': '输出内容', 'adv.punc': '标点恢复', 'adv.words': '词级时间戳', 'adv.diarize': '说话人分离',
       'adv.tuning': '分段与识别', 'adv.segment': '分段时长（秒）',
       'adv.idThreshold': '识别阈值 (余弦 0–1)', 'adv.idMargin': '区分余量 (余弦 0–1)', 'adv.default': '默认',
-      'warn.ignored': '部分参数因功能未启用被忽略：{0}',
+      'warn.ignored': '以下选项未生效或只完成了一部分：{0}',
       // 识别动作
       'action.recognizing': '识别中…', 'action.start': '开始识别',
       'action.cancelling': '取消中…', 'action.cancel': '取消识别',
@@ -99,7 +99,7 @@
       'adv.output': 'Output', 'adv.punc': 'Punctuation', 'adv.words': 'Word timestamps', 'adv.diarize': 'Speaker diarization',
       'adv.tuning': 'Segment & identification', 'adv.segment': 'Segment length (s)',
       'adv.idThreshold': 'ID threshold (cosine 0–1)', 'adv.idMargin': 'ID margin (cosine 0–1)', 'adv.default': 'default',
-      'warn.ignored': 'Some params were ignored (feature not enabled): {0}',
+      'warn.ignored': 'Unmet or partially fulfilled options: {0}',
       'action.recognizing': 'Recognizing…', 'action.start': 'Start',
       'action.cancelling': 'Cancelling…', 'action.cancel': 'Cancel',
       'result.title': 'Result', 'result.failed': 'Recognition failed',

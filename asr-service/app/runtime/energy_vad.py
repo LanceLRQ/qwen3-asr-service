@@ -28,6 +28,8 @@ class EnergyVAD:
     BACKEND = "energy"
     SAMPLE_RATE = 16000
 
+    source = "energy"
+
     def __init__(self, *, energy_floor_dbfs: float = -45.0, frame_ms: int = 30,
                  min_speech_ms: int = 200, end_silence_ms: int = 300):
         self._floor = energy_floor_dbfs

@@ -6,7 +6,6 @@ mode 正确、不误挂离线接口。standard 分支需加载真实模型，留
 """
 from app.engines.asr_result import BackendCapabilities
 import logging
-import threading
 import types
 from unittest.mock import MagicMock
 
@@ -65,7 +64,7 @@ def _mock_vllm_engine(monkeypatch):
     monkeypatch.setattr("app.runtime.assembly.resolve_device", lambda req, device_info=None: "cuda")
 
     class FakeVLLMEngine:
-        capabilities = BackendCapabilities(realtime_incremental=True, word_timestamps=True)
+        capabilities = BackendCapabilities(realtime_incremental=True, word_timestamps=True, punctuation=True)
         def __init__(self, *a, **k): pass
         def load(self): pass
         @property
@@ -104,6 +103,11 @@ def test_vllm_mode_mounts_stream_and_common(isolated_create_app, monkeypatch):
     assert stream["enabled"] is True
     assert stream["partial_results"] is True
     assert stream["word_timestamps"] is False
+    features = health["capabilities"]["features"]
+    assert features["punctuation"] == {"native": True, "auxiliary": None, "can_disable": False}
+    assert features["word_timestamps"]["native"]
+    assert not features["partial_results"]["native"]
+    assert stream["features"]["partial_results"]["native"]
     assert stream["path"] == "/v2/asr/stream"
 
     # capabilities 在 v1/v2 都可用
@@ -120,6 +124,7 @@ def test_vllm_mode_mounts_stream_and_common(isolated_create_app, monkeypatch):
         assert created["type"] == "session.created"
         assert created["mode"] == "vllm"
         assert created["backend"] == "vllm-native"
+        assert created["capabilities"]["features"] == stream["features"]
         assert created["capabilities"]["partial_results"] is True
 
 
@@ -163,10 +168,10 @@ def test_standard_mode_with_stream_mounts_ws(isolated_create_app, monkeypatch):
 
     class FakeVAD:
         BACKEND = "pytorch"
-        def __init__(self, *a, **k):
-            self._model = MagicMock()
-            self._infer_lock = threading.Lock()    # 对齐 VADEngine 接口（流式共用推理锁）
+        source = "fsmn"
         def load(self): pass
+        def create_session(self, **kwargs):
+            return MagicMock(flush=MagicMock(return_value=[]))
 
     class FakeASR:
         init_kwargs = None
@@ -219,6 +224,7 @@ def test_standard_mode_with_stream_mounts_ws(isolated_create_app, monkeypatch):
         created = ws.receive_json()
         assert created["type"] == "session.created"
         assert created["backend"] == "vad-offline"
+        assert created["capabilities"]["features"] == caps["stream"]["features"]
         assert created["mode"] == "standard"
 
 
@@ -401,10 +407,10 @@ def _mock_standard_engines(monkeypatch):
 
     class FakeVAD:
         BACKEND = "pytorch"
-        def __init__(self, *a, **k):
-            self._model = MagicMock()
-            self._infer_lock = threading.Lock()
+        source = "fsmn"
         def load(self): pass
+        def create_session(self, **kwargs):
+            return MagicMock(flush=MagicMock(return_value=[]))
 
     class FakeASR:
         def __init__(self, *a, **k): self._model = MagicMock()
@@ -731,3 +737,31 @@ def test_vllm_mode_compat_disabled_by_default(isolated_create_app, monkeypatch):
     assert client.get("/v2/capabilities").json()["compat"] == {
         "openai": False, "dashscope": False, "realtime": False, "realtime_partial": False}
     assert client.get("/compat/openai/v1/models").status_code == 404
+
+def test_failed_optional_models_do_not_contribute_capabilities(isolated_create_app, monkeypatch):
+    import app.main as main
+    _mock_standard_engines(monkeypatch)
+    for path in ("app.engines.punc_engine.PuncEngine", "app.engines.speaker_embedding_engine.SpeakerEmbeddingEngine"):
+        monkeypatch.setattr(path, MagicMock(side_effect=RuntimeError("missing weights")))
+    with TestClient(main.create_app(_args(enable_stream=True, enable_punc=True, enable_speaker=True))) as client:
+        health = client.get("/v2/health").json()
+        assert not health["punc_enabled"] and not health["speaker_enabled"]
+        caps = health["capabilities"]
+        for group in (caps, caps["stream"]):
+            assert group["features"]["punctuation"]["auxiliary"] is None
+            assert group["features"]["speaker_labels"]["auxiliary"] is None
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_standard_compat_capabilities_match_routes(isolated_create_app, monkeypatch, stream):
+    import app.main as main
+    _mock_standard_engines(monkeypatch)
+    app = main.create_app(_args(enable_stream=stream, enable_openai_api=True, enable_dashscope_api=False))
+    with TestClient(app) as client:
+        caps = client.get("/v2/capabilities").json()
+        assert caps["compat"] == dict(openai=True, dashscope=False, realtime=stream, realtime_partial=False)
+        assert client.get("/v2/health").json()["capabilities"] == caps
+        paths = {route.path for route in app.routes}
+        assert "/compat/openai/v1/audio/transcriptions" in paths
+        assert ("/compat/openai/v1/realtime" in paths) == stream
+        assert "/compat/dashscope/api-ws/v1/inference" not in paths

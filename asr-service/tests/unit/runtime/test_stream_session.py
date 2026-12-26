@@ -23,12 +23,18 @@ class FakeSVAD:
         self.final_events = final_events or []
         self.calls = 0
 
-    def new_cache(self):
-        return {}
+    source = "test"
 
-    def process_chunk(self, arr, cache, is_final, max_end_silence_ms=None):
-        if is_final:
-            return list(self.final_events)
+    def create_session(self, **kwargs):
+        return self
+
+    def close(self):
+        pass
+
+    def flush(self):
+        return list(self.final_events)
+
+    def feed(self, arr):
         ev = self.events_by_call.get(self.calls, [])
         self.calls += 1
         return list(ev)
@@ -189,9 +195,8 @@ async def test_shutdown_waits_for_disconnected_decode():
 
     asr = MagicMock(capabilities=BackendCapabilities())
     asr.transcribe_array.side_effect = decode
-    backend = VadOfflineBackend(asr, MagicMock())
+    backend = VadOfflineBackend(asr, FakeSVAD({0: [{"type": "complete", "start": 0, "end": 500}]}))
     session = backend.create_session("sid")
-    session._svad = FakeSVAD({0: [{"type": "complete", "start": 0, "end": 500}]})
     consumer = asyncio.create_task(_collect(session.feed_audio(_pcm_ms(500))))
     assert await asyncio.to_thread(started.wait, 2)
     consumer.cancel()
@@ -285,10 +290,8 @@ async def test_idle_buffer_trimmed_during_silence():
 async def test_flush_survives_vad_final_failure():
     # VAD final 冲刷抛异常时，仍应冲刷未闭合句的剩余缓冲
     class RaisingFinalSVAD(FakeSVAD):
-        def process_chunk(self, arr, cache, is_final, max_end_silence_ms=None):
-            if is_final:
-                raise RuntimeError("vad boom")
-            return super().process_chunk(arr, cache, is_final, max_end_silence_ms)
+        def flush(self):
+            raise RuntimeError("vad boom")
 
     svad = RaisingFinalSVAD(events_by_call={0: [{"type": "start", "start": 0, "end": None}]})
     s, asr, ex = _make_session(svad)
@@ -402,6 +405,7 @@ async def test_speaker_engine_failure_degrades():
         assert len(msgs) == 1                # final 正常产出
         assert msgs[0]["text"] == "hi"
         assert "speaker" not in msgs[0]      # 仅丢标签
+        assert msgs[0]["warnings"] == ["diarize"]
     finally:
         ex.shutdown(wait=False)
 
@@ -454,7 +458,9 @@ def test_backend_speaker_capability_and_release():
     sess = b_on.create_session("x")
     sess.configure({"audio_fs": 16000})
     assert sess._spk_cluster is not None
+    sess._scene_window_log.append((0, 1000, {}, -20.0))
     b_on.release(sess)
+    assert not sess._scene_window_log and sess.buffer is None and sess._svad is None
     assert sess._spk_cluster is None         # 会话域状态随释放清空
     b_on.shutdown()
 
@@ -491,7 +497,7 @@ class FakeSpeakerService:
         self.merged = []                    # [(name, dur)]：enroll_or_merge 命中既有的合并记录
         self._merge_hit_name = merge_hit_name   # 非 None → 显式登记走"命中既有"合并分支
 
-    def map_clusters(self, clusters, *, id_threshold=None, id_margin=None):
+    def map_clusters(self, clusters, *, id_threshold=None, id_margin=None, failed_labels=None):
         name = self.names[self.calls] if self.calls < len(self.names) else self.names[-1]
         self.calls += 1
         if name is None:
@@ -607,7 +613,7 @@ async def test_identify_service_error_degrades():
     class BoomService:
         store = FakeSpeakerStore()
 
-        def map_clusters(self, clusters, *, id_threshold=None, id_margin=None):
+        def map_clusters(self, clusters, *, id_threshold=None, id_margin=None, failed_labels=None):
             raise RuntimeError("db boom")
 
     s, asr, ex = _make_session(_three_finals_svad(), speaker=FakeSpeakerEngine(),
@@ -615,6 +621,7 @@ async def test_identify_service_error_degrades():
     try:
         msgs = await _collect(s.feed_audio(_pcm_ms(3000)))
         assert msgs[0]["speaker"] == "A"                 # 匿名标签不受影响
+        assert msgs[0]["warnings"] == ["identify_speakers"]
         assert "speaker_name" not in msgs[0]
     finally:
         ex.shutdown(wait=False)

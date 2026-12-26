@@ -102,7 +102,8 @@ def test_configure_warns_unsupported_params():
     _, sess = _make_session()
     warns = sess.configure({"audio_fs": 16000, "with_words": True, "diarize": True,
                             "with_punc": True, "speaker_threshold": 0.5})
-    assert set(warns) == {"with_words", "diarize", "with_punc", "speaker_threshold"}
+    assert set(warns) == {"with_words", "diarize", "speaker_threshold"}
+    assert sess.configure({"with_words": False, "diarize": False, "with_punc": False}) == ["with_punc"]
 
 
 def test_configure_invalid_audio_fs_raises():
@@ -250,3 +251,20 @@ def test_backend_acquire_release_limits():
     backend.release(backend.create_session("x"))  # 释放一个名额
     assert asyncio.run(backend.acquire()) is True
     backend.shutdown()
+
+
+@pytest.mark.parametrize("limit", [0.2, 20])
+async def test_commit_boundary_never_creates_empty_final_or_loses_next_audio(limit):
+    engine = _MockEngine()
+    backend, session = _make_session(engine, max_utterance_sec=limit)
+    try:
+        outputs = []
+        for _ in range(2):
+            outputs += await _collect(session.feed_audio(_voice(200)))
+            outputs += await _collect(session.flush())
+            assert not await _collect(session.flush())
+        assert [(msg["seg_id"], msg["start"], msg["end"], msg["text"]) for msg in outputs
+                if msg["type"] == "final"] == [(0, 0, 200, "字。"), (1, 200, 400, "字。")]
+        assert engine.feeds == engine.new_states == 2 and session.state is None
+    finally:
+        backend.shutdown()

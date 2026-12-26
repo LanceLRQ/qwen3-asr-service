@@ -17,6 +17,7 @@ LEGACY_DEFAULTS = {
     "remote_api_key": None,
     "remote_timeout": 60.0,
     "remote_enable_align": False,
+    "remote_word_timestamps": False,
     "device": "auto",
     "model_size": None,
     "enable_align": True,

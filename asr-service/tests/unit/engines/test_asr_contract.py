@@ -92,3 +92,37 @@ def test_vllm_offline_aligned_result():
     result = engine.transcribe("input.wav", with_words=True)
     assert result == ASRResult("hi", "English", (WordTime("hi", 0.25, 0.5),), "input.wav")
     assert engine.capabilities.realtime_incremental and not engine.capabilities.batch
+
+
+def test_verbose_words_request_and_response(make_wav):
+    import json
+    from pathlib import Path
+    import numpy as np
+
+    source = Path(__file__).resolve().parents[4] / "docs/baselines/s6-capabilities/verbose.json"
+    payload = json.loads(source.read_text())
+    engine = RemoteASREngine("http://upstream", "model", None, 1, word_timestamps=True)
+    engine._request = Mock(return_value=payload)
+    assert engine.align_enabled == engine.capabilities.word_timestamps is True
+    result = engine.transcribe(make_wav())
+    assert engine._request.call_args.kwargs["data"] == {
+        "model": "model", "response_format": "verbose_json", "timestamp_granularities[]": "word"}
+    assert result.language == "English"
+    assert [(w.text, w.start, w.end) for w in result.words] == [
+        (item["word"], item["start"], item["end"]) for item in payload["words"]]
+    assert engine.transcribe_array(np.zeros(16000), 16000).words is None
+    assert engine._request.call_args.kwargs["data"] == {"model": "model"}
+
+
+@pytest.mark.parametrize("bad", [
+    {"word": "b", "start_ms": 400, "end_ms": 600},
+    {"text": "b", "start": 0.4, "end": 0.6},
+    *[{"word": "b", "start": v, "end": 0.6} for v in (None, False, "0.4", float("nan"), float("inf"))],
+    {"word": "  ", "start": 0.4, "end": 0.6}, None,
+])
+def test_bad_word_discards_block_timing_only(make_wav, bad):
+    engine = RemoteASREngine("http://upstream", "model", None, 1)
+    engine._request = Mock(return_value={"text": "a b", "language": "en",
+                                         "words": [{"word": "a", "start": 0, "end": 0.3}, bad]})
+    result = engine.transcribe(make_wav())
+    assert (result.text, result.language, result.words) == ("a b", "English", None)
