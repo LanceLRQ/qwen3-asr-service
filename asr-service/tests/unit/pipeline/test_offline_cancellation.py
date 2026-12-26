@@ -12,6 +12,19 @@ from app.pipeline import asr_pipeline
 from app.runtime import speaker_cluster, vllm_offline
 
 
+def test_cancel_before_vote_skips_enrollment(make_wav):
+    engine = SimpleNamespace(capabilities=BackendCapabilities(), new_speech_detector=lambda: lambda x: True,
+                             transcribe=Mock(return_value=ASRResult("你好。")))
+    speaker = SimpleNamespace(embed_windows=lambda wav, windows: np.ones((len(windows), 2)))
+    enrollment = SimpleNamespace(map_and_enroll_clusters=Mock(return_value=[]))
+    progress = []
+    vllm_offline.run_vllm_offline(
+        engine, make_wav(), speaker_engine=speaker, speaker_service=enrollment, identify_speakers=True,
+        progress_callback=progress.append, cancelled=lambda: .9 in progress)
+    assert .9 in progress
+    enrollment.map_and_enroll_clusters.assert_not_called()
+
+
 @pytest.mark.parametrize("stage", ["convert", "vad", "chunk", "forced-chunk"])
 def test_cancel_stops_preprocessing(stage, monkeypatch, make_wav):
     source = make_wav(4)

@@ -222,6 +222,38 @@ def _chunk_end_is_hard(piece, chunk, nxt, speaker, long_pause, short_pause):
     return gap >= long_pause or spk_change   # 无标点也可被长停顿/换人切开
 
 
+def split_speaker_turns(segments, diar):
+    """同一句内的换人只在有明确窗口证据的词边界切开，保留原文中的标点与空格。"""
+    for seg in segments:
+        words = seg.get("words")
+        if not words or len(words) < 2:
+            yield seg
+            continue
+        if diar.label_for(words[0]["start"], words[-1]["end"], require_single=True) is not None:
+            yield seg
+            continue
+        cuts = []
+        previous = None
+        for i, word in enumerate(words):
+            label = diar.label_for(word["start"], word["end"], require_single=True)
+            if label is None:
+                continue
+            if previous is not None and label != previous:
+                cuts.append(i)
+            previous = label
+        if not cuts:
+            yield seg
+            continue
+        text = seg["text"]
+        positions = _word_positions(text, words)
+        positions.append(len(text))
+        first = start = 0
+        for end in [*cuts, len(words)]:
+            yield {"text": text[start:positions[end]], "words": words[first:end],
+                   "start": words[first]["start"], "end": words[end - 1]["end"]}
+            first, start = end, positions[end]
+
+
 def _speaker_changed(a, b) -> bool:
     return a is not None and b is not None and a != b
 

@@ -7,6 +7,7 @@ import pytest
 from app.engines.asr_result import ASRResult, BackendCapabilities, WordTime
 from app.api.compat import openai_routes
 from app.pipeline import asr_pipeline as pipeline
+from app.runtime.speaker_cluster import DiarizationResult
 
 
 @pytest.fixture
@@ -22,8 +23,7 @@ def remote_pipe(monkeypatch, tmp_path):
     )
     vad = SimpleNamespace(detect=lambda path: [(500, 1500), (2500, 3500)])
     pipe = pipeline.ASRPipeline(remote, vad, speaker_engine=object())
-    diar = SimpleNamespace(labels_in_order=["A", "B"],
-                           label_for=lambda start, end: "A" if start < 2 else "B")
+    diar = DiarizationResult([(.5, 1.5), (2.5, 3.5)], [0, 1], [])
     monkeypatch.setattr(pipe, "_run_diarization", lambda path, spans, cancelled=None: diar)
     return pipe
 
@@ -164,7 +164,7 @@ def test_cancel_during_punctuation_keeps_remaining_recognized_text(remote_pipe, 
 
 
 def test_missing_speaker_on_one_sentence_preserves_other_label(remote_pipe, make_wav):
-    diar = SimpleNamespace(labels_in_order=["A"], label_for=lambda start, end: "A" if start < 2 else None)
+    diar = DiarizationResult([(.5, 1.5)], [0], [])
     remote_pipe._run_diarization = lambda *args: diar
     result = remote_pipe.run(make_wav(4), options={"diarize": True})
     assert [s.get("speaker") for s in result["segments"]] == ["A", None]
@@ -172,8 +172,6 @@ def test_missing_speaker_on_one_sentence_preserves_other_label(remote_pipe, make
 
 
 def test_sentence_in_vad_gap_does_not_inherit_chunk_speaker(remote_pipe, make_wav):
-    from app.runtime.speaker_cluster import DiarizationResult
-
     remote_pipe.vad.detect = lambda _: [(0, 300), (700, 1000)]
     remote_pipe.asr.transcribe.side_effect = [ASRResult("甲。乙。丙。", words=(
         WordTime("甲", 0, 0.25), WordTime("乙", 0.4, 0.55), WordTime("丙", 0.75, 1.0)))]

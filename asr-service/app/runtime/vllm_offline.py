@@ -22,7 +22,9 @@ from app import config as cfg
 from app.pipeline.offline_auxiliary import diarize_audio, finish_result, label_speakers
 from app.pipeline.audio_preprocessor import convert_to_wav, get_audio_duration
 from app.engines.forced_alignment import MAX_ALIGNMENT_SECONDS, resolve_words
-from app.pipeline.sentence_segmenter import chunk_separator, has_sentence_punctuation, sentence_cuts
+from app.pipeline.sentence_segmenter import (
+    chunk_separator, has_sentence_punctuation, sentence_cuts, split_speaker_turns,
+)
 from app.utils.result_parser import extract_words
 
 logger = logging.getLogger(__name__)
@@ -133,10 +135,10 @@ def run_vllm_offline(engine, audio_path, *, language=None, options=None, identif
             if progress_callback:
                 progress_callback(0.9)
             if want_words and len(diar.labels_in_order) > 1:
-                segments = list(_split_speaker_turns(segments, diar))
+                segments = list(split_speaker_turns(segments, diar))
             if not (cancelled and cancelled()):
                 service = speaker_service if identify_speakers else None
-                speakers = label_speakers(diar, segments, service, opts, warnings, strict_turns=True)
+                speakers = label_speakers(diar, segments, service, opts, warnings)
             if progress_callback:
                 progress_callback(0.95)
         if progress_callback:
@@ -156,39 +158,6 @@ def _diarize(speaker, vad, wav_path, duration, settings, cancelled):
     except Exception:
         logger.warning("说话人分离失败，保留转写")
     return None, []
-
-
-def _split_speaker_turns(segments, diar):
-    """同一句内的换人只在有明确窗口证据的词边界切开，保留原文中的标点与空格。"""
-    for seg in segments:
-        words = seg.get("words")
-        if not words or len(words) < 2:
-            yield seg
-            continue
-        # max_segment 可能已缩短段尾。用校验过的词范围检查换人，避免漏掉后半句。
-        if diar.label_for(words[0]["start"], words[-1]["end"], require_single=True) is not None:
-            yield seg
-            continue
-        cuts = []
-        previous = None
-        for i, word in enumerate(words):
-            label = diar.label_for(word["start"], word["end"], require_single=True)
-            if label is None:
-                continue
-            if previous is not None and label != previous:
-                cuts.append(i)
-            previous = label
-        if not cuts:
-            yield seg
-            continue
-        text = seg["text"]
-        positions = _word_positions(text, words)
-        positions.append(len(text))
-        first = start = 0
-        for end in [*cuts, len(words)]:
-            yield {"text": text[start:positions[end]], "words": words[first:end],
-                   "start": words[first]["start"], "end": words[end - 1]["end"]}
-            first, start = end, positions[end]
 
 
 _PROGRESS_TRANSCRIBE_LO = 0.1

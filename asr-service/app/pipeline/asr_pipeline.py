@@ -8,7 +8,9 @@ from app.engines.asr_result import TranscriptionError
 from app.engines.forced_alignment import resolve_words
 from app.pipeline.offline_auxiliary import diarize_audio, finish_result, label_speakers
 from app.pipeline.audio_preprocessor import convert_to_wav, get_audio_duration
-from app.pipeline.sentence_segmenter import has_recognized_punctuation, restore_punctuation, segment_sentences
+from app.pipeline.sentence_segmenter import (
+    has_recognized_punctuation, restore_punctuation, segment_sentences, split_speaker_turns,
+)
 from app.utils.result_parser import extract_words
 import app.config as cfg
 
@@ -202,6 +204,8 @@ class ASRPipeline:
 
             # 4.7 分句后重新投票，声纹识别失败保留匿名标签。
             if diar is not None:
+                if len(diar.labels_in_order) > 1:
+                    segments = list(split_speaker_turns(segments, diar))
                 service = self.speaker_service if identify_speakers and not (cancelled and cancelled()) else None
                 speakers_result = label_speakers(diar, segments, service, opts, warnings)
             if speaker_active and progress_callback:

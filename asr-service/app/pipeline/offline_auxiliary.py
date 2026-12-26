@@ -31,20 +31,17 @@ def diarize_audio(engine, wav_path, vad_segments, settings, cancelled):
     return DiarizationResult(windows, labels, embeddings)
 
 
-def label_speakers(diar, segments, service, opts, warnings, *, strict_turns=False):
+def label_speakers(diar, segments, service, opts, warnings):
     """按最终句子投票。声纹库失败保留匿名标签，未命中不视为失败。"""
     for seg in segments:
-        if strict_turns and not seg.get("words"):
-            label = diar.label_for(seg["start"], seg["end"], require_single=True)
-        else:
-            label = diar.label_for(seg["start"], seg["end"])
+        label = diar.label_for(seg["start"], seg["end"], require_single=not seg.get("words"))
         if label is not None:
             seg["speaker"] = label
         else:
             # 块级标签只供分句参考，不能让静音间隙中的句子继承相邻语音的标签。
             seg.pop("speaker", None)
     # 按说话人切块时，某一轮可能未识别到正文，即使其余段都有标签也要提示。
-    if strict_turns and set(diar.labels_in_order) - {seg.get("speaker") for seg in segments}:
+    if set(diar.labels_in_order) - {seg.get("speaker") for seg in segments if seg["text"] != "[识别失败]"}:
         warnings.append("diarize")
     if service is None:
         return diar.labels_in_order

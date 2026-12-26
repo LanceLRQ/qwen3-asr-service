@@ -8,7 +8,8 @@ import types
 import numpy as np
 import pytest
 
-from app.engines.asr_result import ASRResult, BackendCapabilities
+from app.engines.asr_result import ASRResult, BackendCapabilities, WordTime
+from app.engines.remote_asr_engine import RemoteASREngine
 from app.pipeline.asr_pipeline import ASRPipeline
 from app.runtime.speaker_cluster import DiarizationResult
 
@@ -55,6 +56,43 @@ def _make_pipe(speaker, vad_segments):
     vad = types.SimpleNamespace(detect=lambda p: vad_segments)
     return ASRPipeline(asr_engine=asr, vad_engine=vad,
                        punc_engine=None, speaker_engine=speaker)
+
+
+@pytest.mark.parametrize("mode", ["standard", "remote"])
+@pytest.mark.parametrize("case", ["turn", "untimed", "missing", "one"])
+def test_short_turns_in_one_recognition_chunk(make_wav, mode, case):
+    # 400 ms 停顿不足以强制分句，两个 VAD 区间合并后仍要保留换人证据。
+    vad = types.SimpleNamespace(detect=lambda _: [(0, 1900), (2300, 4800)])
+    speaker = types.SimpleNamespace(embed_windows=lambda wav, windows: np.stack([
+        _unit(0 if start < 1.9 or case == "one" else 1) for start, _ in windows]))
+    words = [WordTime("你好", .3, 1.), WordTime("现在", 1.3, 1.8),
+             WordTime("收到", 2.4, 2.9), WordTime("谢谢", 3.2, 4.6)]
+    if case == "missing":
+        words = words[:2]
+    text = "".join(w.text for w in words)
+    if mode == "standard":
+        engine = types.SimpleNamespace(
+            capabilities=BackendCapabilities(batch=True, word_timestamps=True),
+            batch_transcribe=lambda **kw: [ASRResult(text, words=tuple(words) if kw["with_words"] else None)])
+    else:
+        engine = RemoteASREngine("http://upstream.invalid/v1", "asr", None, 5, word_timestamps=True)
+        engine._request = lambda *a, **kw: {"text": text, "words": [
+            {"word": w.text, "start": w.start, "end": w.end} for w in words]}
+    result = ASRPipeline(engine, vad, speaker_engine=speaker).run(
+        make_wav(5), options={"diarize": True, "with_words": case != "untimed"})
+    assert result["full_text"] == text
+    assert result["speakers"] == (["A"] if case == "one" else ["A", "B"])
+    segments = result["segments"]
+    if case == "turn":
+        assert [(s["text"], s["speaker"], s["start"], s["end"]) for s in segments] == [
+            ("你好现在", "A", .3, 1.8), ("收到谢谢", "B", 2.4, 4.6)]
+    elif case == "untimed":
+        assert len(segments) == 1 and "speaker" not in segments[0] and "words" not in segments[0]
+    else:
+        assert len(segments) == 1 and segments[0]["speaker"] == "A"
+    if case != "untimed":
+        assert [w for s in segments for w in s["words"]] == [vars(w) for w in words]
+    assert result.get("warnings", []) == (["diarize"] if case in ("untimed", "missing") else [])
 
 
 # ─── DiarizationResult ───
