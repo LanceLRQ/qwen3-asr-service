@@ -2,11 +2,12 @@
 
 [← API v2 overview](../v2_EN.md) ｜ [中文](transcription.md) | **English**
 
-Two ways to transcribe: **offline batch** (upload a whole clip, get the result asynchronously) and **real-time** (WebSocket streaming, sentence by sentence).
+Use direct transcription for short clips or submit a task for long recordings to track progress and request cancellation. The caller selects the endpoint regardless of duration. Real-time transcription uses WebSocket and returns sentences as they finish.
 
 ## Table of Contents
 
-- [Offline Batch · Submit ASR Task `POST /v2/asr`](#submit-asr-task)
+- [Synchronous Transcription `POST /v2/asr/sync`](#synchronous-transcription)
+- [Submit ASR Task `POST /v2/asr`](#submit-asr-task)
   - [Language codes and normalization](#language-codes-and-normalization)
 - [Audio Tagging `POST /v2/audio/tag`](#audio-tagging)
 - [Real-time Transcription `WS /v2/asr/stream`](#real-time-transcription)
@@ -18,6 +19,28 @@ Two ways to transcribe: **offline batch** (upload a whole clip, get the result a
   - [WebSocket Close Codes](#websocket-close-codes)
 
 ---
+
+## Synchronous Transcription
+
+`POST /v2/asr/sync` is available only in v2. It shares the [task submission](#submit-asr-task) multipart form, authentication, upload limits and option validation. If authentication is enabled, add `-H "Authorization: Bearer $ASR_API_KEY"` to the following requests.
+
+```bash
+curl http://127.0.0.1:8765/v2/asr/sync \
+  -F "file=@short.wav" -F "language=zh" -F "with_words=true"
+```
+
+The HTTP 200 body is the [`result` object from task detail](tasks_EN.md#result-structure). Read `full_text`, `segments` and optional `warnings` directly. The request bypasses the queue and produces no `task_id` or task history, even on failure.
+
+| Status | Action |
+|---|---|
+| 400 / 401 / 413 | Check the audio format, duration and options (400), credentials (401) or upload size (413). |
+| 422 | Supply the required file and check the types of form fields. |
+| 500 | Local transcription failed. Check the service logs. |
+| 502 | The upstream ASR request failed or returned an invalid response. Check the upstream service. |
+| 503 | The service is starting or the offline inference slot is busy. Retry later or submit a task explicitly. |
+| 504 | The wait for inference after upload exceeded 300 seconds by default. Adjust `--sync-timeout` or YAML `sync_timeout`. |
+
+After a timeout or disconnect, the service requests cancellation and discards late results. The slot stays occupied until in-flight inference exits. The OpenAI-compatible `/compat/openai/v1/audio/transcriptions` endpoint still submits a task and waits, with its own `--openai-sync-timeout` and OpenAI response format. Use v2 for native options such as `diarize` and `scene_preset`.
 
 ## Submit ASR Task
 
@@ -38,14 +61,15 @@ curl -X POST http://127.0.0.1:8765/v2/asr \
 | language | string | null | Language hint; `null`/omitted = auto-detect. Accepted forms and normalization: see [below](#language-codes-and-normalization) |
 | identify_speakers | bool | false | Run voiceprint identification on the diarized speakers (requires both speaker diarization and the [voiceprint database](speakers_EN.md#speaker-diarization--voiceprint-identification) to be enabled) |
 | return_speaker_id | bool | false | Return the voiceprint-DB uuid in `segments[].speaker_id` for matched/enrolled speakers (so clients can remember voiceprints; `result.speakers[]` always carries `speaker_id` — this flag only controls per-segment attachment) |
-| with_punc | bool | server default | standard: optional punctuation restoration. vLLM: native punctuation stays enabled; disabling it adds a warning. |
+| with_punc | bool | server default | Standard and remote can skip local punctuation restoration. vLLM uses native punctuation and warns if asked to disable it. |
 | with_words | bool | server default | Whether to emit word-level timestamps (requires the alignment model loaded) |
 | diarize | bool | server default | Whether to run speaker diarization (turn off to save compute; requires the speaker engine loaded) |
 | max_segment | int | server default | Max VAD-merge segment length (seconds), range `[1, 30]` |
 | speaker_id_threshold | float | server default | Voiceprint 1:N identification threshold, range `[0, 1]` (requires the voiceprint DB enabled) |
 | speaker_id_margin | float | server default | Voiceprint top1-top2 margin, range `[0, 1]` (requires the voiceprint DB enabled) |
+| scene_preset | string | server default | Scene preset `balanced`, `live` or `music`. Unknown names fall back to `balanced`. Requires audio tagging and scene detection. |
 
-> Out-of-range values → 400; overrides for features that aren't enabled don't error — the transcription `result.warnings` (string array) lists the ignored params.
+Omit `with_punc`, `with_words` or `diarize` to inherit the server default, or send `true` or `false` to request a specific setting. Voiceprint identification requires diarization. `return_speaker_id` and both voiceprint thresholds require `identify_speakers=true`. Out-of-range numbers return 400. Look for ignored options in `warnings` on direct responses or `result.warnings` on tasks.
 
 #### Language codes and normalization
 
@@ -55,11 +79,11 @@ curl -X POST http://127.0.0.1:8765/v2/asr \
 - **Canonical English names** (case-insensitive): `Chinese` / `English` / …
 - **With region subtags**: `zh-CN` / `en_US` (resolved by primary subtag)
 
-**Unrecognized values** (typos, unsupported languages, case variants like `Zh`) **fall back to auto-detection instead of erroring** — the previous pass-through behavior that made the engine raise `Unsupported language` is now intercepted at the service layer. Offline and [real-time transcription](#real-time-transcription) share the same normalization rule.
+`zh`, `Zh`, `zh-CN` and `Chinese` all normalize to `Chinese`. Unknown values leave the language unspecified. Auto-detection depends on the backend. Native offline forms and [Python calls](../../development_EN.md#call-the-offline-pipeline-from-python) share this rule.
 
 Supported languages (30): `Chinese`, `English`, `Cantonese`, `Arabic`, `German`, `French`, `Spanish`, `Portuguese`, `Indonesian`, `Italian`, `Korean`, `Russian`, `Thai`, `Vietnamese`, `Japanese`, `Turkish`, `Hindi`, `Malay`, `Dutch`, `Swedish`, `Danish`, `Finnish`, `Polish`, `Czech`, `Filipino`, `Persian`, `Greek`, `Romanian`, `Hungarian`, `Macedonian`.
 
-Response:
+Task submission response:
 
 ```json
 {"task_id": "550e8400-e29b-41d4-a716-446655440000"}
@@ -72,7 +96,7 @@ A successful submission returns only the `task_id`; **the recognition result is 
 | Status Code | Meaning |
 |-------------|---------|
 | 200 | Submitted, returns `task_id` |
-| 400 | Unsupported audio format |
+| 400 | Unsupported audio format or out-of-range option |
 | 401 | Authentication failed |
 | 413 | File too large (>1GB) |
 | 503 | Service not ready / task queue full |

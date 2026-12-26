@@ -18,7 +18,7 @@ Service probing, capability declaration, and authentication conventions. All end
 
 ## Authentication
 
-When an API key is configured (startup parameter `--api-key` / config key `api_key` / environment variable `ASR_API_KEY`, see the [configuration reference](../../configuration_EN.md)), **offline batch endpoints** require a Bearer Token, otherwise `401` is returned:
+When an API key is configured (startup parameter `--api-key` / config key `api_key` / environment variable `ASR_API_KEY`, see the [configuration reference](../../configuration_EN.md)), **offline transcription and task endpoints** require a Bearer Token, otherwise `401` is returned:
 
 ```bash
 curl -H "Authorization: Bearer sk-your-key-here" http://127.0.0.1:8765/v2/tasks

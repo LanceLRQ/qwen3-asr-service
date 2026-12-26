@@ -50,6 +50,9 @@ All parameters are passed through `bash start.sh <args>`. Config-file key = long
 | `--max-segment` | Seconds | `5` | Max VAD segment merge duration |
 | `--asr-batch-size` | Number | `32` | Chunks per offline inference batch (Qwen3 `max_inference_batch_size`); also affects CPU/OpenVINO batching, must be a positive integer, lower it if VRAM is tight |
 | `--max-queue-size` | Number | `100` | Max offline task queue length |
+| `--sync-timeout` | Positive integer seconds | `300` | YAML key `sync_timeout`. Limits only the wait for inference after upload on [`POST /v2/asr/sync`](api/v2/transcription_EN.md#synchronous-transcription). A busy slot returns 503 immediately. A timeout returns 504. |
+
+`remote_timeout` limits network waits for each upstream HTTP request. `TASK_TIMEOUT` limits processing time for a queued task. `--openai-sync-timeout` controls how long the OpenAI-compatible endpoint waits for a task. Native synchronous requests bypass the task queue and leave no record in `tasks.db`.
 
 ### Real-time Transcription
 

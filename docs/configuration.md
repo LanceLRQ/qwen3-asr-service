@@ -50,6 +50,9 @@
 | `--max-segment` | 秒数 | `5` | VAD 切片合并最大时长 |
 | `--asr-batch-size` | 数字 | `32` | 离线推理每批 chunk 数（Qwen3 `max_inference_batch_size`）；亦影响 CPU/OpenVINO 分批粒度，须为正整数，显存吃紧可调小 |
 | `--max-queue-size` | 数字 | `100` | 离线任务队列最大长度 |
+| `--sync-timeout` | 正整数秒 | `300` | YAML 键 `sync_timeout`。仅控制 [`POST /v2/asr/sync`](api/v2/transcription.md#同步转写) 上传完成后等待推理结果的时长。繁忙时立即返回 503，等待超时返回 504。 |
+
+`remote_timeout` 限制单次上游 HTTP 请求的网络等待，`TASK_TIMEOUT` 限制队列任务的处理时间，`--openai-sync-timeout` 控制 OpenAI 兼容接口等待任务的时长。原生同步请求不进入任务队列，也不会写入 `tasks.db`。
 
 ### 实时转写
 

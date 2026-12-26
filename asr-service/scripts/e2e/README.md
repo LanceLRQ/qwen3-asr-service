@@ -51,7 +51,7 @@ python -m app.main --enable-openai-api --enable-dashscope-api --enable-stream \
 
 ## 三条最小集成示例
 
-以下命令从 `asr-service/` 执行。使用 standard 服务环境启动时显式指定 `--no-web`，即使配置文件为 `web: true` 也会关闭 UI。同步接口需要 OpenAI 兼容开关，实时接口需要流式开关。
+以下命令从 `asr-service/` 执行。使用 standard 服务环境启动时显式指定 `--no-web`，即使配置文件为 `web: true` 也会关闭 UI。OpenAI 同步示例需要兼容开关，实时示例需要流式开关。
 
 ```bash
 python -m app.main --no-web --enable-openai-api --enable-stream --api-key demo-key
@@ -68,7 +68,7 @@ scripts/e2e/run.sh "${args[@]}" --only v2-stream
 
 | 示例 | 请求与预期结果 | 常见失败 |
 | --- | --- | --- |
-| 同步 | OpenAI SDK 向 `/compat/openai/v1/audio/transcriptions` 提交 WAV，直接读取 JSON 的 `text`。说话人分离等原生选项请使用 v2 接口。 | 密钥无效返回 401，兼容路由未启用返回 404。 |
+| 兼容同步 | OpenAI SDK 向 `/compat/openai/v1/audio/transcriptions` 提交 WAV，服务内部排队等待，客户端读取 JSON 的 `text`。 | 密钥无效返回 401，兼容路由未启用返回 404。 |
 | 异步 | multipart 上传到 `POST /v2/asr`，用返回的 task_id 轮询 `GET /v2/tasks/{task_id}`。completed 后读取 result.full_text 和 result.segments。 | failed 时读取 error，cancelled 或 not_found 时停止轮询。等待超时后可凭 task_id 继续查询。 |
 | 实时 | 连接 `/v2/asr/stream` 后读取 session.created，发送携带 audio_fs 的 start，再按采样率发送单声道 PCM16 小端二进制帧。发送 stop 后读完逐句 final，收到 session.closed 即退出连接。 | 密钥错误会拒绝连接。音频帧过大或积压超限时服务返回 error。 |
 
@@ -81,3 +81,17 @@ scripts/e2e/run.sh "${args[@]}" --only v2-stream
 ```bash
 E2E_API_KEY=demo-key scripts/e2e/run.sh --api-key demo-key --only openai-transcribe-json,v2-task,v2-stream
 ```
+
+## 原生同步与任务对照
+
+使用上面的真实服务和同一个音频文件。原生同步无需 OpenAI 兼容开关。两条命令都发送 v2 表单，第一条直接返回转写结果，第二条只返回任务编号。
+
+```bash
+base=http://127.0.0.1:8765/v2
+auth=(-H "Authorization: Bearer demo-key")
+form=(-F file=@short.wav -F language=zh -F with_words=true)
+curl -fsS "${auth[@]}" "${form[@]}" "$base/asr/sync"
+curl -fsS "${auth[@]}" "${form[@]}" "$base/asr"
+```
+
+用第二条返回的编号查询 [`GET /v2/tasks/{task_id}`](../../../docs/api/v2/tasks.md#查询任务详情)。将完成后的 `result` 与同步响应对照，检查 `full_text`、`segments`、可选词时间和 `warnings`。仅异步调用会增加任务记录。推理忙时同步返回 503，超时返回 504，远端请求失败返回 502。另见[长音频提交和取消](../../../docs/api/v2/tasks.md)及 [Python 直调和任务示例](../../../docs/development.md#在-python-中调用离线流程)。

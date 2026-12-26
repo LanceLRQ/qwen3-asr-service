@@ -2,11 +2,12 @@
 
 [← API v2 概览](../v2.md) ｜ **中文** | [English](transcription_EN.md)
 
-两种转写方式：**离线批处理**（上传整段音频、异步出结果）与**实时转写**（WebSocket 流式、逐句返回）。
+离线短音频可同步取得结果，长音频建议提交任务，便于查询进度和取消。调用方选择入口，服务不会根据音频长度切换。实时转写使用 WebSocket，逐句返回。
 
 ## 目录
 
-- [离线批处理 · 提交 ASR 任务 `POST /v2/asr`](#提交-asr-任务)
+- [同步转写 `POST /v2/asr/sync`](#同步转写)
+- [提交 ASR 任务 `POST /v2/asr`](#提交-asr-任务)
   - [语言代码取值与归一化](#语言代码取值与归一化)
 - [音频标注 `POST /v2/audio/tag`](#音频标注)
 - [实时转写 `WS /v2/asr/stream`](#实时转写)
@@ -18,6 +19,28 @@
   - [WebSocket 关闭码](#websocket-关闭码)
 
 ---
+
+## 同步转写
+
+`POST /v2/asr/sync` 仅在 v2 提供，与[提交任务](#提交-asr-任务)共用 multipart 表单、鉴权、文件限制和选项校验。启用鉴权时，以下请求均需加 `-H "Authorization: Bearer $ASR_API_KEY"`。
+
+```bash
+curl http://127.0.0.1:8765/v2/asr/sync \
+  -F "file=@short.wav" -F "language=zh" -F "with_words=true"
+```
+
+HTTP 200 响应体就是[任务详情中的 `result`](tasks.md#结果结构)，直接读取 `full_text`、`segments` 和可选的 `warnings`。请求不入队，不返回 `task_id`，成功或失败都不产生任务历史。
+
+| 状态码 | 处理方式 |
+|---|---|
+| 400 / 401 / 413 | 分别检查音频格式、时长及选项，鉴权凭据或上传大小。 |
+| 422 | 检查是否上传了文件，以及表单字段的类型是否正确。 |
+| 500 | 本地转写失败，检查服务日志。 |
+| 502 | 远端 ASR 请求失败或响应无效，检查上游服务。 |
+| 503 | 服务未就绪或离线推理名额已占用，稍后重试或主动提交任务。 |
+| 504 | 上传完成后等待推理结果超时，默认 300 秒，可用 `--sync-timeout` 或 YAML `sync_timeout` 调整。 |
+
+超时或断连后，服务请求停止后续处理并丢弃迟到的结果。正在执行的推理退出后，名额才会释放。OpenAI 兼容接口 `/compat/openai/v1/audio/transcriptions` 仍会提交任务并等待，使用独立的 `--openai-sync-timeout` 和 OpenAI 响应格式。需要 `diarize`、`scene_preset` 等原生选项时请使用 v2。
 
 ## 提交 ASR 任务
 
@@ -38,14 +61,15 @@ curl -X POST http://127.0.0.1:8765/v2/asr \
 | language | string | null | 识别语言提示，`null`/省略=自动检测；取值与归一化规则见[下方说明](#语言代码取值与归一化) |
 | identify_speakers | bool | false | 对分离出的说话人做声纹识别（需说话人分离与[声纹库](speakers.md#说话人分离与声纹识别)均已启用） |
 | return_speaker_id | bool | false | 命中/登记的说话人在 `segments[].speaker_id` 回传声纹库 uuid（供客户端记忆声纹；`result.speakers[]` 映射恒含 `speaker_id`，本开关仅控制是否落到段级） |
-| with_punc | bool | 服务端默认 | standard 可关闭标点恢复；vLLM 使用模型原生标点，关闭请求会记入 warnings |
+| with_punc | bool | 服务端默认 | standard 和 remote 可关闭本地标点恢复。vLLM 使用模型原生标点，关闭请求会记入 warnings |
 | with_words | bool | 服务端默认 | 是否输出词级时间戳（需对齐模型已加载） |
 | diarize | bool | 服务端默认 | 是否做说话人分离（关闭可省算力；需说话人引擎已加载） |
 | max_segment | int | 服务端默认 | VAD 切片合并最大时长（秒），范围 `[1, 30]` |
 | speaker_id_threshold | float | 服务端默认 | 声纹 1:N 识别阈，范围 `[0, 1]`（需声纹库已启用） |
 | speaker_id_margin | float | 服务端默认 | 声纹 top1-top2 margin，范围 `[0, 1]`（需声纹库已启用） |
+| scene_preset | string | 服务端默认 | 场景预设 `balanced`、`live` 或 `music`，未知名称回退到 `balanced`。需启用音频标注和场景识别 |
 
-> 数值越界 → 400；功能未启用的覆盖项不报错，转写结果的 `result.warnings`（字符串数组）列出被忽略项。
+省略 `with_punc`、`with_words` 或 `diarize` 时沿用服务端默认值。显式传 `true` 或 `false` 请求开启或关闭。声纹识别依赖说话人分离，`return_speaker_id` 和两个声纹阈值依赖 `identify_speakers=true`。数值越界返回 400。未生效的选项见同步响应的 `warnings` 或任务的 `result.warnings`。
 
 #### 语言代码取值与归一化
 
@@ -55,11 +79,11 @@ curl -X POST http://127.0.0.1:8765/v2/asr \
 - **规范英文名**（大小写不敏感）：`Chinese` / `English` / …
 - **带地区子标签**：`zh-CN` / `en_US`（按主标签解析）
 
-**无法识别的取值**（拼写错误、未支持语种、`Zh` 这类大小写变体）一律**降级为自动检测，不再报错**——既往直接透传导致引擎抛 `Unsupported language` 的行为已在服务层拦截。离线与[实时转写](#实时转写)共用同一归一化规则。
+`zh`、`Zh`、`zh-CN` 和 `Chinese` 均归一为 `Chinese`。无法识别的取值按未指定语种处理，自动检测取决于后端。原生离线表单与 [Python 调用](../../development.md#在-python-中调用离线流程)使用同一规则。
 
 支持语种（30）：`Chinese`、`English`、`Cantonese`、`Arabic`、`German`、`French`、`Spanish`、`Portuguese`、`Indonesian`、`Italian`、`Korean`、`Russian`、`Thai`、`Vietnamese`、`Japanese`、`Turkish`、`Hindi`、`Malay`、`Dutch`、`Swedish`、`Danish`、`Finnish`、`Polish`、`Czech`、`Filipino`、`Persian`、`Greek`、`Romanian`、`Hungarian`、`Macedonian`。
 
-响应：
+异步提交响应：
 
 ```json
 {"task_id": "550e8400-e29b-41d4-a716-446655440000"}
@@ -72,7 +96,7 @@ curl -X POST http://127.0.0.1:8765/v2/asr \
 | 状态码 | 含义 |
 |--------|------|
 | 200 | 提交成功，返回 `task_id` |
-| 400 | 不支持的音频格式 |
+| 400 | 不支持的音频格式或选项超出范围 |
 | 401 | 认证失败 |
 | 413 | 文件过大（>1GB） |
 | 503 | 服务未就绪 / 任务队列已满 |

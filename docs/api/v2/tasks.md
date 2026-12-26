@@ -2,7 +2,15 @@
 
 [← API v2 概览](../v2.md) ｜ **中文** | [English](tasks_EN.md)
 
-离线转写任务的生命周期管理与结果查询。任务由[`POST /v2/asr`](transcription.md#提交-asr-任务) 创建，本节负责列出、查询结果、取消删除，以及任务持久化对这些接口的影响。
+通过 [`POST /v2/asr`](transcription.md#提交-asr-任务) 创建任务后，可按编号查询进度、读取结果或请求取消。[`POST /v2/asr/sync`](transcription.md#同步转写) 和 Python `service.transcribe` 直接返回[转写结果](#结果结构)，不产生任务记录。Python 任务示例见[开发指南](../../development.md#在-python-中调用离线流程)。
+
+长音频示例使用 `jq` 提取编号。启用鉴权时给每条命令加 `-H "Authorization: Bearer $ASR_API_KEY"`。
+
+```bash
+base=http://127.0.0.1:8765/v2
+task_id=$(curl -fsS "$base/asr" -F file=@meeting.wav -F language=zh -F diarize=true | jq -er .task_id)
+curl -fsS "$base/tasks/$task_id"  # 重复查询，completed 后读取 result
+```
 
 ## 目录
 
@@ -116,16 +124,18 @@ GET /v2/tasks/{task_id}
 | 字段 | 说明 |
 |------|------|
 | `segments[]` | 句级结果数组，每段含 `start` / `end`（秒）、`text` |
-| `segments[].words` | 单词级时间戳，**仅 `align_enabled=true` 时存在** |
+| `segments[].words` | 可选词数组，每项含 `text` 和相对音频起点的 `start`、`end`（秒）。关闭词时间或该段无法对齐时省略 |
 | `full_text` | 全文拼接 |
-| `language` | 识别语言（`null` = 自动检测未回填） |
-| `align_enabled` | 是否启用了对齐（决定 `words` 是否存在） |
-| `punc_enabled` | 是否启用了标点恢复 |
+| `language` | 归一化的语种提示或后端回填的语种，未提供时可为 `null` |
+| `align_enabled` | 当前配置具备词时间能力。各段实际输出以 `words` 为准 |
+| `punc_enabled` | 当前配置的标点能力，包括本地 vLLM 的原生标点 |
+| `warnings` | 可选字符串数组，列出未生效或未完整满足的请求项，例如 `["with_words"]` |
 
 开启说话人分离（`enable_speaker`）后 `result` 增量字段（关闭时不出现，语义详见[说话人管理](speakers.md#说话人分离与声纹识别)）：
 
 - `segments[].speaker`：匿名标签 `A`/`B`/`C`…（按首次开口顺序）；
 - `segments[].speaker_name`：声纹命中时的真名（仅 `identify_speakers=true` 且命中）；
+- `segments[].speaker_id` 在请求 `return_speaker_id=true` 且命中或登记声纹时返回。
 - 顶层 `speakers`：说话人列表——纯分离时为 `["A","B"]`；声纹识别时升级为映射表
   `[{"label","speaker_id","name","score","auto_enrolled"?}]`（未命中条目 `speaker_id`/`name` 为 `null`）。
 
@@ -151,6 +161,13 @@ GET /v2/tasks/{task_id}
 DELETE /v2/tasks/{task_id}
 ```
 
+仅在要取消上面示例中仍在排队或处理的任务时执行。若任务已从内存过期，仅存于持久化库，DELETE 会删除历史记录。
+
+```bash
+curl -fsS -X DELETE "$base/tasks/$task_id"
+curl -fsS "$base/tasks/$task_id"
+```
+
 响应：
 
 ```json
@@ -160,7 +177,7 @@ DELETE /v2/tasks/{task_id}
 | 任务状态 | 行为 | 返回 `status` |
 |---------|------|--------------|
 | `pending` | 立即取消 | `cancelled` |
-| `processing` | 在当前 chunk 处理完成后停止，返回已识别的部分结果 | `cancelled` |
+| `processing` | 已请求取消，当前推理退出后再停止。查询终态时可能有部分结果 | `cancelled` |
 | `completed` / `failed` / `cancelled` | 不改变状态 | `already_completed` / `already_failed` / `already_cancelled` |
 | 仅存在于持久化库的历史任务 | **删除该条记录**（需开启 `enable_task_store`） | `deleted` |
 | 不存在 | - | `not_found` |
