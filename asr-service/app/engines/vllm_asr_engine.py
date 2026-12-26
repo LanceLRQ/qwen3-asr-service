@@ -16,6 +16,7 @@ import threading
 import numpy as np
 
 from app.engines.asr_result import ASRResult, BackendCapabilities, from_qwen
+from app.engines.forced_alignment import ForcedAlignment
 from app.utils.model_manager import ensure_model
 from app.config import MODEL_REPO_MAP, MODEL_LOCAL_MAP, MODEL_SOURCE
 
@@ -76,28 +77,9 @@ class VLLMASREngine:
         if self._max_model_len:
             llm_kwargs["max_model_len"] = self._max_model_len
 
-        # 可选 ForcedAligner（离线 transcribe 出词级时间戳用）：在主进程加载一份
-        # transformers 对齐模型，**显存在 vLLM EngineCore 的 gpu_memory_utilization 预算之外**
-        # ——cuda 时须留 GPU 余量（util 过高→对齐前向 OOM），cpu 时彻底无 GPU 争用（float32）。
-        # 下载/加载失败则降级为无对齐（仍可出文本）。aligner 仓库 HF 与 modelscope 都有。
-        if self._enable_align:
-            import torch
-            try:
-                aligner_local = MODEL_LOCAL_MAP["aligner"]
-                ensure_model(MODEL_REPO_MAP[source]["aligner"], aligner_local)
-                on_cpu = self._align_device.startswith("cpu")
-                llm_kwargs["forced_aligner"] = aligner_local
-                llm_kwargs["forced_aligner_kwargs"] = dict(
-                    # CPU 上 bf16 多数算子慢/不支持 → float32；GPU 与主模型一致 bf16
-                    dtype=torch.float32 if on_cpu else torch.bfloat16,
-                    device_map="cpu" if on_cpu else "cuda")
-                logger.info(f"对齐模型将加载: {aligner_local} "
-                            f"(device={'cpu' if on_cpu else 'cuda'})")
-            except Exception as e:
-                logger.warning(f"对齐模型准备失败，离线降级为无词级时间戳: {e}")
-                self._enable_align = False
-
         self._model = Qwen3ASRModel.LLM(model=local_dir, **llm_kwargs)
+        if self._enable_align:
+            self._enable_align = ForcedAlignment.attach(self._model, self._align_device)
         logger.info(f"vLLM ASR 引擎已加载: size={self._model_size} "
                     f"gpu_mem={self._gpu_mem} max_model_len={self._max_model_len or '默认'} "
                     f"chunk={self._chunk_size_sec}s align={self._enable_align}"
@@ -150,7 +132,6 @@ class VLLMASREngine:
 
     @property
     def aligner(self):
-        from app.engines.forced_alignment import ForcedAlignment
         return ForcedAlignment(self._model.forced_aligner, self._infer_lock) if self._enable_align else None
 
     def split_chunks(self, wav, sr, chunk_sec):

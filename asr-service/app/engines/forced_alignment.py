@@ -29,6 +29,16 @@ class ForcedAlignment:
         dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
         return cls(Qwen3ForcedAligner.from_pretrained(path, dtype=dtype, device_map=device))
 
+    @classmethod
+    def attach(cls, asr, device):
+        """主模型已就绪后再装配可选对齐器，失败时不重建 ASR 或 vLLM 进程。"""
+        try:
+            asr.forced_aligner = cls.load(device).model
+        except Exception as exc:
+            logger.warning("本地对齐器加载失败，降级为无词时间转写: %s", exc)
+            return False
+        return True
+
     def align(self, audio, text, language):
         language = to_engine_language(language)
         if not language or (self.languages and language.lower() not in self.languages):

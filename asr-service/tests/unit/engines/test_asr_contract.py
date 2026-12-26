@@ -5,6 +5,56 @@ import pytest
 
 from app.engines.qwen_asr_engine import QwenASREngine
 from app.engines.remote_asr_engine import RemoteASREngine
+from app.engines.vllm_asr_engine import VLLMASREngine
+
+
+@pytest.mark.parametrize("vllm", [False, True])
+@pytest.mark.parametrize("failure", ["missing", "partial", "asr", None])
+def test_optional_aligner_load_is_isolated(monkeypatch, tmp_path, vllm, failure):
+    import qwen_asr
+    from app import config
+    from app.utils import model_manager
+
+    monkeypatch.setattr(model_manager, "MODEL_SOURCE", "manual")
+    monkeypatch.setitem(config.MODEL_LOCAL_MAP, "asr_0.6b", str(tmp_path))
+    monkeypatch.setitem(config.MODEL_LOCAL_MAP, "aligner", str(tmp_path / "align"))
+    (tmp_path / "config.json").touch()
+    if failure != "missing":
+        (tmp_path / "align").mkdir()
+        (tmp_path / "align/config.json").touch()
+
+    def load_alignment(path, **kwargs):
+        if failure == "partial":
+            raise OSError("missing model.safetensors")
+        return SimpleNamespace(get_supported_languages=lambda: ["english"])
+
+    def load_asr(**kwargs):
+        if failure == "asr":
+            raise RuntimeError("ASR failed")
+        # 复现 qwen-asr 联合构造时在主模型之后加载对齐器的顺序。
+        model = Mock(forced_aligner=None)
+        if kwargs.get("forced_aligner"):
+            model.forced_aligner = load_alignment(kwargs["forced_aligner"])
+        model.transcribe.return_value = [SimpleNamespace(text="Hi", language="English", time_stamps=None)]
+        return model
+
+    constructor = Mock(side_effect=load_asr)
+    monkeypatch.setattr(qwen_asr.Qwen3ASRModel, "LLM" if vllm else "from_pretrained", constructor)
+    monkeypatch.setattr(qwen_asr.Qwen3ForcedAligner, "from_pretrained", load_alignment)
+    engine = VLLMASREngine(align_device="cpu") if vllm else QwenASREngine(device="cpu")
+    if failure == "asr":
+        with pytest.raises(RuntimeError, match="ASR failed"):
+            engine.load()
+        assert not engine.is_loaded
+    else:
+        engine.load()
+        enabled = failure is None
+        assert engine.is_loaded and engine.capabilities.word_timestamps is enabled
+        assert engine.align_enabled is enabled
+        assert (engine.aligner is not None) is enabled
+        assert engine.transcribe("input.wav", with_words=True).text == "Hi"
+        assert engine._model.transcribe.call_args.kwargs["return_time_stamps"] is enabled
+    constructor.assert_called_once()
 
 
 @pytest.mark.parametrize("remote", [False, True])
@@ -81,7 +131,6 @@ def test_two_chunk_coordinates(remote, tmp_path):
 
 def test_vllm_offline_aligned_result():
     from app.engines.asr_result import ASRResult, WordTime
-    from app.engines.vllm_asr_engine import VLLMASREngine
 
     engine = VLLMASREngine(enable_align=True)
     engine._model = Mock()

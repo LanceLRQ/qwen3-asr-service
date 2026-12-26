@@ -3,6 +3,7 @@ import threading
 import warnings
 import torch
 from app.engines.asr_result import ASRResult, BackendCapabilities, from_qwen
+from app.engines.forced_alignment import ForcedAlignment
 from app.utils.model_manager import ensure_model
 from app.config import MODEL_REPO_MAP, MODEL_LOCAL_MAP, MODEL_SOURCE
 
@@ -51,23 +52,9 @@ class QwenASREngine:
             max_new_tokens=256,
         )
 
-        # 可选加载 ForcedAligner
-        if self._enable_align:
-            aligner_local = MODEL_LOCAL_MAP["aligner"]
-            aligner_repo = MODEL_REPO_MAP[source]["aligner"]
-            try:
-                ensure_model(aligner_repo, aligner_local)
-                load_kwargs["forced_aligner"] = aligner_local
-                load_kwargs["forced_aligner_kwargs"] = dict(
-                    dtype=dtype,
-                    device_map=self._device,
-                )
-                logger.info(f"对齐模型将加载: {aligner_local}")
-            except Exception as e:
-                logger.warning(f"对齐模型下载失败，降级为无对齐模式: {e}")
-                self._enable_align = False
-
         self._model = Qwen3ASRModel.from_pretrained(**load_kwargs)
+        if self._enable_align:
+            self._enable_align = ForcedAlignment.attach(self._model, self._device)
 
         # 抑制 transformers 每次 generate 时的 pad_token_id 警告
         logging.getLogger("transformers.generation.utils").setLevel(logging.ERROR)
@@ -137,7 +124,6 @@ class QwenASREngine:
 
     @property
     def aligner(self):
-        from app.engines.forced_alignment import ForcedAlignment
         return ForcedAlignment(self._model.forced_aligner, self._infer_lock) if self._enable_align else None
 
     def transcribe_array(

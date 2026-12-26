@@ -38,7 +38,7 @@
 | `--remote-stream-url` | HTTP(S) origin | 未设置 | YAML 键为 `remote_stream_url`。开启实时后使用独立的 qwen-asr-demo-streaming 服务，例如 `http://demo:8000`。省略时使用 VAD 整句转写。 |
 | `--device` | `auto` / `cuda` / `cpu` | `auto` | 运行设备，`auto` 自动检测（≥6GB 显存选 1.7B，4–6GB 选 0.6B，<4GB 关对齐，无 GPU 回退 CPU/OpenVINO） |
 | `--model-size` | `0.6b` / `1.7b` | 按显存自动选择 | ASR 模型大小 |
-| `--enable-align` / `--no-align` | - | 开启 | standard 本地 CPU 模式强制关闭。远端 CPU 网关用 `remote_enable_align` |
+| `--enable-align` / `--no-align` | - | 开启 | standard 本地 CPU 模式强制关闭。远端 CPU 网关用 `remote_enable_align`。standard 和 vLLM 先加载主模型，对齐权重缺失或加载失败时仍可转写，`word_timestamps=false`，有声请求显式开启词时间会收到 `with_words` 提示 |
 | `--use-punc` / `--no-punc` | - | 关闭 | 在 standard、remote 的离线和整句处理中加载 CT-Transformer，按块补齐。关闭恢复仍保留模型原有标点。 |
 | `--model-source` | `modelscope` / `huggingface` | `modelscope` | 模型下载源（国内推荐 modelscope） |
 

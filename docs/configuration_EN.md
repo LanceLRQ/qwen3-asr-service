@@ -38,7 +38,7 @@ All parameters are passed through `bash start.sh <args>`. Config-file key = long
 | `--remote-stream-url` | HTTP(S) origin | Unset | YAML key `remote_stream_url`. With `--enable-stream`, select a separate qwen-asr-demo-streaming server, e.g. `http://demo:8000`. Omit for whole-utterance VAD. |
 | `--device` | `auto` / `cuda` / `cpu` | `auto` | Device; `auto` detects (≥6GB VRAM → 1.7B, 4–6GB → 0.6B, <4GB disables alignment, no GPU falls back to CPU/OpenVINO) |
 | `--model-size` | `0.6b` / `1.7b` | Auto by VRAM | ASR model size |
-| `--enable-align` / `--no-align` | - | Enabled | Disabled for local CPU inference in standard mode. For a remote CPU gateway use `remote_enable_align` |
+| `--enable-align` / `--no-align` | - | Enabled | Disabled for local CPU inference in standard mode. For a remote CPU gateway use `remote_enable_align`. Standard and vLLM load ASR first. Missing or unusable aligner weights leave transcription available with `word_timestamps=false`. Explicit word requests on speech return a `with_words` warning |
 | `--use-punc` / `--no-punc` | - | Disabled | Load CT-Transformer for missing punctuation in standard or remote whole-utterance processing. Disabling restoration preserves model punctuation. |
 | `--model-source` | `modelscope` / `huggingface` | `modelscope` | Model download source |
 
