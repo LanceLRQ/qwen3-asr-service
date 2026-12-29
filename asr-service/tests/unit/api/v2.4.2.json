@@ -1,0 +1,230 @@
+{
+  "operations": {
+    "POST /v2/asr": {"operationId": "submit_asr_v2_asr_post", "status": "200", "response": "ASRResponse", "body": "Body_submit_asr_v2_asr_post"},
+    "POST /v2/audio/tag": {"operationId": "tag_audio_v2_audio_tag_post", "status": "200", "response": "object", "body": "Body_tag_audio_v2_audio_tag_post"},
+    "GET /v2/capabilities": {"operationId": "get_capabilities_v2_capabilities_get", "status": "200", "response": "CapabilitiesResponse"},
+    "GET /v2/health": {"operationId": "health_check_v2_health_get", "status": "200", "response": "HealthResponse"},
+    "GET /v2/speakers": {"operationId": "list_speakers_v2_speakers_get", "status": "200", "response": "SpeakerListResponse"},
+    "POST /v2/speakers": {"operationId": "enroll_speaker_v2_speakers_post", "status": "201", "response": "EnrollResponse", "body": "Body_enroll_speaker_v2_speakers_post"},
+    "POST /v2/speakers/identify": {"operationId": "identify_speaker_v2_speakers_identify_post", "status": "200", "response": "IdentifyResponse", "body": "Body_identify_speaker_v2_speakers_identify_post"},
+    "DELETE /v2/speakers/{speaker_id}": {"operationId": "delete_speaker_v2_speakers__speaker_id__delete", "status": "200", "response": "SpeakerDeleteResponse", "parameters": {"path.speaker_id": {"type": "string"}}},
+    "GET /v2/speakers/{speaker_id}": {"operationId": "get_speaker_v2_speakers__speaker_id__get", "status": "200", "response": "SpeakerInfo", "parameters": {"path.speaker_id": {"type": "string"}}},
+    "PATCH /v2/speakers/{speaker_id}": {"operationId": "update_speaker_v2_speakers__speaker_id__patch", "status": "200", "response": "SpeakerInfo", "parameters": {"path.speaker_id": {"type": "string"}}, "body": "SpeakerUpdateRequest"},
+    "POST /v2/speakers/{speaker_id}/templates": {"operationId": "add_template_v2_speakers__speaker_id__templates_post", "status": "201", "response": "object", "parameters": {"path.speaker_id": {"type": "string"}}, "body": "Body_add_template_v2_speakers__speaker_id__templates_post"},
+    "DELETE /v2/speakers/{speaker_id}/templates/{template_id}": {"operationId": "delete_template_v2_speakers__speaker_id__templates__template_id__delete", "status": "200", "response": "TemplateDeleteResponse", "parameters": {"path.speaker_id": {"type": "string"}, "path.template_id": {"type": "integer"}}},
+    "GET /v2/tasks": {"operationId": "list_tasks_v2_tasks_get", "status": "200", "response": "TaskListResponse", "parameters": {"query.status": {"anyOf": [{"type": "string"}, {"type": "null"}]}, "query.history": {"default": false, "type": "boolean"}, "query.limit": {"default": 50, "type": "integer"}}},
+    "DELETE /v2/tasks/{task_id}": {"operationId": "cancel_asr_v2_tasks__task_id__delete", "status": "200", "response": "CancelResponse", "parameters": {"path.task_id": {"type": "string"}}},
+    "GET /v2/tasks/{task_id}": {"operationId": "get_task_detail_v2_tasks__task_id__get", "status": "200", "response": "TaskStatusResponse", "parameters": {"path.task_id": {"type": "string"}}}
+  },
+  "schemas": {
+    "ASRResponse": {
+      "required": ["task_id"],
+      "properties": {
+        "task_id": {"type": "string"}
+      }
+    },
+    "Body_add_template_v2_speakers__speaker_id__templates_post": {
+      "required": ["file"],
+      "properties": {
+        "file": {"contentMediaType": "application/octet-stream", "type": "string"}
+      }
+    },
+    "Body_enroll_speaker_v2_speakers_post": {
+      "required": ["files", "name"],
+      "properties": {
+        "consent": {"default": false, "type": "boolean"},
+        "files": {"items": {"contentMediaType": "application/octet-stream", "type": "string"}, "type": "array"},
+        "name": {"type": "string"},
+        "note": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+      }
+    },
+    "Body_identify_speaker_v2_speakers_identify_post": {
+      "required": ["file"],
+      "properties": {
+        "file": {"contentMediaType": "application/octet-stream", "type": "string"}
+      }
+    },
+    "Body_submit_asr_v2_asr_post": {
+      "required": ["file"],
+      "properties": {
+        "diarize": {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
+        "file": {"contentMediaType": "application/octet-stream", "type": "string"},
+        "identify_speakers": {"default": false, "type": "boolean"},
+        "language": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "max_segment": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+        "return_speaker_id": {"default": false, "type": "boolean"},
+        "scene_preset": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "speaker_id_margin": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+        "speaker_id_threshold": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+        "with_punc": {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
+        "with_words": {"anyOf": [{"type": "boolean"}, {"type": "null"}]}
+      }
+    },
+    "Body_tag_audio_v2_audio_tag_post": {
+      "required": ["file"],
+      "properties": {
+        "file": {"contentMediaType": "application/octet-stream", "type": "string"},
+        "scene_preset": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "with_scene": {"default": true, "type": "boolean"}
+      }
+    },
+    "CancelResponse": {
+      "required": ["message", "status", "task_id"],
+      "properties": {
+        "message": {"type": "string"},
+        "status": {"type": "string"},
+        "task_id": {"type": "string"}
+      }
+    },
+    "CapabilitiesResponse": {
+      "required": ["mode", "offline_api", "stream"],
+      "properties": {
+        "audio_tagging": {"default": false, "type": "boolean"},
+        "compat": {"additionalProperties": true, "default": {}, "type": "object"},
+        "defaults": {"additionalProperties": true, "default": {}, "type": "object"},
+        "mode": {"type": "string"},
+        "offline_api": {"type": "boolean"},
+        "scene": {"default": false, "type": "boolean"},
+        "scene_preset": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "scene_presets": {"default": [], "items": {"type": "string"}, "type": "array"},
+        "speaker_identification": {"default": false, "type": "boolean"},
+        "speaker_labels": {"default": false, "type": "boolean"},
+        "stream": {"$ref": "#/components/schemas/StreamCapabilities"}
+      }
+    },
+    "EnrollResponse": {
+      "required": ["name", "speaker_id", "templates"],
+      "properties": {
+        "name": {"type": "string"},
+        "quality_hint": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "speaker_id": {"type": "string"},
+        "templates": {"type": "integer"}
+      }
+    },
+    "HealthResponse": {
+      "required": ["device", "status"],
+      "properties": {
+        "align_enabled": {"default": false, "type": "boolean"},
+        "asr_backend": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "audio_tagging_enabled": {"default": false, "type": "boolean"},
+        "capabilities": {"anyOf": [{"$ref": "#/components/schemas/CapabilitiesResponse"}, {"type": "null"}]},
+        "config_file": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "device": {"type": "string"},
+        "mode": {"default": "standard", "type": "string"},
+        "model_size": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "punc_backend": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "punc_enabled": {"default": false, "type": "boolean"},
+        "speaker_db_enabled": {"default": false, "type": "boolean"},
+        "speaker_enabled": {"default": false, "type": "boolean"},
+        "status": {"type": "string"},
+        "vad_backend": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+      }
+    },
+    "IdentifyResponse": {
+      "required": ["matched"],
+      "properties": {
+        "matched": {"type": "boolean"},
+        "name": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "score": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+        "speaker_id": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+      }
+    },
+    "SpeakerDeleteResponse": {
+      "required": ["speaker_id"],
+      "properties": {
+        "deleted": {"default": true, "type": "boolean"},
+        "speaker_id": {"type": "string"}
+      }
+    },
+    "SpeakerInfo": {
+      "required": ["created_at", "id", "name"],
+      "properties": {
+        "created_at": {"type": "string"},
+        "id": {"type": "string"},
+        "model_tag": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "name": {"type": "string"},
+        "note": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "source": {"default": "manual", "type": "string"},
+        "template_count": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+        "templates": {"anyOf": [{"items": {"$ref": "#/components/schemas/SpeakerTemplateInfo"}, "type": "array"}, {"type": "null"}]},
+        "updated_at": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+      }
+    },
+    "SpeakerListResponse": {
+      "required": ["speakers", "total"],
+      "properties": {
+        "speakers": {"items": {"$ref": "#/components/schemas/SpeakerInfo"}, "type": "array"},
+        "total": {"type": "integer"}
+      }
+    },
+    "SpeakerTemplateInfo": {
+      "required": ["created_at", "dur_sec", "id"],
+      "properties": {
+        "created_at": {"type": "string"},
+        "dur_sec": {"type": "number"},
+        "id": {"type": "integer"}
+      }
+    },
+    "SpeakerUpdateRequest": {
+      "required": [],
+      "properties": {
+        "name": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "note": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+      }
+    },
+    "StreamCapabilities": {
+      "required": [],
+      "properties": {
+        "backend": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "enabled": {"default": false, "type": "boolean"},
+        "partial_results": {"default": false, "type": "boolean"},
+        "path": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "scene": {"default": false, "type": "boolean"},
+        "speaker_labels": {"default": false, "type": "boolean"},
+        "word_timestamps": {"default": false, "type": "boolean"}
+      }
+    },
+    "TaskListItem": {
+      "required": ["created_at", "progress", "status", "task_id"],
+      "properties": {
+        "created_at": {"type": "string"},
+        "error": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "finished_at": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "language": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "progress": {"type": "number"},
+        "status": {"type": "string"},
+        "task_id": {"type": "string"},
+        "wav_name": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+      }
+    },
+    "TaskListResponse": {
+      "required": ["tasks", "total"],
+      "properties": {
+        "tasks": {"items": {"$ref": "#/components/schemas/TaskListItem"}, "type": "array"},
+        "total": {"type": "integer"}
+      }
+    },
+    "TaskStatusResponse": {
+      "required": ["progress", "status", "task_id"],
+      "properties": {
+        "created_at": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "error": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "finished_at": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "progress": {"type": "number"},
+        "result": {"anyOf": [{"additionalProperties": true, "type": "object"}, {"type": "null"}]},
+        "status": {"type": "string"},
+        "task_id": {"type": "string"},
+        "wav_name": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+      }
+    },
+    "TemplateDeleteResponse": {
+      "required": ["remaining", "speaker_id", "template_id"],
+      "properties": {
+        "hint": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "remaining": {"type": "integer"},
+        "speaker_id": {"type": "string"},
+        "template_id": {"type": "integer"}
+      }
+    }
+  }
+}
