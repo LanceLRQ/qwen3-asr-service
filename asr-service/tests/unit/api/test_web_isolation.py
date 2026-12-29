@@ -143,7 +143,7 @@ def test_api_and_python_without_web_package_or_markdown(tmp_path):
     """)
 
 
-@pytest.mark.parametrize("missing", ["assets", "index", "tasks.js", "capabilities.js"])
+@pytest.mark.parametrize("missing", ["assets", "index", "tasks.js", "capabilities.js", "parameters.js"])
 def test_missing_web_resources_keep_api(missing, isolated_create_app, monkeypatch, tmp_path, caplog):
     import app.main as main
     from app.web import mount

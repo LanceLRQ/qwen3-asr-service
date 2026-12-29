@@ -1,4 +1,5 @@
 import './common.js'
+import { LanguagePicker, ParamHelp } from './parameters.js'
 import { fileFeatures, fileOptions } from './capabilities.js'
 import { useTasks, active, statusText, taskNote, explain } from './tasks.js'
 
@@ -11,6 +12,7 @@ const defaultSettings = () => ({
 })
 
 mountApp({
+  components: { LanguagePicker, ParamHelp },
   setup() {
     const tasks = useTasks()
     const { current, submit, choose } = tasks
@@ -382,11 +384,16 @@ mountApp({
         </div>
         <div class="actions">
           <button v-if="current" class="btn" type="button" @click="picker.click()"><a-icon name="upload"></a-icon>{{ tr('选择其他音频', 'Choose another file') }}</button>
-          <button class="btn" @click="history.open = !history.open" :aria-expanded="history.open">
+          <button v-if="configuring" class="btn jump-settings" :aria-label="tr('转到设置', 'Go to settings')"
+            @click="$refs.options.scrollIntoView({ block: 'start' }); $refs.options.focus({ preventScroll: true })">
+            <a-icon name="sliders"></a-icon><span>{{ tr('设置', 'Settings') }}</span>
+          </button>
+          <button class="btn" :aria-expanded="history.open"
+            @click="history.open = !history.open; history.open && $nextTick(() => $refs.historyPanel?.scrollIntoView({ block: 'start' }))">
             <a-icon name="history"></a-icon>{{ tr('服务任务', 'Service tasks') }}</button>
         </div>
       </div>
-      <section v-if="history.open" class="task-dock">
+      <section v-if="history.open" ref="historyPanel" class="task-dock">
         <div class="stack history">
           <form class="actions" @submit.prevent="searchHistory">
             <select v-model="history.filter" :aria-label="tr('任务状态', 'Task status')">
@@ -550,6 +557,8 @@ mountApp({
                 <select class="field" v-model="exportFormat" :aria-label="tr('原稿格式', 'Original format')">
                   <option v-for="format in ['txt','srt','vtt','json']" :key="format" :value="format">{{ format.toUpperCase() }}</option>
                 </select>
+                <field-help field="batch-format" :label="tr('批量导出', 'Batch export')"
+                  :text="tr('TXT 用于阅读，SRT、VTT 用于字幕，JSON 保留原始数据。批量打包仅包含已选的成功任务，不含本地校对。', 'TXT is plain text, SRT and VTT are subtitles, JSON preserves raw data. Batch export includes selected successful jobs without local edits.')"></field-help>
                 <button id="batch-export" class="btn" :disabled="bundling || !selected.length" @click="downloadBatch">
                   {{ tr('打包原稿', 'Export originals') }} · {{ selected.length }}
                 </button>
@@ -585,43 +594,47 @@ mountApp({
           </section>
         </div>
         <aside v-if="configuring" class="side-col">
-          <form class="file-options" @submit.prevent="send" @invalid.capture="$event.target.closest('details')?.setAttribute('open', '')">
+          <form class="file-options" ref="options" tabindex="-1" @submit.prevent="send" @invalid.capture="$event.target.closest('details')?.setAttribute('open', '')">
             <div class="spread">
               <h2 class="panel-title"><a-icon name="sliders" size="18"></a-icon>{{ tr('转写设置', 'Settings') }}</h2>
               <button class="btn quiet" type="button" @click="settings.language = ''; applyPreset('general')">
                 <a-icon name="refresh" size="14"></a-icon>{{ tr('重置', 'Reset') }}
               </button>
             </div>
-            <label class="adv-field">{{ tr('用途', 'Purpose') }}
+            <div class="adv-field">
+              <div class="field-title">
+                <label for="purpose">{{ tr('用途', 'Purpose') }}</label>
+                <param-help field="purpose" :label="tr('用途', 'Purpose')"></param-help>
+              </div>
               <select id="purpose" :value="preset" @change="applyPreset($event.target.value)">
                 <option v-for="[key, label] in purposes" :key="key" :value="key">{{ label }}</option>
               </select>
-            </label>
+            </div>
             <p v-if="settings.tagOnly && !srv.tagging" class="notice" role="alert">{{ tr('声音事件不可用，请选择其他用途。', 'Sound events are unavailable. Choose another purpose.') }}</p>
             <div v-if="unavailable" class="notice">
               {{ tr('当前服务未提供说话人分离。', 'Speaker separation is unavailable.') }}
               <button type="button" class="btn quiet" @click="applyPreset('general')">{{ tr('改为普通转写', 'Use transcript') }}</button>
             </div>
             <p v-if="preset === 'subtitles' && !srv.align" class="note">{{ tr('当前可按句制作字幕。', 'Use sentence timing for subtitles.') }}</p>
-            <label v-if="!settings.tagOnly" class="adv-field">{{ tr('语种提示', 'Language') }}
-              <input v-model.trim="settings.language" list="languages" name="language" maxlength="64" :placeholder="language" autocomplete="off">
-              <datalist id="languages">
-                <option value="zh">{{ tr('中文', 'Chinese') }}</option><option value="en">{{ tr('英语', 'English') }}</option>
-                <option value="ja">{{ tr('日语', 'Japanese') }}</option><option value="ko">{{ tr('韩语', 'Korean') }}</option>
-                <option value="fr">{{ tr('法语', 'French') }}</option><option value="de">{{ tr('德语', 'German') }}</option>
-              </datalist>
-            </label>
+            <language-picker v-if="!settings.tagOnly" v-model="settings.language" :placeholder="language"></language-picker>
             <p v-if="ready && service.caps && !service.caps.offline_api && !settings.tagOnly" class="notice">
               {{ tr('当前服务未提供文件转写。', 'File transcription is unavailable.') }}
               <a v-if="service.caps.stream?.enabled" href="/web-ui/stream">{{ tr('转到实时转写', 'Try live transcription') }}</a>
             </p>
-            <label v-if="settings.tagOnly"><input type="checkbox" v-model="settings.tagScene"> {{ tr('包含场景时间线', 'Include scene timeline') }}</label>
+            <div class="field-title" v-if="settings.tagOnly">
+              <label><input type="checkbox" v-model="settings.tagScene"> {{ tr('包含场景时间线', 'Include scene timeline') }}</label>
+              <param-help field="with_scene" :label="tr('场景时间线', 'Scene timeline')"></param-help>
+            </div>
             <div v-if="!settings.tagOnly" class="segment-control">
-              <label class="spread" for="segment-length">{{ tr('分段时长（秒）', 'Segment length (s)') }}
+              <div class="spread">
+                <div class="field-title">
+                  <label for="segment-length">{{ tr('分段时长（秒）', 'Segment length (s)') }}</label>
+                  <param-help field="max_segment" :label="tr('分段时长', 'Segment length')"></param-help>
+                </div>
                 <input type="number" id="segment-length" name="max_segment" min="1" max="30" step="1"
                   :placeholder="srv.defaults.max_segment ?? tr('默认', 'Default')" :value="settings.adv.maxSegment"
                   @input="settings.adv.maxSegment = $event.target.value ? $event.target.valueAsNumber : null">
-              </label>
+              </div>
               <input type="range" min="1" max="30" step="1" :aria-label="tr('调节分段时长', 'Set segment length')"
                 :aria-valuetext="settings.adv.maxSegment == null ? tr('服务默认', 'Service default') : settings.adv.maxSegment + ' s'"
                 :class="{ unset: settings.adv.maxSegment == null && srv.defaults.max_segment == null }"
@@ -634,42 +647,57 @@ mountApp({
             <details id="advanced" v-if="!settings.tagOnly || (settings.tagScene && service.caps?.scene_presets?.length)">
               <summary>{{ tr('高级设置', 'Advanced settings') }}</summary>
               <template v-if="!settings.tagOnly">
-                <label v-for="[key, label, , canDisable] in toggles" :key="key" class="adv-field">
-                  {{ label }}
-                  <select v-model="settings.adv[key]" :name="key">
+                <div v-for="[key, label, , canDisable] in toggles" :key="key" class="adv-field">
+                  <div class="field-title">
+                    <label :for="key">{{ label }}</label>
+                    <param-help :field="({ withWords: 'with_words', withPunc: 'with_punc' })[key] || key" :label="label"></param-help>
+                  </div>
+                  <select v-model="settings.adv[key]" :name="key" :id="key">
                     <option :value="null">{{ tr('服务默认', 'Default') }}</option>
                     <option :value="true">{{ tr('开启', 'On') }}</option>
                     <option v-if="canDisable" :value="false">{{ tr('关闭', 'Off') }}</option>
                   </select>
-                </label>
+                </div>
                 <p v-if="!service.caps" class="note">{{ tr('连接后可按服务能力设置词时间、说话人分离和标点。', 'Connect to see available timestamps, speaker and punctuation settings.') }}</p>
                 <p v-else-if="!srv.canStrip" class="note">{{ srv.nativePunc === true ? tr('保留原生标点', 'Native punctuation stays') :
                   srv.nativePunc == null ? tr('原生标点未确认', 'Native punctuation unknown') : tr('未提供标点恢复', 'No punctuation restoration') }}</p>
-                <label v-if="current && identifyAllowed"><input type="checkbox" id="identify-speakers" v-model="settings.identifySpeakers">
-                  {{ tr('匹配声纹库，可能自动登记', 'Match voiceprints. May auto-enroll.') }}</label>
+                <div class="field-title" v-if="current && identifyAllowed">
+                  <label><input type="checkbox" id="identify-speakers" v-model="settings.identifySpeakers">
+                    {{ tr('匹配声纹库，可能自动登记', 'Match voiceprints. May auto-enroll.') }}</label>
+                  <param-help field="identify_speakers" :label="tr('匹配声纹库', 'Voiceprint lookup')"></param-help>
+                </div>
                 <template v-if="settings.identifySpeakers">
                   <p class="note">{{ service.policy?.speaker_auto_enroll === true ?
                     tr('服务开启了自动登记。', 'Automatic enrollment is on.') : service.policy?.speaker_auto_enroll === false ?
                     tr('服务已关闭自动登记。', 'Automatic enrollment is off.') :
                     tr('策略未知，匹配可能生成持久声纹记录。', 'Policy unknown. Matching may create persistent voiceprints.') }}</p>
-                  <label><input type="checkbox" id="speaker-id" v-model="settings.returnSpeakerId"> {{ tr('返回声纹 ID', 'Return voiceprint IDs') }}</label>
-                  <label class="adv-field">{{ tr('识别阈值', 'ID threshold') }} (0–1)
-                    <input type="number" min="0" max="1" step="any" name="speaker_id_threshold" :placeholder="srv.defaults.speaker_id_threshold"
-                      :value="settings.adv.idThreshold" @input="settings.adv.idThreshold = $event.target.value ? $event.target.valueAsNumber : null">
-                  </label>
-                  <label class="adv-field">{{ tr('区分余量', 'ID margin') }} (0–1)
-                    <input type="number" min="0" max="1" step="any" name="speaker_id_margin" :placeholder="srv.defaults.speaker_id_margin"
-                      :value="settings.adv.idMargin" @input="settings.adv.idMargin = $event.target.value ? $event.target.valueAsNumber : null">
-                  </label>
+                  <div class="field-title">
+                    <label><input type="checkbox" id="speaker-id" v-model="settings.returnSpeakerId"> {{ tr('返回声纹 ID', 'Return voiceprint IDs') }}</label>
+                    <param-help field="return_speaker_id" :label="tr('返回声纹 ID', 'Return voiceprint IDs')"></param-help>
+                  </div>
+                  <div class="adv-field" v-for="[key, name, label] in [
+                    ['idThreshold', 'speaker_id_threshold', tr('识别阈值', 'ID threshold')],
+                    ['idMargin', 'speaker_id_margin', tr('区分余量', 'ID margin')]
+                  ]" :key="key">
+                    <div class="field-title">
+                      <label :for="name">{{ label }} (0–1)</label>
+                      <param-help :field="name" :label="label"></param-help>
+                    </div>
+                    <input type="number" min="0" max="1" step="any" :name="name" :id="name" :placeholder="srv.defaults[name]"
+                      :value="settings.adv[key]" @input="settings.adv[key] = $event.target.value ? $event.target.valueAsNumber : null">
+                  </div>
                 </template>
               </template>
-              <label v-if="(settings.tagOnly ? settings.tagScene : srv.scene) && service.caps?.scene_presets?.length" class="adv-field">
-                {{ tr('场景分类预设', 'Scene preset') }}
-                <select v-model="settings.scenePreset">
+              <div v-if="(settings.tagOnly ? settings.tagScene : srv.scene) && service.caps?.scene_presets?.length" class="adv-field">
+                <div class="field-title">
+                  <label for="scene-preset">{{ tr('场景分类预设', 'Scene preset') }}</label>
+                  <param-help field="scene_preset" :label="tr('场景分类预设', 'Scene preset')"></param-help>
+                </div>
+                <select v-model="settings.scenePreset" id="scene-preset">
                   <option value="">{{ tr('服务默认', 'Default') }}</option>
                   <option v-for="preset in service.caps.scene_presets" :key="preset">{{ preset }}</option>
                 </select>
-              </label>
+              </div>
             </details>
             <p v-if="differences.length" class="note">{{ tr('本次指定', 'Overrides') }} · {{ differences.join(' · ') }}</p>
             <p v-if="!current" class="note">{{ tr('选择文件后可先试听，点击开始才会上传。', 'Preview files locally. Upload starts only when you submit.') }}</p>

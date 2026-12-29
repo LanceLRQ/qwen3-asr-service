@@ -77,6 +77,8 @@ export function useReaderWindow(rows) {
     // 显式定位时，内层滚动到末段仍可能落在浏览器可视区之外。播放跟随只滚动内层。
     if (scrollPage) {
       await nextTick()
+      // 先露出阅读器，避免未测量行的高度修正把命中句挤出外层工作区。
+      el.scrollIntoView({ block: 'nearest' })
       const target = el.querySelector('[data-index="' + index + '"] .line-text')
       target?.scrollIntoView({ block: 'nearest' })
       if (focus) target?.focus({ preventScroll: true })

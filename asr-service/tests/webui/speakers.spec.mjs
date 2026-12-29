@@ -44,14 +44,14 @@ function form(page) {
   const dialog = page.locator('main dialog')
   return { dialog, name: dialog.locator('[name=name]'), note: dialog.locator('[name=note]'),
     files: dialog.locator('[type=file]'), consent: dialog.locator('[name=consent]'),
-    submit: dialog.locator('[type=submit]'), cancel: dialog.locator('[type=button]') }
+    submit: dialog.locator('[type=submit]'), cancel: dialog.locator('.actions [type=button]') }
 }
 
 test('无凭据不取库和策略，授权后本地搜索与来源筛选，详情仅按用户选择读取', async ({ page, fixture }) => {
   const api = library(fixture)
   fixture.caps.task_history = { policy: true }
   api.respond = ({ path }) => path === '/v2/policy' && { json: {
-    speaker_auto_enroll: true, stream_speaker_auto_enroll: false, speaker_store_audio: true,
+    task_persistence: true, speaker_auto_enroll: true, stream_speaker_auto_enroll: false, speaker_store_audio: true,
   } }
   await page.goto(url + '/speakers')
   await expect(button(page, '配置 API Key')).toBeVisible()
@@ -71,7 +71,7 @@ test('无凭据不取库和策略，授权后本地搜索与来源筛选，详�
   await expect(speaker(page, 'alpha')).toHaveCount(0)
   await expect(speaker(page, 'beta')).toContainText('模板 0')
   await page.getByRole('combobox').selectOption('manual')
-  expect(api.calls.map(call => call.path)).toEqual([base, '/v2/policy'])
+  expect(api.calls.map(call => [call.path, call.auth])).toEqual([['/v2/policy', undefined], [base, 'Bearer ' + key]])
   const row = speaker(page, 'alpha')
   await button(row, '详情').click()
   await expect(row).toContainText('voice-v1')
@@ -79,8 +79,8 @@ test('无凭据不取库和策略，授权后本地搜索与来源筛选，详�
   await button(row, '收起').click()
   await button(page, '登记到库').click()
   await expect(form(page).dialog).toContainText('会保留登记和追加的音频')
-  expect(api.calls.map(call => call.path)).toEqual([base, '/v2/policy', base + '/alpha'])
-  expect(api.calls.every(call => call.auth === 'Bearer ' + key)).toBe(true)
+  expect(api.calls.map(call => call.path)).toEqual(['/v2/policy', base, base + '/alpha'])
+  expect(api.calls.slice(1).every(call => call.auth === 'Bearer ' + key)).toBe(true)
   expect(fixture.calls.filter(path => /worklet|recorder|stream\.js|\.wav|\/tasks|\/asr/.test(path))).toEqual([])
 })
 

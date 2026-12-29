@@ -11,6 +11,12 @@ Open `/web-ui` on the service your administrator provided, or [choose a deployme
 3. Set the purpose, language and segment length in **Settings** before or after you click **Choose audio**. Choosing **Service default** omits the corresponding field. Listen, review the upload and retention policy, then click **Transcribe**. A batch shares one set of options and uploads sequentially. Confirm permission to send the recording to this service and any upstream provider. Pausing further uploads leaves submitted tasks running.
 4. Drag the segment timeline to seek when audio and timing data are available. Click a sentence to play it. Use the edit button, double-click or press F2 to edit. Download the original or edited version as TXT, SRT or VTT. Batch export uses originals. Raw JSON may include filenames and identities. **Edits and local speaker names stay on this page. Download them before reloading or leaving.**
 
+On desktop, hover over the waveform logo and click to collapse or expand the sidebar. Files and settings scroll independently. On a phone, tap **Settings** to jump to the controls. Stop recording from the header.
+
+Use **Choose** beside **Language** to search 30 languages by Chinese or English name or by code. Select the default to clear a hint. The top menu changes the interface language only. Hover over, focus or tap **?** to see what a setting does, its range and limitations. Press Escape to dismiss.
+
+When you save a key, revisit the page or sync a device key, the UI checks `GET /v2/policy` on the same origin. It sends the key only after an anonymous request returns 401. A failed check leaves the previous key intact. Public services show **Key not required**. Older services without this endpoint show **Unverified**. Use **Verify key** under **API Key** to check again.
+
 If another tab changes or clears a remembered key while an upload is in progress or you have unsaved edits, the file page pauses new uploads. It keeps the original credentials for pending results. Wait for the upload to finish, note the task ID and download your edits before clicking **Apply key change**. Confirm any remaining uploads again after switching.
 
 Open **Service tasks** to see shared records available with your credentials. If submission returned no ID, check the list before resubmitting. With an ID, query the existing task. Leaving the page keeps submitted tasks running. Historical transcripts may lack playback audio. Deletion removes the archived record for everyone with access.

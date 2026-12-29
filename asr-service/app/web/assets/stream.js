@@ -1,4 +1,5 @@
 import './common.js'
+import { LanguagePicker, ParamHelp } from './parameters.js'
 import { newSession, streamControls } from './session.js'
 
 (function () {
@@ -166,6 +167,7 @@ import { newSession, streamControls } from './session.js'
   }
 
   const AppBody = {
+    components: { LanguagePicker, ParamHelp },
     setup() {
       const streamState = ref('idle');
       const busy = computed(() => streamState.value !== 'idle');
@@ -184,12 +186,12 @@ import { newSession, streamControls } from './session.js'
       const caps = computed(() => capParts.value?.capabilities || service.caps?.stream || {});
       const presets = computed(() => service.caps?.scene_presets || []);
       const settings = reactive({
-        language: '', scene_preset: '', identify_speakers: null, return_speaker_id: null,
+        language: '', scene_preset: '', wav_name: '', identify_speakers: null, return_speaker_id: null,
         noise_filter: null, diarize: null, with_words: null, with_punc: null,
       });
       function resetSettings() {
         for (const key of Object.keys(settings)) {
-          settings[key] = key === 'language' || key === 'scene_preset' ? '' : null;
+          settings[key] = ['language', 'scene_preset', 'wav_name'].includes(key) ? '' : null;
         }
       }
       const controls = computed(() => streamControls(caps.value, settings, presets.value));
@@ -745,14 +747,20 @@ import { newSession, streamControls } from './session.js'
         <div class="spread page-title">
           <h1>{{ tr('实时转写', 'Live transcription') }}</h1>
           <div class="actions">
-            <span v-if="enabled && caps.partial_results != null" class="note">{{ caps.partial_results ?
+            <span v-if="enabled && !busy && caps.partial_results != null" class="note">{{ caps.partial_results ?
               tr('边说边出字', 'Partial updates') : tr('停顿后出整句', 'Results after a pause') }}</span>
             <span class="status-pill" role="status" :class="streamState"><span class="dot"></span>{{ statusText }}</span>
+            <n-button v-if="busy" type="error" strong :id="source === 'mic' ? 'micStop' : 'fileStop'"
+              :disabled="streamState === 'stopping'" @click="stop">
+              <a-icon name="stop" size="15" style="margin-right:7px;"></a-icon>
+              {{ streamState === 'connecting' ? tr('取消', 'Cancel') : streamState === 'stopping' ?
+                tr('等待尾句…', 'Finalizing…') : t(source === 'mic' ? 'mic.stop' : 'file.stop') }}
+            </n-button>
           </div>
         </div>
         <div class="workspace live-studio" :class="{ recording: busy }">
           <div class="side-col">
-            <section class="input-panel">
+            <section class="input-panel" :class="source">
               <h2 class="panel-title"><a-icon name="mic" size="18"></a-icon>{{ t('panel.input') }}</h2>
               <div v-if="capWarning" class="spread reconnect" role="status">{{ capWarning }}
                 <button class="btn quiet" @click="refreshService"><a-icon name="refresh" size="14"></a-icon>{{ tr('重新检查', 'Check again') }}</button>
@@ -764,21 +772,22 @@ import { newSession, streamControls } from './session.js'
                     <p v-if="micIssue" class="note" role="alert">{{ micIssue }}</p>
                     <template v-else>
                       <div class="actions devices">
-                        <label class="device-select">{{ tr('输入设备', 'Input device') }}
+                        <div class="device-select">
+                          <div class="field-title">
+                            <label for="mic-device">{{ tr('输入设备', 'Input device') }}</label>
+                            <field-help field="device" :label="tr('输入设备', 'Input device')" :text="tr('默认使用系统麦克风。授权后可刷新列表选择具体设备。开始录音后需先停止才能切换。', 'Defaults to the system microphone. Refresh after granting permission. Stop recording before switching devices.')"></field-help>
+                          </div>
                           <select id="mic-device" class="field" v-model="deviceId" :disabled="busy">
                             <option value="">{{ tr('系统默认', 'System default') }}</option>
                             <option v-for="device in devices" :key="device.id" :value="device.id">{{ device.name }}</option>
                           </select>
-                        </label>
+                        </div>
                         <button id="mic-list" class="btn" :disabled="busy" @click="listDevices">{{ tr('刷新设备', 'Refresh devices') }}</button>
                       </div>
                       <p v-if="deviceNotice" class="note" role="status">{{ deviceNotice }}</p>
                     </template>
                     <n-button v-if="!busy" id="micStart" type="primary" size="large" block strong :disabled="!enabled || !!micIssue" @click="start">
                       <a-icon name="mic" size="15" style="margin-right:7px;"></a-icon>{{ finals.length ? tr('追加录音', 'Append recording') : t('mic.start') }}
-                    </n-button>
-                    <n-button v-else type="error" size="large" block strong id="micStop" :disabled="streamState === 'stopping'" @click="stop">
-                      <a-icon name="stop" size="15" style="margin-right:7px;"></a-icon>{{ streamState === 'connecting' ? tr('取消', 'Cancel') : streamState === 'stopping' ? tr('等待尾句…', 'Finalizing…') : t('mic.stop') }}
                     </n-button>
                     <n-text v-if="enabled && !busy" depth="3" style="font-size:13px;">{{ t('mic.hint') }}</n-text>
                   </n-space>
@@ -806,23 +815,14 @@ import { newSession, streamControls } from './session.js'
                     <p class="note">{{ tr('增强解码需联网从公共 CDN 下载 ffmpeg-wasm，失败后尝试原生解码。', 'Enhanced decoding downloads ffmpeg-wasm from a public CDN. If unavailable, the browser decoder will be used.') }}</p>
                     <div class="ff-opt">
                       <n-checkbox v-model:checked="useFfmpeg" size="small" :disabled="busy">{{ t('file.useFfmpeg') }}</n-checkbox>
-                      <n-popover trigger="hover" placement="top">
-                        <template #trigger><span class="info-dot"><a-icon name="info" size="15"></a-icon></span></template>
-                        <div class="ff-tip">{{ t('file.ffmpegTip') }}</div>
-                      </n-popover>
+                      <field-help field="ffmpeg" :label="tr('增强解码', 'Enhanced decoding')" :text="t('file.ffmpegTip')"></field-help>
                     </div>
                     <div class="ff-opt">
                       <n-checkbox v-model:checked="noThrottle" size="small">{{ t('file.noThrottle') }}</n-checkbox>
-                      <n-popover trigger="hover" placement="top">
-                        <template #trigger><span class="info-dot"><a-icon name="info" size="15"></a-icon></span></template>
-                        <div class="ff-tip">{{ t('file.longHint') }}</div>
-                      </n-popover>
+                      <field-help field="noThrottle" :label="tr('推流速度', 'Stream pacing')" :text="t('file.longHint')"></field-help>
                     </div>
                     <n-button v-if="!busy" type="primary" size="large" block strong id="fileStart" :disabled="!enabled || !streamFile" @click="start">
                       <a-icon name="play" size="15" style="margin-right:7px;"></a-icon>{{ finals.length ? tr('追加模拟推流', 'Append file stream') : t('file.start') }}
-                    </n-button>
-                    <n-button v-else type="error" size="large" block strong id="fileStop" :disabled="streamState === 'stopping'" @click="stop">
-                      <a-icon name="stop" size="15" style="margin-right:7px;"></a-icon>{{ streamState === 'connecting' ? tr('取消', 'Cancel') : streamState === 'stopping' ? tr('等待尾句…', 'Finalizing…') : t('file.stop') }}
                     </n-button>
                     <div v-if="ffLoading" class="ff-loading"><n-spin :size="14"></n-spin><span>{{ t('file.ffLoading') }}</span></div>
                     <n-progress v-if="fileProgress > 0" type="line" :percentage="fileProgress" :height="8" :border-radius="4" :show-indicator="false"></n-progress>
@@ -845,50 +845,73 @@ import { newSession, streamControls } from './session.js'
                   <a-icon name="refresh" size="14"></a-icon>{{ tr('重置', 'Reset') }}
                 </button>
               </div>
-              <label class="session-language" v-if="controls.language">{{ tr('语种提示', 'Language') }}
-                <input class="field" name="language" v-model="settings.language" :disabled="busy" :placeholder="t('input.langPlaceholder')">
-              </label>
-              <label v-if="controls.scenePreset" class="adv-field">
-                <span class="lbl">{{ t('scene.preset') }}</span>
-                <select class="btn" v-model="settings.scene_preset" name="scene_preset" :disabled="busy">
+              <language-picker class="session-language" v-if="controls.language" v-model="settings.language"
+                :placeholder="caps.languages_auto === false ? tr('服务默认', 'Service default') : t('input.langPlaceholder')" :disabled="busy"></language-picker>
+              <div v-if="controls.scenePreset" class="adv-field">
+                <div class="field-title">
+                  <label for="live-scene">{{ t('scene.preset') }}</label>
+                  <param-help field="scene_preset" :label="t('scene.preset')"></param-help>
+                </div>
+                <select class="btn" v-model="settings.scene_preset" id="live-scene" name="scene_preset" :disabled="busy">
                   <option value="">{{ tr('服务默认', 'Default') }}</option>
                   <option v-for="preset in presets" :key="preset" :value="preset">{{ ['balanced', 'live', 'music'].includes(preset) ? t('preset.' + preset) : preset }}</option>
                 </select>
-              </label>
+              </div>
               <template v-if="controls.identify">
-                <label class="adv-field"><span class="lbl">{{ t('input.identify') }}</span>
-                  <input type="checkbox" name="identify_speakers" v-model="settings.identify_speakers" :disabled="busy">
-                </label>
+                <div class="adv-field">
+                  <div class="field-title">
+                    <label for="live-identify">{{ t('input.identify') }}</label>
+                    <param-help field="identify_speakers" :label="t('input.identify')"></param-help>
+                  </div>
+                  <input type="checkbox" name="identify_speakers" id="live-identify" v-model="settings.identify_speakers" :disabled="busy">
+                </div>
                 <p v-if="settings.identify_speakers" class="note">
                   {{ service.policy?.stream_speaker_auto_enroll === true ? tr('实时自动登记已开启。', 'Live auto-enrollment is on.') :
                     service.policy?.stream_speaker_auto_enroll === false ? tr('实时自动登记已关闭。', 'Live auto-enrollment is off.') :
                     tr('策略未知，匹配可能生成持久声纹记录。', 'Policy unknown. Matching may create persistent voiceprints.') }}
                   <button v-if="service.caps?.task_history?.policy && !service.policy && !busy" class="btn quiet" @click="loadPolicy">{{ tr('查看策略', 'Check policy') }}</button>
                 </p>
-                <label class="adv-field" v-if="settings.identify_speakers"><span class="lbl">{{ t('input.returnId') }}</span>
-                  <input type="checkbox" name="return_speaker_id" v-model="settings.return_speaker_id" :disabled="busy">
-                </label>
+                <div class="adv-field" v-if="settings.identify_speakers">
+                  <div class="field-title">
+                    <label for="live-return">{{ t('input.returnId') }}</label>
+                    <param-help field="return_speaker_id" :label="t('input.returnId')"></param-help>
+                  </div>
+                  <input type="checkbox" name="return_speaker_id" id="live-return" v-model="settings.return_speaker_id" :disabled="busy">
+                </div>
               </template>
               <details class="session-advanced">
                 <summary>{{ t('adv.title') }}</summary>
                 <p class="adv-hint">{{ t('adv.hint') }}</p>
-                <label v-for="[key, label, canDisable] in controls.toggles" :key="key" class="adv-field">
-                  <span class="lbl">{{ t('adv.' + label) }}</span>
-                  <select class="btn" v-model="settings[key]" :name="key" :disabled="busy">
+                <div class="adv-field">
+                  <div class="field-title">
+                    <label for="live-name">{{ tr('会话名称', 'Session name') }}</label>
+                    <param-help field="wav_name" :label="tr('会话名称', 'Session name')"></param-help>
+                  </div>
+                  <input class="field" id="live-name" maxlength="64" v-model="settings.wav_name" name="wav_name" placeholder="stream" :disabled="busy">
+                </div>
+                <div v-for="[key, label, canDisable] in controls.toggles" :key="key" class="adv-field">
+                  <div class="field-title">
+                    <label :for="key">{{ t('adv.' + label) }}</label>
+                    <param-help :field="key" :label="t('adv.' + label)"></param-help>
+                  </div>
+                  <select class="btn" v-model="settings[key]" :name="key" :id="key" :disabled="busy">
                     <option :value="null">{{ tr('服务默认', 'Default') }}</option>
                     <option :value="true">{{ tr('开启', 'On') }}</option>
                     <option v-if="canDisable" :value="false">{{ tr('关闭', 'Off') }}</option>
                   </select>
-                </label>
+                </div>
                 <p v-if="caps.features?.punctuation?.native !== false" class="adv-hint">
                   {{ caps.features?.punctuation?.native ? tr('保留原生标点', 'Native punctuation stays') :
                     tr('原生标点未确认', 'Native punctuation unknown') }}
                 </p>
-                <label v-for="[key, label, min, max, step] in controls.numbers" :key="key" class="adv-field">
-                  <span class="lbl">{{ t('adv.' + label) }}<small>{{ min }} – {{ max }}</small></span>
-                  <n-input-number v-model:value="settings[key]" size="small" :min="min" :max="max" :step="step"
-                    clearable :placeholder="ph(key)" :disabled="busy" style="width:128px;"></n-input-number>
-                </label>
+                <div v-for="[key, label, min, max, step] in controls.numbers" :key="key" class="number-setting">
+                  <label class="adv-field">
+                    <span class="lbl">{{ t('adv.' + label) }}<small>{{ min }} – {{ max }}</small></span>
+                    <n-input-number v-model:value="settings[key]" size="small" :min="min" :max="max" :step="step"
+                      clearable :placeholder="ph(key)" :disabled="busy"></n-input-number>
+                  </label>
+                  <param-help :field="key" :label="t('adv.' + label)"></param-help>
+                </div>
               </details>
             </section>
 
@@ -909,6 +932,10 @@ import { newSession, streamControls } from './session.js'
                   </button>
                 </div>
                 <template v-else>
+                  <div class="field-title">
+                    <span>{{ tr('登记姓名', 'Enrollment name') }}</span>
+                    <field-help field="enroll-name" :label="tr('声纹登记', 'Voiceprint enrollment')" :text="tr('选择本场的说话人标签，输入 1–128 个字符的显示名。仅在本人同意后登记，此操作会持久保存声纹。', 'Choose a speaker label from this session and a display name of 1–128 characters. Enrollment stores a persistent voiceprint and requires consent.')"></field-help>
+                  </div>
                   <n-input :key="speaker.label" v-model:value="drafts[speaker.label]" :maxlength="128" :placeholder="t('spk.namePlaceholder')" :disabled="!!pendingLabel"></n-input>
                   <label class="adv-field"><span class="lbl">{{ t('spk.consent') }}</span>
                     <input type="checkbox" id="enroll-consent" v-model="consent" :disabled="!!pendingLabel">
@@ -1006,7 +1033,8 @@ import { newSession, streamControls } from './session.js'
                 <label class="actions">{{ tr('分场校对与导出', 'Review and export a session') }}
                   <select id="review-session" class="field" :value="reviewJob.local" @change="review(rounds.find(r => r.local === +$event.target.value))">
                     <option v-for="round in rounds" :key="round.local" :value="round.local">
-                      {{ tr('第 ' + round.local + ' 场', 'Session ' + round.local) }} · {{ round.data.finals.length }}
+                      {{ tr('第 ' + round.local + ' 场', 'Session ' + round.local) }}
+                      {{ round.options.wav_name === 'stream' ? '' : ' · ' + round.options.wav_name }} · {{ round.data.finals.length }}
                       {{ round.data.incomplete ? tr('（不完整）', '(incomplete)') : '' }}{{ round.dirty ? ' *' : '' }}
                     </option>
                   </select>

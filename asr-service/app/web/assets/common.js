@@ -38,7 +38,6 @@ window.AsrCommon = (function () {
   watch(locale, v => { document.documentElement.lang = v === 'zh' ? 'zh-CN' : 'en'; }, { immediate: true });
   /* 仅显式切换才落 localStorage——保留"从未选择过"状态供文档页按浏览器语言跳版本 */
   function setLang(v) { locale.value = v; localStorage.setItem('asr_lang', v); }
-  function toggleLang() { setLang(locale.value === 'zh' ? 'en' : 'zh'); }
   function langChosen() { return localStorage.getItem('asr_lang') != null; }
   /* 文案工厂：各页字典就近定义；t() 内读 locale.value，模板/computed 随切换自动重渲染。
    * 占位符 {0}/{1} 按位替换；缺词回退中文再回退 key（漏译可见、不报错）。 */
@@ -55,7 +54,7 @@ window.AsrCommon = (function () {
   const COMMON_M = {
     zh: {
       'nav.offline': '文件转写', 'nav.stream': '实时转写', 'nav.speakers': '说话人库', 'nav.api': 'API v2', 'nav.docs': '帮助与接入',
-      'key.hint': 'API Key（留空表示无需认证）',
+      'key.hint': '服务密钥（未启用鉴权时可留空）',
       'theme.auto': '主题：跟随系统', 'theme.light': '主题：浅色', 'theme.dark': '主题：深色',
       'lang.title': '切换语言 / Switch language',
       'svc.checking': '服务状态检测中…', 'svc.ready': '服务就绪', 'svc.notReady': '服务未就绪：', 'svc.unreachable': '服务不可达',
@@ -67,7 +66,7 @@ window.AsrCommon = (function () {
     },
     en: {
       'nav.offline': 'Transcribe', 'nav.stream': 'Live', 'nav.speakers': 'Speakers', 'nav.api': 'API v2', 'nav.docs': 'Help & API',
-      'key.hint': 'API Key (leave empty if auth is disabled)',
+      'key.hint': 'Service key (optional if access is public)',
       'theme.auto': 'Theme: system', 'theme.light': 'Theme: light', 'theme.dark': 'Theme: dark',
       'lang.title': '切换语言 / Switch language',
       'svc.checking': 'Checking service…', 'svc.ready': 'Service ready', 'svc.notReady': 'Service not ready: ', 'svc.unreachable': 'Service unreachable',
@@ -155,7 +154,33 @@ window.AsrCommon = (function () {
   function authHeaders() {
     return apiKey.value ? { Authorization: 'Bearer ' + apiKey.value } : {};
   }
-  function saveKey(value, remember) {
+  const keyState = ref('');
+  // /health 和 /capabilities 是公开的。只有先确认匿名请求被拒，才能判定服务验证过密钥。
+  // 草稿不走业务 request，避免 401 改变当前身份、暂停队列或重开对话框。
+  async function probeKey(value, signal) {
+    if (!service.caps) return { state: 'unavailable' };
+    if (service.caps.task_history?.policy !== true) return { state: 'unsupported' };
+    const get = headers => fetch('/v2/policy', {
+      headers, signal, redirect: 'error', cache: 'no-store', credentials: 'omit',
+    });
+    try {
+      let response = await get({});
+      const required = response.status === 401;
+      if (required) {
+        response = await get({ Authorization: 'Bearer ' + value });
+        if (response.status === 401) return { state: 'invalid' };
+      }
+      if (response.status === 403) return { state: 'forbidden' };
+      if (response.ok) {
+        const policy = await response.json();
+        if (typeof policy?.task_persistence === 'boolean') return { state: required ? 'verified' : 'public', policy };
+      }
+    } catch {
+      // 离线、超时、重定向和代理错误页都不能说明凭据无效。
+    }
+    return { state: 'unavailable' };
+  }
+  function saveKey(value, remember, result = {}) {
     const next = value.trim();
     const changed = !next || next !== apiKey.value || service.auth === 'denied';
     if (changed && !allowKeyChange(false)) return;
@@ -183,6 +208,8 @@ window.AsrCommon = (function () {
       service.credentialChange++;
     }
     service.auth = 'unknown';
+    keyState.value = result.state || '';
+    if (result.policy) service.policy = result.policy;
     keyDialog.value?.close();
   }
   function openKey() {
@@ -191,6 +218,7 @@ window.AsrCommon = (function () {
   function reportAuth(status) {
     if (status === 401) {
       service.auth = 'denied';
+      keyState.value = apiKey.value ? 'invalid' : '';
       openKey();
     } else if (status >= 200 && status < 300) service.auth = 'ok';
   }
@@ -218,7 +246,7 @@ window.AsrCommon = (function () {
   }
 
   let checking;
-  // 部署策略只在用户打开相关面板时读取，公共能力探测不带凭据。
+  // 面板可复用当前密钥验证时取回的策略。公共能力探测始终不带凭据。
   let policyRequest;
   async function loadPolicy() {
     if (service.caps?.task_history?.policy !== true || service.policy || service.policyLoading) return;
@@ -267,7 +295,7 @@ window.AsrCommon = (function () {
 
   /* —— 内联 SVG 图标（feather 风格 stroke 路径，'|' 分隔多条 path）—— */
   const ICONS = {
-    panel: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z|M9 4v16',
+    panel: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z|M9 4v16|M16 9l-3 3 3 3',
     offline: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z|M14 2v6h6|M8 14v1m3-4v7m3-5v3m3-2v1',
     speakers: 'M15 21v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2|M12 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0z|M16 4a3 3 0 0 1 0 6m2 5a5 5 0 0 1 4 5v1',
     docs: 'M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1z|M12 6v14',
@@ -288,6 +316,7 @@ window.AsrCommon = (function () {
     mic: 'M12 2a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V5a3 3 0 0 1 3-3z|M19 11a7 7 0 0 1-14 0|M12 18v4|M8 22h8',
     file: 'M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z|M13 2v7h7',
     doc: 'M4 6h16|M4 12h16|M4 18h10',
+    check: 'M4 12l5 5L20 6',
     list: 'M8 6h13|M8 12h13|M8 18h13|M3.5 6h.01|M3.5 12h.01|M3.5 18h.01',
     refresh: 'M23 4v6h-6|M20.49 15a9 9 0 1 1-2.12-9.36L23 10',
     key: 'M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4',
@@ -346,6 +375,69 @@ window.AsrCommon = (function () {
       </details>`,
   };
 
+  // 浮层按视口定位，保持在原对话框内，避免跨滚动列裁剪或被模态层遮挡。
+  let closeHelp;
+  const FieldHelp = {
+    props: { field: String, label: String, text: String },
+    setup() {
+      const trigger = ref(null), tip = ref(null);
+      let pinned = false, leaveTimer, anchor;
+      function close() {
+        clearTimeout(leaveTimer);
+        pinned = false;
+        if (closeHelp === close) closeHelp = null;
+        if (tip.value) tip.value.hidden = true;
+        document.removeEventListener('keydown', dismiss);
+        document.removeEventListener('pointerdown', dismiss);
+        document.removeEventListener('scroll', dismiss, true);
+        window.removeEventListener('resize', close);
+      }
+      function dismiss(event) {
+        if (event.type === 'scroll' && trigger.value.getBoundingClientRect().top === anchor) return;
+        if (event.type === 'keydown') {
+          if (event.key !== 'Escape') return;
+          event.preventDefault();
+        } else if (trigger.value.contains(event.target) || tip.value.contains(event.target)) return;
+        close();
+      }
+      function show() {
+        clearTimeout(leaveTimer);
+        if (closeHelp !== close) closeHelp?.();
+        closeHelp = close;
+        const box = trigger.value.getBoundingClientRect();
+        anchor = box.top;
+        const el = tip.value;
+        el.hidden = false;
+        const left = Math.min(box.left, innerWidth - el.offsetWidth - 12);
+        const above = box.top - el.offsetHeight - 6;
+        el.style.left = Math.max(12, left) + 'px';
+        el.style.top = Math.max(8, above >= 8 ? above : Math.min(box.bottom + 6, innerHeight - el.offsetHeight - 8)) + 'px';
+        document.addEventListener('keydown', dismiss);
+        document.addEventListener('pointerdown', dismiss);
+        document.addEventListener('scroll', dismiss, true);
+        window.addEventListener('resize', close);
+      }
+      function leave() {
+        if (!pinned && document.activeElement !== trigger.value) leaveTimer = setTimeout(close, 160);
+      }
+      function toggle() {
+        if (pinned) return close();
+        pinned = true;
+        show();
+      }
+      Vue.onBeforeUnmount(close);
+      return { tr, trigger, tip, show, leave, close, toggle };
+    },
+    template: `
+      <span class="field-help" @pointerenter="$event.pointerType === 'mouse' && show()" @pointerleave="leave">
+        <button ref="trigger" type="button" :aria-label="label + tr('说明', ' help')" :aria-describedby="'tip-' + field"
+          :data-help="field" @click.prevent="toggle" @focus="show" @blur="close">
+          <span aria-hidden="true">?</span>
+        </button>
+        <span ref="tip" role="tooltip" :id="'tip-' + field" hidden><strong>{{ label }}</strong>{{ text }}</span>
+      </span>`,
+  };
+
   const AppBar = {
     setup() {
       const draft = ref(apiKey.value);
@@ -357,15 +449,75 @@ window.AsrCommon = (function () {
         themeMode.value = order[(order.indexOf(themeMode.value) + 1) % order.length];
         localStorage.setItem('asr_theme', themeMode.value);
       }
+      const draftState = ref('');
+      const keyMessage = state => ({
+        checking: tr('正在验证…', 'Checking…'),
+        verified: tr('密钥已验证', 'Key verified'),
+        invalid: tr('密钥无效', 'Invalid key'),
+        public: tr('无需密钥', 'Key not required'),
+        forbidden: tr('访问被拒绝', 'Access denied'),
+        unavailable: tr('暂时无法验证', 'Cannot verify now'),
+        unsupported: tr('未验证', 'Unverified'),
+      })[state];
+      let draftCheck;
+      function cancelCheck() {
+        draftCheck?.abort();
+        draftCheck = null;
+        draftState.value = '';
+      }
       function resetDraft() {
+        cancelCheck();
         draft.value = apiKey.value;
         rememberKey.value = isRemembered();
       }
+      watch(draft, cancelCheck, { flush: 'sync' });
       watch(() => service.credentialChange, () => {
         service.failures.length = 0;
+        keyState.value = '';
         resetDraft();
       }, { flush: 'sync' });
-      const compact = ref(false);
+      // 首次加载、设备密钥跨页同步和重新连接都要复验。保存时已验证的结果可直接复用。
+      watch([() => service.checking, () => service.credentialChange], async ([busy], _, cleanup) => {
+        if (busy) { keyState.value = ''; return; }
+        if (!apiKey.value || keyState.value) return;
+        const check = new AbortController();
+        const timer = setTimeout(() => check.abort(), 8000);
+        let current = true;
+        cleanup(() => { current = false; check.abort(); });
+        keyState.value = 'checking';
+        const result = await probeKey(apiKey.value, check.signal);
+        clearTimeout(timer);
+        if (!current || keyState.value !== 'checking') return;
+        keyState.value = result.state;
+        if (result.policy) service.policy = result.policy;
+      });
+      async function verify(save = false) {
+        const value = draft.value.trim();
+        if (!value) return saveKey('', false);
+        cancelCheck();
+        const check = draftCheck = new AbortController();
+        draftState.value = 'checking';
+        const timer = setTimeout(() => check.abort(), 8000);
+        const result = await probeKey(value, check.signal);
+        clearTimeout(timer);
+        if (draftState.value !== 'checking' || check !== draftCheck || !keyDialog.value.open) return;
+        draftState.value = result.state;
+        if (value === apiKey.value) keyState.value = result.state;
+        if (save && ['verified', 'public', 'unsupported'].includes(result.state)) saveKey(value, rememberKey.value, result);
+      }
+      function migrate() {
+        draft.value = localStorage.getItem('asr_api_key') || '';
+        rememberKey.value = false;
+        verify(true);
+      }
+      const compact = ref(localStorage.getItem('asr_sidebar') === 'collapsed');
+      watch(compact, value => localStorage.setItem('asr_sidebar', value ? 'collapsed' : 'open'));
+      const languageOpen = ref(false);
+      const languageButton = ref(null);
+      function closeLanguage() {
+        languageOpen.value = false;
+        languageButton.value.focus();
+      }
       const version = document.documentElement.dataset.webVersion;
       const menu = ref(false);
       const menuButton = ref(null);
@@ -383,16 +535,18 @@ window.AsrCommon = (function () {
       const svcClass = computed(() => service.checking ? '' : ready.value ? 'ok' : service.health ? 'warn' : 'off');
       const status = computed(() => service.checking ? ct('svc.checking') : ready.value ? ct('svc.ready') :
         service.health ? tr('服务未就绪', 'Service not ready') : ct('svc.unreachable'));
-      const auth = computed(() => service.auth === 'denied' ? tr('需要有效密钥', 'Valid key required') :
+      const auth = computed(() => keyMessage(keyState.value) || (service.auth === 'denied' ? tr('需要有效密钥', 'Valid key required') :
         service.auth === 'ok' ? tr('业务请求已获准', 'Request accepted') :
-        apiKey.value ? tr('已填写，尚未验证', 'Key not verified') : tr('尚未验证', 'Not checked'));
+        apiKey.value ? tr('已填写，尚未验证', 'Key not verified') : tr('尚未验证', 'Not checked')));
+      const shownState = computed(() => draftState.value || (draft.value === apiKey.value ? keyState.value : ''));
       const features = computed(() => {
         const c = service.caps;
         if (!c) return [];
         const available = value => value === true ? tr('可用', 'Available') :
           value === false ? tr('当前服务未提供', 'Not offered') : tr('未确认', 'Unknown');
         return [
-          [tr('要求 API Key', 'Key required'), service.auth === 'denied' ? tr('是', 'Yes') :
+          [tr('要求 API Key', 'Key required'), keyState.value === 'public' ? tr('否', 'No') :
+            ['verified', 'invalid'].includes(keyState.value) || service.auth === 'denied' ? tr('是', 'Yes') :
             service.auth === 'ok' && !apiKey.value ? tr('本次无需', 'No, for last request') : tr('未确认', 'Unknown')],
           [ct('nav.offline'), available(c.offline_api)],
           [tr('词时间', 'Word timestamps'), available(c.word_timestamps)],
@@ -417,9 +571,9 @@ window.AsrCommon = (function () {
         refreshService();
         if (legacy.value) openKey();
       });
-      return { tr, t: ct, locale, features, compact, version, menu, menuButton, collapse, toggleLang, active, links, cycleTheme, themeIcon, themeLabel,
+      return { tr, t: ct, locale, features, compact, version, menu, menuButton, collapse, setLang, languageOpen, languageButton, closeLanguage, active, links, cycleTheme, themeIcon, themeLabel,
         keyDialog, apiKey, openKey, draft, remember: rememberKey, resetDraft, legacy, saveKey,
-        migrate: () => saveKey(localStorage.getItem('asr_api_key') || '', false),
+        migrate, verify, keyState, keyMessage, draftState, shownState,
         statusDialog, status, auth, svcClass, service, refreshService, rows };
     },
     template: `
@@ -428,9 +582,13 @@ window.AsrCommon = (function () {
                 :aria-label="tr('导航菜单', 'Navigation menu')" @click="menu = !menu">
           <a-icon :name="menu ? 'close' : 'menu'" size="21"></a-icon>
         </button>
-        <a class="brand" href="/web-ui" aria-label="Qwen3-ASR">
-          <a-icon name="logo" size="26"></a-icon><span>Qwen3-ASR</span>
-        </a>
+        <div class="brand">
+          <button class="iconbtn rail-toggle" :title="compact ? tr('展开侧栏', 'Expand sidebar') : tr('收起侧栏', 'Collapse sidebar')"
+            :aria-label="tr('切换侧栏', 'Toggle sidebar')" aria-controls="main-nav" :aria-expanded="!compact" @click="compact = !compact">
+            <a-icon name="logo" size="26"></a-icon><a-icon name="panel" size="22"></a-icon>
+          </button>
+          <a href="/web-ui" aria-label="Qwen3-ASR"><a-icon name="logo" size="26"></a-icon><span>Qwen3-ASR</span></a>
+        </div>
         <nav id="main-nav" @click="menu = false" class="appnav" :class="{ expanded: menu }" :aria-label="tr('主导航', 'Main navigation')">
           <span class="nav-caption">{{ tr('工作台', 'Workspace') }}</span>
           <a v-for="(href, id) in links" :key="id" :href="href" :class="{ active: id === active }" :title="t('nav.' + id)"
@@ -440,8 +598,6 @@ window.AsrCommon = (function () {
           <span class="nav-version">WebUI · {{ version }}</span>
         </nav>
         <div class="section-path">
-          <button class="iconbtn" :title="tr('切换侧栏', 'Toggle sidebar')" :aria-label="tr('切换侧栏', 'Toggle sidebar')"
-            aria-controls="main-nav" :aria-expanded="!compact" @click="compact = !compact"><a-icon name="panel" size="18"></a-icon></button>
           <span>{{ t('nav.' + active) }}</span>
         </div>
         <div class="appbar-right">
@@ -449,9 +605,25 @@ window.AsrCommon = (function () {
                   @click="statusDialog.showModal()">
             <span class="svc-badge"></span><span class="status-label">{{ status }}</span><a-icon name="chev" size="14"></a-icon>
           </button>
-          <button class="iconbtn" :class="{ 'has-key': apiKey }" title="API Key" aria-label="API Key" @click="openKey">
-            <a-icon name="key"></a-icon></button>
-          <button class="iconbtn lang-btn" :title="t('lang.title')" @click="toggleLang">{{ locale === 'zh' ? '中' : 'EN' }}</button>
+          <button class="iconbtn key-button" :class="{ 'has-key': apiKey }" :data-state="keyState" :title="'API Key · ' + auth" aria-label="API Key" aria-describedby="key-status" @click="openKey">
+            <a-icon name="key"></a-icon>
+            <a-icon v-if="keyState" class="key-mark" :name="keyState === 'verified' ? 'check' :
+              keyState === 'invalid' || keyState === 'forbidden' ? 'close' : 'info'" size="12"></a-icon>
+            <span id="key-status" aria-live="polite">{{ keyMessage(keyState) }}</span>
+          </button>
+          <div class="language-menu" @keydown.esc.stop="closeLanguage"
+               @focusout="!$event.currentTarget.contains($event.relatedTarget) && (languageOpen = false)">
+            <button class="iconbtn lang-btn" ref="languageButton" :title="t('lang.title')" :aria-label="t('lang.title')"
+              :aria-expanded="languageOpen" aria-controls="ui-languages" @click="languageOpen = !languageOpen">
+              {{ locale === 'zh' ? '中' : 'EN' }}<a-icon name="chev" size="12"></a-icon>
+            </button>
+            <div v-show="languageOpen" id="ui-languages">
+              <button v-for="(label, code) in { zh: '简体中文', en: 'English' }" :key="code" :lang="code"
+                :aria-pressed="locale === code" @click="setLang(code); closeLanguage()">
+                {{ label }}<a-icon v-if="locale === code" name="check"></a-icon>
+              </button>
+            </div>
+          </div>
           <button class="iconbtn" :title="themeLabel" :aria-label="themeLabel" @click="cycleTheme"><a-icon :name="themeIcon"></a-icon></button>
         </div>
         <dialog ref="statusDialog" class="sheet" aria-labelledby="service-title">
@@ -471,15 +643,27 @@ window.AsrCommon = (function () {
           </div>
         </dialog>
         <dialog ref="keyDialog" class="sheet" aria-labelledby="key-title" @close="resetDraft">
-          <form @submit.prevent="saveKey(draft, remember)" autocomplete="off">
+          <form @submit.prevent="verify(true)" autocomplete="off">
             <h2 id="key-title">API Key</h2>
-            <p role="status">{{ auth }}</p>
             <template v-if="legacy">
               <p>{{ tr('发现旧版保存的密钥。可移入当前标签页，或清除旧值。', 'An older key is stored. Move it to this tab or clear it.') }}</p>
               <button type="button" class="btn" @click="migrate">{{ tr('移到本标签页', 'Move to this tab') }}</button>
             </template>
             <label for="access-key">{{ t('key.hint') }}</label>
-            <input id="access-key" v-model="draft" type="password" autocomplete="off" autofocus>
+            <div class="verify-line">
+              <input id="access-key" v-model="draft" type="password" autocomplete="off" autofocus aria-describedby="key-feedback"
+                :aria-invalid="shownState === 'invalid'">
+              <button type="button" class="btn" @click="verify()" :disabled="!draft.trim() || service.checking || draftState === 'checking'">
+                {{ tr('验证密钥', 'Verify key') }}</button>
+            </div>
+            <p role="status" id="key-feedback" :data-state="shownState">
+              {{ keyMessage(shownState) || (draft === apiKey ? auth : tr('保存时自动验证', 'Checked when you save')) }}
+              <span v-if="shownState === 'invalid'">{{ tr('，请检查后重试。', '· Check the value and try again.') }}</span>
+              <span v-if="shownState === 'public'">{{ tr('，此服务允许匿名访问，无法判断密钥是否正确。', '· Anonymous access is enabled. Key validity is unknown.') }}</span>
+              <span v-if="shownState === 'unsupported'">{{ tr('，当前服务未提供验证接口。', '· This service has no verification endpoint.') }}</span>
+              <span v-if="shownState === 'forbidden'">{{ tr('，请核对服务访问权限。', '· Check service permissions.') }}</span>
+              <span v-if="shownState === 'unavailable'">{{ tr('，请检查连接后重试。', '· Check the connection and retry.') }}</span>
+            </p>
             <p class="note">{{ tr('任务按当前站点隔离。更换同域代理后端前，请清除密钥和本页任务记录。', 'Tasks belong to this site. Clear the key and tab history before switching a proxy to another service.') }}</p>
             <p v-if="service.keyBlocked" role="alert">{{ tr('请等当前上传返回，再更新密钥。', 'Wait for the current upload before changing keys.') }}</p>
             <label><input v-model="remember" type="checkbox"> {{ tr('在此设备记住密钥', 'Remember on this device') }}</label>
@@ -488,7 +672,7 @@ window.AsrCommon = (function () {
             <div class="actions">
               <button type="button" class="btn" @click="saveKey('', false)">{{ tr('清除', 'Clear') }}</button>
               <button type="button" class="btn" @click="keyDialog.close()">{{ tr('关闭', 'Close') }}</button>
-              <button class="btn primary" type="submit">{{ tr('保存', 'Save') }}</button>
+              <button class="btn primary" type="submit" :disabled="service.checking || draftState === 'checking'">{{ tr('保存', 'Save') }}</button>
             </div>
           </form>
         </dialog>
@@ -524,6 +708,7 @@ window.AsrCommon = (function () {
     });
     app.use(naive);
     app.component('a-icon', AIcon);
+    app.component('field-help', FieldHelp);
     app.component('app-bar', AppBar);
     app.component('tool-panel', ToolPanel);
     app.mount('#app');
@@ -531,5 +716,5 @@ window.AsrCommon = (function () {
   }
 
   return { docLink, recordFailure, fmtTime, fmtMs, fmtDate, fmtBytes, spkIdx, apiKey, authHeaders, mountApp, tr,
-    service, ready, refreshService, openKey, syncStoredKey, reportAuth, request, loadPolicy, locale, setLang, toggleLang, langChosen, makeT };
+    service, ready, refreshService, openKey, syncStoredKey, reportAuth, request, loadPolicy, locale, setLang, langChosen, makeT };
 })();

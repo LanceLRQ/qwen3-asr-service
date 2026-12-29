@@ -30,7 +30,7 @@ def mount_web(app: FastAPI, repo_root: Path) -> bool:
 
     # 文件页单独缺失时仍可直接访问实时、声纹和帮助页面。
     for path in (TEMPLATES["index"], ASSETS_DIR / "offline.js",
-                 ASSETS_DIR / "tasks.js", ASSETS_DIR / "capabilities.js"):
+                 ASSETS_DIR / "tasks.js", ASSETS_DIR / "capabilities.js", ASSETS_DIR / "parameters.js"):
         if not path.is_file():
             logger.warning("缺少 Web UI 文件页资源 %s，根路径不跳转", path)
             return False

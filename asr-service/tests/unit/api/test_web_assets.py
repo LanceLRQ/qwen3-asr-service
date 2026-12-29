@@ -9,7 +9,7 @@ from app.web.standalone import create_app
 
 VENDOR_FILES = ["vue-3.5.35.global.prod.js", "naive-ui-2.44.1.prod.js"]
 PAGE_SCRIPTS = ["common.js", "offline.js", "stream.js", "speakers.js", "docs.js", "pcm-worklet.js",
-                "transcript.js", "diagnostics.js", "examples.js", "bundle.js"]
+                "transcript.js", "diagnostics.js", "examples.js", "bundle.js", "parameters.js"]
 
 
 @pytest.fixture(scope="module")

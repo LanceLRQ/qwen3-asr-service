@@ -59,7 +59,7 @@ for (const [page, entry] of Object.entries({ index: 'offline', stream: 'stream',
   for (const [, file] of html.matchAll(/src="\/web-ui\/assets\/([^/"]+\.js)"/g)) collect(file)
   assert(seen.has(entry + '.js'), page + ' must load its own entry')
   for (const file of seen) {
-    assert(['common.js', 'capabilities.js', entry + '.js', ...(page === 'index' ? ['tasks.js'] : page === 'stream' ? ['session.js'] : [])].includes(file),
+    assert(['common.js', 'capabilities.js', entry + '.js', ...(page === 'index' ? ['tasks.js', 'parameters.js'] : page === 'stream' ? ['session.js', 'parameters.js'] : [])].includes(file),
       page + ' eagerly loads ' + file)
   }
 }

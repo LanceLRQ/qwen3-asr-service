@@ -6,7 +6,7 @@ export function streamControls(caps, settings, presets) {
   const identify = speaker_labels && speaker_identification && settings.diarize !== false
   const toggles = []
   const numbers = []
-  const options = { type: 'start', audio_fs: 16000, wav_name: 'stream' }
+  const options = { type: 'start', audio_fs: 16000, wav_name: settings.wav_name?.trim() || 'stream' }
   if (language && settings.language.trim() && settings.language.trim() !== 'auto') {
     options.language = settings.language.trim()
   }

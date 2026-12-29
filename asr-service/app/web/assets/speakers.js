@@ -354,13 +354,17 @@ mountApp({
           <p v-if="draft.kind === 'drop'" class="notice">{{ tr('将永久删除这条模板，说话人仍保留在库中。', 'Permanently remove this template. The speaker will remain in the library.') }}</p>
           <p v-if="draft.kind === 'edit'" class="note">{{ tr('修改库中信息，适用于后续匹配。', 'Library changes apply to future matches.') }}</p>
           <template v-if="draft.kind === 'enroll' || draft.kind === 'edit'">
-            <label>{{ tr('姓名', 'Name') }}
-              <input class="field" style="width:100%" name="name" maxlength="64" v-model="draft.name" required :disabled="!!draft.pending"
-                     @input="draft.consent = false; draft.files = []">
-            </label>
-            <label>{{ tr('备注（可选）', 'Note (optional)') }}
-              <input class="field" style="width:100%" name="note" maxlength="200" v-model="draft.note" :disabled="!!draft.pending" @input="draft.consent = false">
-            </label>
+            <div class="field-title">
+              <label for="speaker-name">{{ tr('姓名', 'Name') }}</label>
+              <field-help field="speaker-name" :label="tr('姓名', 'Name')" :text="tr('输入 1–64 个字符的显示名。登记时修改姓名会清空录音和授权，请核对后重新选择。', 'Use a display name of 1–64 characters. Changing it during enrollment clears selected recordings and consent.')"></field-help>
+            </div>
+            <input id="speaker-name" class="field" style="width:100%" name="name" maxlength="64" v-model="draft.name" required :disabled="!!draft.pending"
+                   @input="draft.consent = false; draft.files = []">
+            <div class="field-title">
+              <label for="speaker-note">{{ tr('备注（可选）', 'Note (optional)') }}</label>
+              <field-help field="speaker-note" :label="tr('备注', 'Note')" :text="tr('最多 200 个字符，方便在库内搜索。备注会随声纹记录保存，请避免填写敏感信息。', 'Up to 200 characters to help search the library. Stored with the speaker record. Avoid sensitive details.')"></field-help>
+            </div>
+            <input id="speaker-note" class="field" style="width:100%" name="note" maxlength="200" v-model="draft.note" :disabled="!!draft.pending" @input="draft.consent = false">
           </template>
           <template v-if="draft.upload">
             <p class="note">{{ tr('请提供同一人的清晰录音，每份都要有足够的人声。服务会检查时长、人数和格式。', 'Use clear recordings of one person. The service checks speech duration, speaker count and format.') }}</p>

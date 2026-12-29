@@ -100,7 +100,9 @@ def check(browser, origin, stream, handshake, enabled=True, noise=None):
         expect(page.locator(".adv-field").filter(has_text="断句尾静音")).to_be_visible()
     else:
         expect(identify).to_be_hidden()
-        expect(page.locator(".session-advanced .adv-field")).to_have_count(0)
+        # 会话名是 v2 通用字段，其他参数必须由握手能力明确启用。
+        expect(page.locator(".session-advanced .adv-field")).to_have_count(1)
+        expect(page.locator(".session-advanced [name]")).to_have_attribute("name", "wav_name")
     if noise is not None:
         gate = page.locator("[name=noise_filter]")
         gate.select_option(label="开启")

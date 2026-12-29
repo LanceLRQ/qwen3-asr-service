@@ -270,6 +270,8 @@ export default {
               <option v-for="rate in [0.5, 0.75, 1, 1.25, 1.5, 2]" :key="rate" :value="rate">{{ rate }}×</option>
             </select>
           </label>
+          <field-help v-if="src" field="speed" :label="tr('回听倍速', 'Playback speed')"
+            :text="tr('0.5× 到 2×，默认 1×。只改变回听速度，稿件时间和字幕导出不变。开启跟随播放可自动定位到当前句。', '0.5× to 2×, default 1×. Speed affects playback only. Transcript and subtitle times stay unchanged. Enable following to track the current line.')"></field-help>
           <template v-if="src && hasTime">
             <button class="btn" :aria-pressed="following" @click="following ? manualScroll() : follow()">
               {{ following ? tr('跟随播放', 'Following') : tr('回到当前句', 'Follow playback') }}</button>
@@ -379,6 +381,8 @@ export default {
             <option value="original">{{ tr('原稿', 'Original') }}</option>
             <option value="edited">{{ tr('校对稿', 'Edited') }}</option>
           </select>
+          <field-help v-if="changed" field="export-version" :label="tr('导出版本', 'Export version')"
+            :text="tr('原稿使用识别结果，校对稿包含本页的文本修改和说话人改名。此选项影响复制和文本、字幕下载，原始 JSON 始终保留服务返回值。', 'Original uses the recognition result. Edited includes your text and speaker changes. This affects copies, text and subtitles. Raw JSON always retains the service response.')"></field-help>
           <template v-if="rows.length || doc.events.length">
             <button class="btn primary" data-export="copy" :disabled="exporting" @click="deliver('copy')">
               {{ rows.length ? tr('复制全文', 'Copy text') : tr('复制事件', 'Copy events') }}</button>
