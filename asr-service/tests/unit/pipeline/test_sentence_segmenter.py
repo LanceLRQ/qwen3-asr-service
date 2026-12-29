@@ -57,6 +57,16 @@ def test_long_word_gap_inside_chunk_splits():
     assert [s["text"] for s in segs] == ["前半", "后半"]
 
 
+def test_long_pause_keeps_s5_sentence_spacing():
+    # S5 长音频的长停顿处不保留单独的空白，短停顿处保留原有空格。
+    chunk = {"start": 0, "end": 4, "text": "First. Second. Third.",
+             "words": [_w("First", .1, .6), _w("Second", 1.6, 2), _w("Third", 2.2, 3)]}
+    parts = []
+    segments = segment_sentences([chunk], transcript_parts=parts)
+    assert [s["text"] for s in segments] == ["First.", "Second.", " Third."]
+    assert "".join(parts) == "First.Second. Third."
+
+
 def test_short_gap_does_not_split():
     chunks = [{"start": 0.0, "end": 2.0, "text": "前半"},
               {"start": 2.1, "end": 4.0, "text": "后半"}]   # gap 0.1s < 0.8，无标点
@@ -256,3 +266,15 @@ def test_english_single_letter_sentence_end_splits():
     # 修复 #6：真实单字母句末（Plan A.）应正常切句
     segs = segment_sentences([{"start": 0.0, "end": 4.0, "text": "Plan A. Then go."}])
     assert [s["text"] for s in segs] == ["Plan A.", " Then go."]
+
+
+def test_adjacent_chunks_keep_partial_alignment_local():
+    chunks = [
+        {"text": "你好", "start": 0.0, "end": 1.0,
+         "words": [{"text": "你好", "start": 0.0, "end": 1.0}]},
+        {"text": "世界", "start": 1.0, "end": 2.0},
+    ]
+    segments = segment_sentences(chunks)
+    assert [s["text"] for s in segments] == ["你好", "世界"]
+    assert segments[0]["words"] == chunks[0]["words"]
+    assert "words" not in segments[1]

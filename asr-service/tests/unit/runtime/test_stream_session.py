@@ -4,13 +4,13 @@
 时间戳偏移、对齐 words、标点、长句兜底、flush 末句，以及 backend 并发准入与 AudioBuffer。
 """
 import asyncio
-import types
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 
+from app.engines.asr_result import ASRResult, BackendCapabilities, WordTime
 from app.engines.vad_engine import VADEngine
 from app.runtime.stream_session import StreamSession, VadOfflineBackend, AudioBuffer
 
@@ -23,12 +23,18 @@ class FakeSVAD:
         self.final_events = final_events or []
         self.calls = 0
 
-    def new_cache(self):
-        return {}
+    source = "test"
 
-    def process_chunk(self, arr, cache, is_final, max_end_silence_ms=None):
-        if is_final:
-            return list(self.final_events)
+    def create_session(self, **kwargs):
+        return self
+
+    def close(self):
+        pass
+
+    def flush(self):
+        return list(self.final_events)
+
+    def feed(self, arr):
         ev = self.events_by_call.get(self.calls, [])
         self.calls += 1
         return list(ev)
@@ -44,7 +50,7 @@ def _make_session(svad, *, enable_words=False, punc=None, max_segment_sec=30,
                   asr_result=None, speaker=None, speaker_service=None,
                   identify=False):
     asr = MagicMock()
-    asr.transcribe_array.return_value = asr_result or [types.SimpleNamespace(text="hi")]
+    asr.transcribe_array.return_value = asr_result or ASRResult("hi")
     executor = ThreadPoolExecutor(max_workers=2)
     sem = asyncio.Semaphore(1)
     s = StreamSession("sid", svad, asr, punc, executor, sem,
@@ -120,10 +126,10 @@ async def test_flush_emits_pending_segment():
 
 
 async def test_words_attached_when_enabled():
-    word = types.SimpleNamespace(text="a", start_time=0.1, end_time=0.5)
-    item = types.SimpleNamespace(text="a", time_stamps=types.SimpleNamespace(items=[word]))
+    word = WordTime("a", 0.1, 0.5)
+    item = ASRResult("a", words=(word,))
     svad = FakeSVAD(events_by_call={0: [{"type": "complete", "start": 1000, "end": 2000}]})
-    s, asr, ex = _make_session(svad, enable_words=True, asr_result=[item])
+    s, asr, ex = _make_session(svad, enable_words=True, asr_result=item)
     try:
         msgs = await _collect(s.feed_audio(_pcm_ms(2000)))
         assert "words" in msgs[0]
@@ -165,7 +171,7 @@ async def test_backend_acquire_limit_and_release():
     vad = VADEngine()
     vad._model = MagicMock()
     asr = MagicMock()
-    asr.align_enabled = False
+    asr.capabilities = BackendCapabilities(word_timestamps=False)
     backend = VadOfflineBackend(asr, vad, None, max_sessions=2, asr_concurrency=1)
     try:
         assert await backend.acquire() is True
@@ -177,17 +183,46 @@ async def test_backend_acquire_limit_and_release():
         backend.shutdown()
 
 
+async def test_shutdown_waits_for_disconnected_decode():
+    from threading import Event
+
+    started, finish = Event(), Event()
+
+    def decode(*args):
+        started.set()
+        assert finish.wait(5)
+        return ASRResult("done")
+
+    asr = MagicMock(capabilities=BackendCapabilities())
+    asr.transcribe_array.side_effect = decode
+    backend = VadOfflineBackend(asr, FakeSVAD({0: [{"type": "complete", "start": 0, "end": 500}]}))
+    session = backend.create_session("sid")
+    consumer = asyncio.create_task(_collect(session.feed_audio(_pcm_ms(500))))
+    assert await asyncio.to_thread(started.wait, 2)
+    consumer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await consumer
+    backend.release(session)
+    shutdown = asyncio.create_task(asyncio.to_thread(backend.shutdown))
+    try:
+        done, _ = await asyncio.wait([shutdown], timeout=0.1)
+        assert not done
+    finally:
+        finish.set()
+        await asyncio.wait_for(shutdown, timeout=2)
+
+
 def test_backend_capabilities_reflect_align():
     vad = VADEngine()
     vad._model = MagicMock()
     asr_aligned = MagicMock()
-    asr_aligned.align_enabled = True
+    asr_aligned.capabilities = BackendCapabilities(word_timestamps=True)
     b1 = VadOfflineBackend(asr_aligned, vad, None)
     assert b1.capabilities["word_timestamps"] is True
     b1.shutdown()
 
     asr_plain = MagicMock()
-    asr_plain.align_enabled = False
+    asr_plain.capabilities = BackendCapabilities(word_timestamps=False)
     b2 = VadOfflineBackend(asr_plain, vad, None)
     assert b2.capabilities["word_timestamps"] is False
     b2.shutdown()
@@ -255,10 +290,8 @@ async def test_idle_buffer_trimmed_during_silence():
 async def test_flush_survives_vad_final_failure():
     # VAD final 冲刷抛异常时，仍应冲刷未闭合句的剩余缓冲
     class RaisingFinalSVAD(FakeSVAD):
-        def process_chunk(self, arr, cache, is_final, max_end_silence_ms=None):
-            if is_final:
-                raise RuntimeError("vad boom")
-            return super().process_chunk(arr, cache, is_final, max_end_silence_ms)
+        def flush(self):
+            raise RuntimeError("vad boom")
 
     svad = RaisingFinalSVAD(events_by_call={0: [{"type": "start", "start": 0, "end": None}]})
     s, asr, ex = _make_session(svad)
@@ -372,6 +405,7 @@ async def test_speaker_engine_failure_degrades():
         assert len(msgs) == 1                # final 正常产出
         assert msgs[0]["text"] == "hi"
         assert "speaker" not in msgs[0]      # 仅丢标签
+        assert msgs[0]["warnings"] == ["diarize"]
     finally:
         ex.shutdown(wait=False)
 
@@ -417,14 +451,16 @@ def test_backend_speaker_capability_and_release():
     vad = VADEngine()
     vad._model = MagicMock()
     asr = MagicMock()
-    asr.align_enabled = False
+    asr.capabilities = BackendCapabilities(word_timestamps=False)
 
     b_on = VadOfflineBackend(asr, vad, None, speaker=FakeSpeakerEngine())
     assert b_on.capabilities["speaker_labels"] is True
     sess = b_on.create_session("x")
     sess.configure({"audio_fs": 16000})
     assert sess._spk_cluster is not None
+    sess._scene_window_log.append((0, 1000, {}, -20.0))
     b_on.release(sess)
+    assert not sess._scene_window_log and sess.buffer is None and sess._svad is None
     assert sess._spk_cluster is None         # 会话域状态随释放清空
     b_on.shutdown()
 
@@ -461,7 +497,7 @@ class FakeSpeakerService:
         self.merged = []                    # [(name, dur)]：enroll_or_merge 命中既有的合并记录
         self._merge_hit_name = merge_hit_name   # 非 None → 显式登记走"命中既有"合并分支
 
-    def map_clusters(self, clusters, *, id_threshold=None, id_margin=None):
+    def map_clusters(self, clusters, *, id_threshold=None, id_margin=None, failed_labels=None):
         name = self.names[self.calls] if self.calls < len(self.names) else self.names[-1]
         self.calls += 1
         if name is None:
@@ -577,7 +613,7 @@ async def test_identify_service_error_degrades():
     class BoomService:
         store = FakeSpeakerStore()
 
-        def map_clusters(self, clusters, *, id_threshold=None, id_margin=None):
+        def map_clusters(self, clusters, *, id_threshold=None, id_margin=None, failed_labels=None):
             raise RuntimeError("db boom")
 
     s, asr, ex = _make_session(_three_finals_svad(), speaker=FakeSpeakerEngine(),
@@ -585,6 +621,7 @@ async def test_identify_service_error_degrades():
     try:
         msgs = await _collect(s.feed_audio(_pcm_ms(3000)))
         assert msgs[0]["speaker"] == "A"                 # 匿名标签不受影响
+        assert msgs[0]["warnings"] == ["identify_speakers"]
         assert "speaker_name" not in msgs[0]
     finally:
         ex.shutdown(wait=False)
@@ -594,7 +631,7 @@ def test_backend_speaker_identification_capability():
     vad = VADEngine()
     vad._model = MagicMock()
     asr = MagicMock()
-    asr.align_enabled = False
+    asr.capabilities = BackendCapabilities(word_timestamps=False)
 
     b = VadOfflineBackend(asr, vad, None, speaker=FakeSpeakerEngine(),
                           speaker_service=FakeSpeakerService())
@@ -793,3 +830,42 @@ async def test_handle_enroll_merges_into_existing(monkeypatch):
         assert service.merged and not service.enrolled        # 走合并、未新建
     finally:
         ex.shutdown(wait=False)
+
+
+async def test_disconnect_preserves_inference_slot_until_worker_finishes():
+    import threading
+
+    started = threading.Event()
+    finish = threading.Event()
+    vad = FakeSVAD({0: [{"type": "complete", "start": 0, "end": 500}]})
+    session, asr, executor = _make_session(vad)
+
+    def slow_request(*args):
+        started.set()
+        finish.wait(5)
+        return ASRResult("done")
+
+    asr.transcribe_array.side_effect = slow_request
+    consumer = asyncio.create_task(_collect(session.feed_audio(_pcm_ms(500))))
+    try:
+        assert await asyncio.to_thread(started.wait, 2)
+        consumer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await consumer
+        assert session._asr_sem.locked()
+        finish.set()
+        await asyncio.wait_for(session._asr_sem.acquire(), timeout=2)
+    finally:
+        finish.set()
+        executor.shutdown()
+
+
+@pytest.mark.parametrize("mode,expected", [("remote", False), ("standard", True)])
+def test_vad_offline_language_capability(mode, expected):
+    vad = VADEngine()
+    vad._model = MagicMock()
+    backend = VadOfflineBackend(MagicMock(), vad, mode=mode)
+    try:
+        assert backend.capabilities["languages_auto"] is expected
+    finally:
+        backend.shutdown()

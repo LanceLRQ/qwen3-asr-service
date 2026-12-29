@@ -9,9 +9,11 @@
 - **OpenAI Realtime 转写回执**（#31、#32）：自动断句按 `speech_started` → `speech_stopped` → `committed` → `conversation.item.created` → `completed` 下发。每句共用一个 `item_id`，通过 `previous_item_id` 关联前一句。
 - `session.update` 支持 GA 和 beta 路径。设置 `turn_detection: null` 后由客户端决定提交边界，每次提交只返回一条消息。静音提交以空文本结束，空缓冲提交返回 `input_audio_buffer_commit_empty`，已提交的推理失败返回 `…failed`。
 - 修复连续提交、长句切分和噪声过滤后边界遗漏或编号复用的问题。原生 `/v2/asr/stream` 与 DashScope Paraformer 不下发内部 VAD 事件。
+- 修正 vLLM 实时转写的时间精度。原生 v2 和兼容协议均按累计采样点换算时间，10 个 100.5 毫秒音频包的结束时间由 1000 修正为 1005 毫秒，字段和单位不变。
 
 ### 新增
-- 新增 DashScope `WS /compat/dashscope/api-ws/v1/realtime`（#33），兼容 Qwen3-ASR-Flash-Realtime 的自动断句、手动提交和会话结束事件。支持 8/16 kHz Base64 PCM16，沿用本地模型和实时并发限制，原有 Paraformer `/inference` 端点保留。
+- 新增 DashScope `WS /compat/dashscope/api-ws/v1/realtime`（#33），兼容 Qwen3-ASR-Flash-Realtime 的自动断句、手动提交和会话结束事件。支持 8/16 kHz Base64 PCM16，与原有 Paraformer `/inference` 共用实时后端和并发名额。remote 模式会将音频转发给配置的上游。
+- `/v2/capabilities` 新增 `compat.realtime_protocols` 和 `stream.language_hint`，分别列出已启用的兼容协议和实时后端是否接受语言提示。
 
 ## [2.4.2] - 2026-09-15
 

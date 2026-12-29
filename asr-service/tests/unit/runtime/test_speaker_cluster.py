@@ -121,7 +121,7 @@ def test_offline_interleaved_speakers():
 
 
 def test_offline_ahc_threshold_semantics():
-    # spike 勘误锁定：相似度 ≥0.40 并簇，<0.40 分簇（非"距离 0.4=相似度 0.6"）
+    # spike 勘误锁定：按相似度而非距离判定是否并簇
     close = np.stack([around(unit(0)) for _ in range(6)]
                      + [around(mix(unit(0), unit(1), 1.0, 1.0)) for _ in range(6)])
     assert len(np.unique(cluster_offline(close))) == 1  # 簇间相似度 ≈0.71 → 并
@@ -129,6 +129,34 @@ def test_offline_ahc_threshold_semantics():
     far = np.stack([around(unit(0)) for _ in range(6)]
                    + [around(mix(unit(0), unit(1), 0.2, 0.98)) for _ in range(6)])
     assert len(np.unique(cluster_offline(far))) == 2  # 簇间相似度 ≈0.2 → 分
+
+
+def test_offline_similar_voices_keep_two_speakers():
+    # S7 的两种相近音色在 0.43 左右，单人含噪片段仍有 0.48。
+    voice = unit(0)
+    other = mix(voice, unit(1), 0.43, np.sqrt(1 - 0.43 ** 2))
+    same = mix(voice, unit(2), 0.48, np.sqrt(1 - 0.48 ** 2))
+    assert cluster_offline(np.stack([voice, voice, other, other, voice, voice])).tolist() == [0, 0, 1, 1, 0, 0]
+    assert cluster_offline(np.stack([voice, voice, same, same])).tolist() == [0] * 4
+
+
+def test_offline_disconnected_repetitions_use_voice_similarity():
+    # 每种发音重复二十次，近邻只含副本，同一人的发音在图上也不连通。
+    voices = [unit(0), unit(1), mix(unit(0), unit(2), 0.6, 0.8)]
+    embs = np.tile(voices, (20, 1))
+    assert cluster_offline(embs).tolist() == [0, 1, 0] * 20
+    assert cluster_offline(embs, max_speakers=1).tolist() == [0] * len(embs)
+
+
+def test_offline_connected_turns_survive_an_unrelated_speaker():
+    # 过渡窗连接了前两人。第三人是独立分量，不应把前两人压成同一质心。
+    rng = np.random.default_rng(42)
+    a, b, c = [unit(i) + rng.normal(0, 0.01, (20, DIM)) for i in range(3)]
+    embs = np.vstack([a, (unit(0) + unit(1)) / 2, b, c])
+    embs /= np.linalg.norm(embs, axis=1, keepdims=True)
+    labels = cluster_offline(embs)
+    assert labels[:20].tolist() == [0] * 20
+    assert labels[21:].tolist() == [1] * 20 + [2] * 20
 
 
 def test_offline_minor_cluster_absorbed():

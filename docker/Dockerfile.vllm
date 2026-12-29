@@ -18,6 +18,11 @@ COPY asr-service/requirements-vllm.txt /app/requirements-vllm.txt
 RUN pip install --no-cache-dir --ignore-installed blinker \
     && pip install --no-cache-dir -r /app/requirements-vllm.txt
 
+# 官方 v0.14.0 基底的系统 PyGObject 缺少 Cairo 绑定，使用同一发行版的包补齐。
+RUN apt-get update && apt-get install -y --no-install-recommends python3-cairo \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m pip check
+
 # 镜像版本号（CI 按 git tag 注入，本地默认 dev）；置于依赖层后，避免版本变更使 pip 缓存失效
 ARG APP_VERSION=dev
 ENV APP_VERSION=$APP_VERSION

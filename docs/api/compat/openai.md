@@ -4,7 +4,7 @@
 
 为已接入 **OpenAI** 语音生态的客户端提供 drop-in 垫片：把 SDK 的 base url 指向本服务的 `/compat/openai/v1` 前缀即可对接，无需改动业务代码。客户端 base_url = `http://<host>:8765/compat/openai/v1`。
 
-> 离线接口需启动时 `--enable-openai-api`；实时转写另需 `--enable-stream`。认证与客户端指向见[兼容接口概览](../compat.md#2-认证)。
+> 启动时开启 `--enable-openai-api`。standard 和 remote 的实时接口还需 `--enable-stream`。详见[认证](../compat.md#2-认证)。
 
 ## 目录
 
@@ -103,7 +103,7 @@ GET /models
 WS /realtime
 ```
 
-OpenAI Realtime transcription 会话（standard 模式需 `--enable-stream`；vLLM 模式 `--serve-mode vllm` 下随 `--enable-openai-api` 自动挂载，无需 `--enable-stream`）。ws base = `ws://<host>:8765/compat/openai/v1`。
+OpenAI Realtime transcription 会话（standard 和 remote 模式需 `--enable-stream`；vLLM 模式 `--serve-mode vllm` 下随 `--enable-openai-api` 自动挂载，无需 `--enable-stream`）。ws base = `ws://<host>:8765/compat/openai/v1`。
 
 1. 服务端 → `session.created`（连接即下发）
 2. 客户端 → `session.update`：配置语言/采样率（兼容 GA `session.audio.input` 与 beta 字段路径）
@@ -114,7 +114,7 @@ OpenAI Realtime transcription 会话（standard 模式需 `--enable-stream`；vL
 **能力与限制**
 
 - 两种模式下，同一条消息的 `item_id` 与 `item.created` 里的 `item.id` 一致。用 `previous_item_id` 关联上一条消息。
-- 自动模式下，vLLM 在语音开始后还可发送 `…delta`。只发已下发文本的新增后缀，修订以 `…completed` 为准。standard 和手动模式只提供最终文本。
+- 自动模式下，vLLM 和远端增量在语音开始后还可发送 `…delta`。只发已下发文本的新增后缀，修订以 `…completed` 为准。整句后端和手动模式只提供最终文本。远端增量每实例限一个会话，语言由上游自动识别。
 - 已提交的静音或被过滤的片段以空字符串结束。没有待提交音频时，重复提交返回 `input_audio_buffer_commit_empty`。已提交的转写失败会返回同一条消息的 `conversation.item.input_audio_transcription.failed` 并关闭连接。
 - [事件序列和配置限制](../compat.md#实时转写生命周期事件openai-realtime)
 
@@ -131,6 +131,6 @@ OpenAI 风格 `{"error":{"message","type","param","code"}}`：
 | 501 | `unsupported` | translations |
 | 503 | `overloaded` | 任务队列已满 |
 | 504 | `timeout` | 同步等待超 `--openai-sync-timeout` |
-| 500 | `internal_error` | 转写失败 |
+| 500 | `internal_error` | 主转写全部或部分失败。所有输出格式均在发送正文前报错，包括 SSE |
 
 > 需对接 DashScope 生态见 [DashScope 兼容接口](dashscope.md)；与原生 v2 的取舍见[兼容接口概览](../compat.md#与原生-v2-的取舍)。

@@ -29,6 +29,7 @@ httpx==0.28.1
 numpy==2.2.6
 librosa==0.11.0
 soundfile==0.14.0
+silero-vad==6.3                 # 随包 TorchScript 权重，CPU 判定是否有人声，无需 ONNX Runtime
 
 # 模型管理（本地权重加载元信息）
 huggingface_hub==0.36.2

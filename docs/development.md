@@ -4,6 +4,65 @@
 
 面向贡献者：开发环境、测试、端到端冒烟、关键代码约定。架构与处理流程见 [架构说明](architecture.md)，参数全表见 [配置文档](configuration.md)。
 
+## 在 Python 中调用离线流程
+
+在 `asr-service/` 目录使用与配置匹配的 Python 环境运行[示例](../asr-service/examples/offline.py)。默认直接转写，`--task` 提交任务并等待，等待时按 Ctrl+C 可请求取消。
+
+```bash
+python -m examples.offline short.wav --config config.yaml --language zh
+python -m examples.offline meeting.wav --config config.yaml --task
+```
+
+每个进程使用一份配置，调用一次 `open_offline`，多份文件复用同一组引擎。上下文退出时释放资源。选择执行方式与音频长度无关。
+
+| 执行方式 | Python | 原生 HTTP | 成功返回 |
+|---|---|---|---|
+| 直接转写 | `service.transcribe` | [`POST /v2/asr/sync`](api/v2/transcription.md#同步转写) | [转写结果](api/v2/tasks.md#结果结构)，无任务记录 |
+| 提交任务 | `service.submit` | [`POST /v2/asr`](api/v2/transcription.md#提交-asr-任务) | Python 返回编号，HTTP 返回含 `task_id` 的对象，完成后读取 `result` |
+
+```python
+from app.offline import open_offline
+
+with open_offline(["--config", "config.yaml"]) as service:
+    print(service.capabilities)
+    result = service.transcribe("short.wav", language="zh", with_words=True)
+    print(result["full_text"], result.get("warnings", []))
+
+    task_id = service.submit("meeting.wav", language="zh-CN", diarize=True)
+    print(service.tasks.get_task(task_id)["progress"])
+    task = service.tasks.wait_done(task_id, timeout=60)
+    if task is None:  # 示例策略：等待一分钟后主动请求取消
+        service.tasks.cancel_task(task_id)
+        task = service.tasks.wait_done(task_id, timeout=60)
+    if task is not None:
+        print(task["status"], task["result"], task["error"])
+```
+
+直接转写无需启动 HTTP 服务、任务线程或任务库。首次提交任务或访问 `service.tasks` 时启动任务管理器，持久化沿用 `enable_task_store`。如果另一个服务进程正在使用任务库，请为本进程配置独立的 `task_db_path`，避免启动清理将对方未完成的任务标为失败。
+
+`wait_done` 等待超时返回 `None`，任务继续执行。`cancel_task` 返回请求取消前的状态，正在执行的推理可能仍在收尾。保留原文件至处理结束，成功、失败或取消均由调用方管理原文件。
+
+两个方法的第一个参数是文件路径，其余参数按[原生表单](api/v2/transcription.md#提交-asr-任务)的同名关键字传入。`zh`、`zh-CN`、`Chinese` 等价。省略 `with_words`、`with_punc` 或 `diarize` 时沿用配置，显式传 `True` 或 `False` 请求开启或关闭。`max_segment` 取 1–30 的整数，两个声纹阈值均为 0–1。检查 `warnings` 了解未生效的选项。
+
+直接调用和队列任务共享一个离线推理名额。名额占用时，`transcribe` 抛出 `app.runtime.offline.OfflineBusy`。需要排队时显式调用 `submit`。在事件循环中可把阻塞调用交给线程，保持 `service` 打开直至调用完成。
+
+```python
+import asyncio
+
+async def transcribe_clip(service, path):
+    return await asyncio.to_thread(service.transcribe, path, language="zh")
+```
+
+等待任务同样可以使用 `await asyncio.to_thread(service.tasks.wait_done, task_id, timeout=60)`。`transcribe` 还可接收 `progress_callback` 和 `cancelled` 回调。自定义引擎仍可使用 `ASRPipeline.run`（standard、remote）或 `run_vllm_offline`（本地 vLLM）。这些入口属于项目内部接口。
+
+离线后端为每个输入返回 `ASRResult`，携带片段标识、文本、可选语言和可选的 `WordTime`。词时间以秒计，从该片段起点算起。后端负责转换供应方响应，并显式声明离线、批处理、词时间及实时增量能力。流程层将时间换算为全局秒数，协议层负责输出单位。查询 `GET /v2/capabilities` 的 `word_timestamps` 可获知当前组合的离线词时间能力。远端模式可用 `--remote-enable-align` 加载独立本地对齐器，单次请求可用 `with_words=false` 跳过对齐。
+
+新增适配器时可参考[上游实测样例](baselines/s6-capabilities/verbose.json)。远端读取顶层 `language` 和 `words[].word/start/end`，按提交片段起点校验秒数。词表格式错误仅丢弃该块词时间。语种依次取有效的结构化字段、Qwen 前缀和请求提示。不能根据数值大小猜测单位。
+
+离线 VAD 的 `detect(path)` 返回毫秒区间。`create_session` 共享适配器推理锁，每个会话独立维护状态。`feed` 和 `flush` 产生毫秒边界事件，`close` 释放状态。标点适配器的 `restore(text)` 应保留正文。说话人引擎的 `embed_windows` 接收 16 kHz 单声道音频和以秒为单位的滑窗。聚类后用 `label_for(start, end)` 按秒查询标签。示例见 [S6 验收记录](baselines/s6-capabilities/README.md)。
+
+四个入口的请求、输出和复现步骤见 [S5 离线验收](baselines/s5-offline/README.md)。六种运行组合的实测结果见 [S3 离线验收](baselines/s3-offline/README.md)。
+
 ## 目录
 
 - [1. 开发环境](#1-开发环境)
@@ -47,6 +106,8 @@ venv/bin/python -m pip install -r requirements-test.txt   # 测试
 新增**运行期**依赖加到 `requirements.txt`（如兼容层 DashScope 下载用的 `httpx`）；仅测试用的加到 `requirements-test.txt`。
 
 ## 3. 运行测试
+
+真机验证请用[跨阶段回归](baselines/README.md)。该入口核对四种调用方式、无词时间的说话人分离和对齐器加载失败。复现旧断言时使用对应的历史提交。
 
 ```bash
 cd asr-service

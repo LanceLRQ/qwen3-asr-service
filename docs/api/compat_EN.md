@@ -12,7 +12,7 @@ Drop-in compatibility shims for clients already built against the **OpenAI** or 
 > python -m app.main --serve-mode vllm --enable-openai-api --enable-dashscope-api --api-key sk-xxx
 > ```
 
-**Design principle**: honest degradation — capabilities this service lacks (translation, temperature, prompt, hotwords, per-token deltas, etc.) are **explicitly ignored/warned or rejected, never silently faked**.
+Compatibility endpoints retain the provider's response format. Use the native API to inspect configured capabilities and per-request warnings.
 
 ## Documentation map
 
@@ -41,9 +41,9 @@ Sub-paths after the prefix are preserved verbatim (hardcoded by the SDKs), so co
 
 ### DashScope Qwen3-ASR-Flash-Realtime WebSocket
 
-Use `/realtime` for Qwen JSON events and Base64 PCM16, or `/inference` for Paraformer tasks and binary PCM. Both share authentication, session slots and the local streaming backend. Enable `--enable-dashscope-api` and, in standard mode, `--enable-stream`.
+Use `/realtime` for Qwen JSON events and Base64 PCM16, or `/inference` for Paraformer tasks and binary PCM. Both share authentication, session slots and the active streaming backend. Enable `--enable-dashscope-api` and, in standard and remote modes, `--enable-stream`.
 
-The model query selects a protocol alias. Audio stays on this service and the running model stays the same. See [Qwen configuration, turn handling and limits](compat/dashscope_EN.md#qwen-realtime).
+The model query selects a protocol alias. Recognition uses the selected backend. Remote mode forwards audio to the configured upstream. See [Qwen configuration, turn handling and limits](compat/dashscope_EN.md#qwen-realtime).
 
 ## 2. Authentication
 
@@ -60,11 +60,11 @@ When the service is started with `--api-key`, all compat endpoints require `Auth
 | Translation | ❌ 501 | ➖ n/a |
 | HTTP streaming | ✅ stream=true (SSE) | ➖ n/a |
 | Realtime whole-sentence | ✅ completed | ✅ Paraformer `result-generated` / Qwen `completed` |
-| Realtime per-token delta | ✅ delta (vLLM mode only, best-effort) | ✅ Paraformer interim results / Qwen `text` + `stash` (vLLM server VAD) |
+| Realtime increments | ✅ delta (append-only suffixes) | ✅ Paraformer interim results / Qwen `text` + `stash` (server VAD) |
 | Confidence/logprob | ➖ placeholder | ➖ not provided |
 | Prompt/temperature/hotwords/disfluency | ❌ ignored | ❌ ignored |
 
-> The realtime rows (last two above) differ by serving mode: **standard** (VAD-offline) needs `--enable-stream` and emits only whole-sentence finals, no per-token increments; **vLLM** (`--serve-mode vllm`, native streaming) has streaming always on, mounts realtime compat with the compat switches (**no `--enable-stream` needed**), and emits per-token increments — DashScope intermediate `result-generated` (`sentence_end:false`) is naturally cumulative and forwarded cleanly; OpenAI `…delta` is **best-effort** (partials are cumulative and may be revised, so only a pure append yields a delta suffix, revision frames are skipped, and the authoritative full text is still the `…completed` event).
+> Enable the corresponding compatibility flag. Standard and remote modes also require `--enable-stream`. The `vad-offline` backend emits whole-sentence finals. Setting `--remote-stream-url` selects `remote-qwen-streaming`, which supports increments, as does `vllm-native` (streaming always enabled). Check `compat.realtime_protocols` and `compat.realtime_partial` for the active configuration. DashScope sends cumulative intermediate text. OpenAI emits delta suffixes for appends and skips revisions. The completed event carries the authoritative transcript.
 
 ## Realtime transcription lifecycle events (OpenAI Realtime)
 
@@ -95,7 +95,7 @@ Sending `input_audio_buffer.commit` with an empty buffer returns an `error` with
 - With `turn_detection: null`, the backend may split audio internally at speech boundaries or length limits. It combines these segments into a single item at commit. Manual turns emit no speech boundary events or deltas.
 - The default is `server_vad`. Committing while speech is active emits `speech_stopped` before the receipt. The backend controls detection thresholds and silence duration. Additional VAD settings are echoed but do not override backend settings. Updates with pending audio return `invalid_config` and preserve the audio and settings.
 - Committed audio with no recognized speech completes with an empty transcript. An inference failure after commitment emits `conversation.item.input_audio_transcription.failed` for that item and closes the connection. Wait for the terminal event before disconnecting.
-- vLLM uses an energy threshold. Sustained loud background noise can trigger speech events and provisional deltas. Use `completed` for the final text.
+- vLLM checks energy and waits for Silero to confirm speech before sending start events and partials. Incremental remote sessions use energy detection, so sustained noise may trigger speech events.
 - The OpenAI and Qwen adapters enable internal VAD events. Native `/v2/asr/stream` clients cannot enable them.
 
 ## Compat vs native v2
@@ -103,3 +103,32 @@ Sending `input_audio_buffer.commit` with an empty buffer returns an `error` with
 - Need to **integrate an existing OpenAI/DashScope ecosystem** (SDKs, off-the-shelf clients) → use the compat APIs.
 - Need this service's **full feature set** (voiceprint DB, task list/cancel, unified realtime envelope, per-request parameter overrides) → use native [API v2](v2_EN.md).
 - Very long audio: the OpenAI sync endpoint is bounded by `--openai-sync-timeout`; for very long clips prefer the DashScope async compat or native v2 async.
+
+## Fields and degradation
+
+| Endpoint | What the client receives | Transcription failure |
+| --- | --- | --- |
+| OpenAI HTTP | `verbose_json` with word granularity returns available `words[].word/start/end` in seconds. The language field prefers the request hint. No speaker labels. SSE streams text after decoding. | HTTP 500, `internal_error` |
+| DashScope HTTP | Transcript sentences and words use milliseconds. `speaker_id` is an anonymous integer (A maps to 0). | Failed subtask, `InternalError` |
+| OpenAI WS | Complete text in `completed`, append-only suffixes in `delta` for incremental modes. No word times or speakers. | `error` |
+| DashScope WS | Cumulative partials for incremental modes. Final sentences may contain words in milliseconds. No speaker labels. | `task-failed` |
+
+These responses omit voiceprint identities, native `warnings` and the nonfatal `params_ignored` and `auxiliary_failed` notices. Punctuation stays in the text. Check [deployment capabilities](v2/basics_EN.md) before choosing an endpoint. For missing fields, use the native result for the same request options.
+
+Set `ASR_API_KEY`, provide `speech.wav` and replace the example URL with a reachable copy. Poll the [DashScope task](compat/dashscope_EN.md#poll) for the transcript URL.
+
+```bash
+base=http://127.0.0.1:8765
+curl -fsS "$base/v2/capabilities"
+curl -fsS -H "Authorization: Bearer $ASR_API_KEY" \
+  -F file=@speech.wav -F language=en -F with_words=true -F diarize=true \
+  "$base/v2/asr/sync"
+curl -fsS -H "Authorization: Bearer $ASR_API_KEY" \
+  -F file=@speech.wav -F model=qwen3-asr-1.7b -F language=en \
+  -F response_format=verbose_json -F 'timestamp_granularities[]=word' \
+  "$base/compat/openai/v1/audio/transcriptions"
+curl -fsS -H "Authorization: Bearer $ASR_API_KEY" \
+  -H 'Content-Type: application/json' -H 'X-DashScope-Async: enable' \
+  -d '{"model":"paraformer-v2","input":{"file_urls":["https://example.com/speech.wav"]},"parameters":{"language_hints":["en"],"diarization_enabled":true}}' \
+  "$base/compat/dashscope/api/v1/services/audio/asr/transcription"
+```

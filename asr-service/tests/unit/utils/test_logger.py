@@ -17,6 +17,8 @@ def isolate_root_logger():
     root = logging.getLogger()
     saved_handlers = root.handlers[:]
     saved_level = root.level
+    server = logging.getLogger("uvicorn.error")
+    saved_filters = server.filters[:]
     yield
     for h in root.handlers[:]:
         try:
@@ -25,6 +27,7 @@ def isolate_root_logger():
             pass
     root.handlers[:] = saved_handlers
     root.setLevel(saved_level)
+    server.filters[:] = saved_filters
 
 
 def test_setup_logger_creates_dir_and_handlers(tmp_path, monkeypatch, isolate_root_logger):
@@ -46,3 +49,15 @@ def test_setup_logger_creates_dir_and_handlers(tmp_path, monkeypatch, isolate_ro
     access = logging.getLogger("uvicorn.access")
     assert access.level == logging.WARNING
     assert access.propagate is False
+
+
+@pytest.mark.parametrize("outcome", ["[accepted]", "403"])
+def test_websocket_handshake_hides_query(tmp_path, monkeypatch, isolate_root_logger, outcome):
+    monkeypatch.setattr(logger_mod, "LOG_DIR", str(tmp_path))
+    monkeypatch.setattr(logger_mod, "LOG_FILE", str(tmp_path / "asr.log"))
+    logger_mod.setup_logger()
+    server = logging.getLogger("uvicorn.error")
+    record = server.makeRecord(server.name, logging.INFO, "", 0, '%s - "WebSocket %s" ' + outcome,
+                               ("client", "/compat/openai/v1/realtime?model=qwen&token=secret"), None)
+    assert server.filter(record)
+    assert record.getMessage() == f'client - "WebSocket /compat/openai/v1/realtime" {outcome}'

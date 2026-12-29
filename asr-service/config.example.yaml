@@ -5,10 +5,18 @@
 # 优先级：命令行显式参数 > 本文件 > 环境变量 > 内置默认值；--no-config 可完全跳过本文件。
 # 注意：真实配置 config.yaml 可能含 api_key，已加入 .gitignore 请勿提交，建议 chmod 600 config.yaml。
 
-serve_mode: standard        # standard | vllm（vllm=vLLM 原生流式，GPU 专用，含 partial→final；调优见下方 vLLM 段）
+serve_mode: standard        # standard | remote（远端转写，可选整句或增量实时） | vllm（vllm=vLLM 原生流式，GPU 专用，含 partial→final；调优见下方 vLLM 段）
+# remote_base_url: http://127.0.0.1:18764/v1  # 可通过 ASR_REMOTE_BASE_URL 提供。容器示例见 config.remote.example.yaml
+# remote_stream_url: http://127.0.0.1:8000  # 独立 qwen-asr-demo-streaming 的 origin，启用实时后固定单会话；省略时按 VAD 整句转写
+# remote_model: qwen3-asr
+# remote_api_key: ""        # 可通过环境变量 ASR_REMOTE_API_KEY 提供
+# remote_timeout: 60.0
+# remote_word_timestamps: false # 仅在确认上游支持 verbose_json 和 word 粒度后开启
+# remote_enable_align: false # 开启后仅加载本地对齐模型，按音频块对齐远端返回的文本
+
 device: auto                # auto | cuda | cpu（auto 自动检测：有 GPU 用 cuda，否则回退 cpu）
 model_size: 0.6b            # 0.6b | 1.7b（删除本行 = 按显存自动选择）
-enable_align: false         # 词级时间戳对齐模型（需要时打开；CPU 模式不支持）
+enable_align: false         # 词级时间戳对齐模型（CPU 本地模式不支持，远端模式用 remote_enable_align）
 use_punc: false             # 标点恢复
 model_source: modelscope    # modelscope | huggingface
 
@@ -19,9 +27,10 @@ api_key: ""                 # 留空 = 不鉴权（本行会覆盖 ASR_API_KEY �
 max_segment: 5              # VAD 切片合并最大时长（秒）
 asr_batch_size: 32          # 离线推理每批 chunk 数（亦影响 CPU/OpenVINO 分批粒度）
 # max_queue_size: 100       # 任务队列最大长度
+# sync_timeout: 300         # 原生同步转写等待上限（正整数秒）
 
 # ── 实时转写 ──
-enable_stream: true         # WS /v2/asr/stream（standard 模式）
+enable_stream: true         # WS /v2/asr/stream（standard 和 remote 模式）
 # max_stream_sessions: 16   # 实时最大并发会话数
 # stream_asr_concurrency: 1 # 实时 ASR 解码并发上限（模型层有推理锁，>1 无收益）
 

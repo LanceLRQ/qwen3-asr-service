@@ -30,11 +30,16 @@
 
 | 参数 | 取值 | 默认值 | 说明 |
 |------|------|--------|------|
-| `--serve-mode` | `standard` / `vllm` | `standard` | 运行模式；`vllm`=vLLM 原生流式（GPU 专用，partial→final 实时 + 离线 `/v2/asr`） |
+| `--serve-mode` | `standard` / `vllm` / `remote` | `standard` | 运行模式；`vllm`=vLLM 原生流式（GPU 专用，partial→final 实时 + 离线 `/v2/asr`） |
+| `--remote-base-url` | API 基址 | 未设置 | remote 必填，指向离线服务，例如 `http://offline:8001/v1`。可通过 `ASR_REMOTE_BASE_URL` 提供。 |
+| `--remote-model` | 模型别名 | `qwen3-asr` | `/models` 只能确认别名。需分别确认语种、词时间和增量能力。 |
+| `--remote-word-timestamps` / `--no-remote-word-timestamps` | 布尔 | 关闭 | YAML 键为 `remote_word_timestamps`。仅在确认上游支持 `verbose_json`、word 粒度和片段相对秒数后开启。请求 `with_words=false` 时不向上游索取词时间，跳过本地对齐。 |
+| `--remote-enable-align` / `--no-remote-align` | 布尔 | 关闭 | YAML 键为 `remote_enable_align`。远端离线转写缺词或词时间无效时，按支持的语种在本地补齐。远端实时仍不提供词时间。 |
+| `--remote-stream-url` | HTTP(S) origin | 未设置 | YAML 键为 `remote_stream_url`。开启实时后使用独立的 qwen-asr-demo-streaming 服务，例如 `http://demo:8000`。省略时使用 VAD 整句转写。 |
 | `--device` | `auto` / `cuda` / `cpu` | `auto` | 运行设备，`auto` 自动检测（≥6GB 显存选 1.7B，4–6GB 选 0.6B，<4GB 关对齐，无 GPU 回退 CPU/OpenVINO） |
 | `--model-size` | `0.6b` / `1.7b` | 按显存自动选择 | ASR 模型大小 |
-| `--enable-align` / `--no-align` | - | 开启 | 对齐模型（单词级时间戳）；CPU 模式强制关闭 |
-| `--use-punc` / `--no-punc` | - | 关闭 | 标点恢复 |
+| `--enable-align` / `--no-align` | - | 开启 | standard 本地 CPU 模式强制关闭。远端 CPU 网关用 `remote_enable_align`。standard 和 vLLM 先加载主模型，对齐权重缺失或加载失败时仍可转写，`word_timestamps=false`，有声请求显式开启词时间会收到 `with_words` 提示 |
+| `--use-punc` / `--no-punc` | - | 关闭 | 在 standard、remote 的离线和整句处理中加载 CT-Transformer，按块补齐。关闭恢复仍保留模型原有标点。 |
 | `--model-source` | `modelscope` / `huggingface` | `modelscope` | 模型下载源（国内推荐 modelscope） |
 
 ### 服务
@@ -48,13 +53,16 @@
 | `--max-segment` | 秒数 | `5` | VAD 切片合并最大时长 |
 | `--asr-batch-size` | 数字 | `32` | 离线推理每批 chunk 数（Qwen3 `max_inference_batch_size`）；亦影响 CPU/OpenVINO 分批粒度，须为正整数，显存吃紧可调小 |
 | `--max-queue-size` | 数字 | `100` | 离线任务队列最大长度 |
+| `--sync-timeout` | 正整数秒 | `300` | YAML 键 `sync_timeout`。仅控制 [`POST /v2/asr/sync`](api/v2/transcription.md#同步转写) 上传完成后等待推理结果的时长。繁忙时立即返回 503，等待超时返回 504。 |
+
+`remote_timeout` 限制单次上游 HTTP 请求的网络等待，`TASK_TIMEOUT` 限制队列任务的处理时间，`--openai-sync-timeout` 控制 OpenAI 兼容接口等待任务的时长。原生同步请求不进入任务队列，也不会写入 `tasks.db`。
 
 ### 实时转写
 
 | 参数 | 取值 | 默认值 | 说明 |
 |------|------|--------|------|
-| `--enable-stream` / `--no-stream` | - | 关闭（example 生成的配置中开启） | 挂载实时端点 `WS /v2/asr/stream`（standard 模式） |
-| `--max-stream-sessions` | 数字 | `16` | 实时最大并发会话数（超额连接以 1013 关闭） |
+| `--enable-stream` / `--no-stream` | - | 关闭（example 生成的配置中开启） | 挂载实时端点 `WS /v2/asr/stream`（standard 和 remote 模式） |
+| `--max-stream-sessions` | 数字 | `16` | 实时最大并发会话数（超额连接以 1013 关闭）。远端 demo 增量后端固定为 1 |
 | `--stream-asr-concurrency` | 数字 | `1` | 实时 ASR 解码并发上限（模型层有推理锁，>1 无收益） |
 
 ### 智能远场过滤
@@ -165,7 +173,7 @@
 |--------|--------|------|
 | `vllm_unfixed_chunk_num` | `2` | 流式起始不拿历史当前缀的块数（冷启动稳定） |
 | `vllm_unfixed_token_num` | `5` | 起始块之后回滚末 K token 当前缀（降抖动） |
-| `vllm_energy_floor_dbfs` | `-45.0` | 流式能量端点门限（dBFS），高于此判为语音/句开始 |
+| `vllm_energy_floor_dbfs` | `-45.0` | 流式候选句的能量门限（dBFS），达到门限后由 Silero 确认人声 |
 | `vllm_offline_chunk_sec` | `180` | 离线逐块转写切块时长（秒），调小=进度更细、峰值显存更省（详见下方[长音频与进度](#vllm-原生流式模式)） |
 
 ### 配置文件元参数
@@ -228,9 +236,11 @@ bash start.sh --no-config
 | 变量 | 对应配置键 | 说明 |
 |------|-----------|------|
 | `ASR_API_KEY` | `api_key` | API 密钥；优先级低于配置文件与命令行（配置文件中 `api_key: ""` 也会覆盖它——想用环境变量请删除该行） |
-| `MODEL_SOURCE` | `model_source` | 模型下载源 |
+| `ASR_REMOTE_BASE_URL` | `remote_base_url` | 上游文件转写基址，含 `/v1`。容器内使用可达的服务名或主机地址 |
+| `ASR_REMOTE_API_KEY` | `remote_api_key` | 网关请求上游时使用的 Bearer 密钥，与入站密钥分开 |
+| `MODEL_SOURCE` | `model_source` | 模型下载源。环境变量设为 `manual` 并省略配置键时只读本地权重 |
 
-空值环境变量视为未设置。
+空值环境变量视为未设置。使用 `asr-service/config.remote.example.yaml` 时，文件内不写基址和密钥，避免覆盖环境变量。CPU Compose 另读取 `ASR_CPU_IMAGE`（默认 `lancelrq/qwen3-asr-service:latest-cpu`）和 `ASR_CPU_BIND`（默认 `8765`，可设为 `127.0.0.1:8765`）。[构建、挂载和回退](deployment.md)
 
 ## 离线任务持久化（tasks.db）
 
@@ -282,7 +292,7 @@ api_key: "sk-your-key"
 | 增量结果（实时） | 无（按段 final） | **有 partial→final** |
 | 词级时间戳 | 支持 | **离线支持**（ForcedAligner，默认开）；实时不支持 |
 | 说话人分离/识别 | 支持 | **离线支持**（CAM++，需 `--enable-speaker`；滑窗用能量 VAD）；实时不支持 |
-| 标点 | CT-Transformer（可关） | 模型原生（**不可单独关**） |
+| 标点 | 原生，可选 CT-Transformer 补齐 | 仅原生 |
 | 离线分段边界 | FSMN-VAD | 标点优先 / 整文兜底（边界较粗） |
 | 设备 | GPU / CPU | **仅 CUDA GPU**（直接禁用 CPU，无 CPU 容器） |
 | 吞吐 | 多会话并发 | 单流串行（generate 串行，吞吐 ≈ standard） |
@@ -290,20 +300,23 @@ api_key: "sk-your-key"
 
 **为何独立环境**：vLLM 强绑定特定 torch/CUDA（与 standard 的 torch 不可共存），故须独立 `venv-vllm` 或独立镜像（`docker/Dockerfile.vllm`，基于 vLLM 官方镜像派生）。详见[部署文档](deployment.md)。
 
+vLLM 使用 **Silero VAD** 检查是否有人声。升级已有环境时，在 `asr-service` 下运行 `venv-vllm/bin/python -m pip install -r requirements-vllm.txt`，或重建 vLLM 镜像。检测权重随包提供，启动时无需联网下载。离线先检查整份录音，多块时另跳过无人声的块，保留后续词的原始时间。整份无人声时返回空全文和空分段。实时确认人声前不发送中间或最终文字，确认后补送此前最多半秒音频。极短、被噪声掩盖的发音可能漏检。
+
 **离线转写（`/v2/asr`）**：vllm 模式离线复用与 standard **完全一致的异步任务契约**（`POST /v2/asr` 返回 `task_id` → 轮询 `GET /v2/tasks/{id}`、持久化、取消），ASR 走 vLLM 批量 `transcribe`。与 standard 的差异均为**质量差异、不破坏 result 结构**，并以 `result.warnings` 标注：
-- **分段**：模型原生标点优先断句（句末 `。！？；` 切句，超 `--max-segment` 的长句在逗号处细切），词级时间戳仅用于定位 start/end；无对齐器时退化为词间隙（`--vllm-segment-gap-ms`，默认 500ms）/ 整文单段。边界精度低于 FSMN-VAD。
-- **标点**：Qwen3-ASR 模型原生输出（已含标点），无法单独关闭；请求 `with_punc=false` 仅记入 `warnings`。
+- 有词时间时，**分段**优先按原生标点断句。显式指定 `max_segment` 后，超长句再按逗号细分。无句末标点时按词间隙断句（`--vllm-segment-gap-ms`，默认 500 ms）。
+- 启用**说话人分离**时，先用能量 VAD 和声纹聚类找出换人停顿，再分块转写。词时间按块对齐并换算为整段录音的时间。若一句内有词明确属于不同说话人，按词边界继续切分。缺少词时间时按音频块给出段时间，可能包含静音。无词时间的段覆盖多人时省略该段标签并提示 `diarize`。两项都关闭时返回整文单段。
+- **标点**由 Qwen3-ASR 输出，部分片段可能缺失。有声结果保留原生标点，请求 `with_punc=false` 时在 `warnings` 中提示 `with_punc`。
 - **词级时间戳**：`--vllm-enable-align`（默认开）经 ForcedAligner 产出，与 standard 同款；`--no-vllm-align` 可关以省显存。
   - ⚠️ **长音频对齐 OOM**：对齐器是主进程内的独立 transformers 模型，其显存**不计入 `gpu_memory_utilization`**（该参数只约束 vLLM EngineCore 子进程）。`transcribe` 内部按 ≤180s 切块，但默认（`max_inference_batch_size=-1`）会把一个文件的**全部块一次性**喂对齐器前向——长音频（如 30 分钟≈10 块）激活叠加即 `CUDA out of memory`（短音频只 1 块、不受影响）。对策（按推荐序）：① **`--vllm-infer-batch-size`**（默认已改为 `4`）逐批对齐，峰值显存随批大小线性下降，仍在 GPU、最快；长音频仍 OOM 则降到 `1`；② `--vllm-align-device cpu` 把对齐器移到 CPU（无 GPU 争用，稳但慢）；③ 降 `--gpu-memory-utilization` 留更多 GPU 余量；④ `--no-vllm-align` 放弃词级时间戳。
-- **长音频与进度**：离线对超过 `vllm_offline_chunk_sec`（默认 180s）的音频按静音边界**逐块转写**，转写进度（0.1→0.85）随块实时更新、并可在块间响应取消（短音频整段直转）。块由 qwen_asr 同款切法产生、拼接=原音频，质量与整段一致；调小 `vllm_offline_chunk_sec` 可让进度更细、峰值显存更省。
+- **长音频**或单个说话轮次超过 `vllm_offline_chunk_sec`（默认 180 秒）时，继续按低能量边界切块。各块拼接还原原音频，切块可能改变识别上下文。转写进度随块更新，块间可取消。
 - **说话人分离/识别**：`--enable-speaker`（+ 声纹库 `--enable-speaker-db`）后离线 `segments[].speaker` / `speaker_name` / `speakers` 字段与 standard 一致；引擎为 CAM++（CPU、torch，非 funasr），**滑窗语音区间用能量 VAD 替代 FSMN-VAD**（边界较粗）。未开启时请求 `diarize`/`identify_speakers` 记入 `warnings`。需额外依赖 `scipy`/`scikit-learn`/`modelscope`（或预挂 CAM++ 模型目录），见 [requirements-vllm.txt](../asr-service/requirements-vllm.txt)。实时流式仍无说话人。
 > 需要 FSMN 精分段 / CT-Transformer 标点 / 实时说话人的高保真，请用 `standard` 模式。
 
 **兼容接口（`/compat/*`）**：vllm 模式同样支持 OpenAI / DashScope 兼容接口，开关与 standard 一致（`--enable-openai-api` / `--enable-dashscope-api`）；接口文档见 [开发文档](development.md)。与 standard 的差异：
 - **离线兼容**（OpenAI `audio/transcriptions`·`models`、DashScope 录音文件识别）复用 vLLM 离线 pipeline，故分段/标点/说话人质量同上节所述；`audio/translations` 维持 501（服务仅 ASR，与 standard 天然对齐）。
-- **实时兼容**（OpenAI `WS /realtime`、DashScope `WS …/inference`）随兼容开关一并挂载（vLLM 流式恒开，**无需** `--enable-stream`）；vLLM 的逐字 partial 增量已经兼容协议下发（`capabilities.compat.realtime_partial=true`）：DashScope 走中间 `result-generated`（`sentence_end=false`，与其累计语义天然契合）；OpenAI 走 `…transcription.delta`，因 OpenAI 要增量片段而 vLLM partial 为累计且可修订，故为 **best-effort**（仅纯追加帧取新增后缀作 delta，修订帧跳过；权威全文始终以 `…completed` 为准）。
+- **实时兼容**随对应开关挂载。OpenAI `/realtime` 发送新增后缀，Paraformer `/inference` 发送累计的 `result-generated`，Qwen `/realtime` 使用 `text + stash` 更新预览。OpenAI 和 Qwen 手动模式在提交后返回最终转写。
 - DashScope file_urls 服务端下载需 `httpx`（已含于 requirements-vllm），SSRF 守卫与 `--compat-fetch-*` 参数沿用 standard。
-- `/capabilities` 的 `compat` 段如实反映已挂端点：`{openai, dashscope, realtime, realtime_partial}`。
+- `/capabilities` 的 `compat` 段如实反映已挂端点：`{openai, dashscope, realtime, realtime_partial, realtime_protocols}`。
 
 **启动**
 

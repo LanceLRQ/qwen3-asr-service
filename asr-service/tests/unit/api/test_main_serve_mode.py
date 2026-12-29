@@ -4,8 +4,8 @@
 mode 正确、不误挂离线接口。standard 分支需加载真实模型，留待 T10 集成测试。
 隔离 setup_logger / cfg 全局副作用。
 """
+from app.engines.asr_result import BackendCapabilities
 import logging
-import threading
 import types
 from unittest.mock import MagicMock
 
@@ -59,12 +59,12 @@ def isolated_create_app(tmp_path, monkeypatch):
 
 def _mock_vllm_engine(monkeypatch):
     """mock vllm 引擎/设备/离线任务层，避免真实 GPU / vLLM 加载 / worker 线程。"""
-    import app.main as main
-    monkeypatch.setattr(main, "detect_device",
+    monkeypatch.setattr("app.runtime.assembly.detect_device",
                         lambda: {"type": "cuda", "vram_gb": 24.0, "name": "FakeGPU"})
-    monkeypatch.setattr(main, "resolve_device", lambda req, device_info=None: "cuda")
+    monkeypatch.setattr("app.runtime.assembly.resolve_device", lambda req, device_info=None: "cuda")
 
     class FakeVLLMEngine:
+        capabilities = BackendCapabilities(realtime_incremental=True, word_timestamps=True, punctuation=True)
         def __init__(self, *a, **k): pass
         def load(self): pass
         @property
@@ -72,13 +72,12 @@ def _mock_vllm_engine(monkeypatch):
 
     monkeypatch.setattr("app.engines.vllm_asr_engine.VLLMASREngine", FakeVLLMEngine)
 
-    # 离线任务层在 _assemble_vllm 内惰性导入（venv-vllm 顶层为 None）；patch 真实路径
-    # 拦截，避免真实 TaskManager worker 线程
+    # 首次访问 service.tasks 时才导入任务层，测试中避免启动真实线程。
     class FakeTM:
         def __init__(self, *a, **k): pass
         def set_processor(self, fn): pass
         def start(self): pass
-        def shutdown(self): pass
+        def shutdown(self, *, timeout=5): pass
         def list_tasks(self, status=None): return []
         def get_task(self, task_id): return None
 
@@ -96,6 +95,7 @@ def test_vllm_mode_mounts_stream_and_common(isolated_create_app, monkeypatch):
     health = client.get("/v1/health").json()
     assert health["mode"] == "vllm"
     assert health["capabilities"]["offline_api"] is True       # Phase 1：离线已接入
+    assert health["capabilities"]["word_timestamps"] is True
     assert health["align_enabled"] is True                     # 对齐器（词级时间戳）
     assert health["punc_enabled"] is True                      # 模型原生标点
     stream = health["capabilities"]["stream"]
@@ -103,6 +103,13 @@ def test_vllm_mode_mounts_stream_and_common(isolated_create_app, monkeypatch):
     assert stream["enabled"] is True
     assert stream["partial_results"] is True
     assert stream["word_timestamps"] is False
+    features = health["capabilities"]["features"]
+    assert features["vad"] == {"native": False, "auxiliary": "silero", "can_disable": False}
+    assert stream["features"]["vad"] == {"native": False, "auxiliary": "silero+energy", "can_disable": False}
+    assert features["punctuation"] == {"native": True, "auxiliary": None, "can_disable": False}
+    assert features["word_timestamps"]["native"]
+    assert not features["partial_results"]["native"]
+    assert stream["features"]["partial_results"]["native"]
     assert stream["path"] == "/v2/asr/stream"
 
     # capabilities 在 v1/v2 都可用
@@ -119,14 +126,15 @@ def test_vllm_mode_mounts_stream_and_common(isolated_create_app, monkeypatch):
         assert created["type"] == "session.created"
         assert created["mode"] == "vllm"
         assert created["backend"] == "vllm-native"
+        assert created["capabilities"]["features"] == stream["features"]
         assert created["capabilities"]["partial_results"] is True
 
 
 def test_vllm_mode_requires_cuda(isolated_create_app, monkeypatch):
     """vllm 模式非 CUDA 设备明确退出（不静默降级到 CPU）。"""
     import app.main as main
-    monkeypatch.setattr(main, "detect_device", lambda: {"type": "cpu", "vram_gb": None, "name": "cpu"})
-    monkeypatch.setattr(main, "resolve_device", lambda req, device_info=None: "cpu")
+    monkeypatch.setattr("app.runtime.assembly.detect_device", lambda: {"type": "cpu", "vram_gb": None, "name": "cpu"})
+    monkeypatch.setattr("app.runtime.assembly.resolve_device", lambda req, device_info=None: "cpu")
     with pytest.raises(SystemExit):
         main.create_app(_args(serve_mode="vllm", device="cpu"))
 
@@ -155,17 +163,17 @@ def test_standard_mode_with_stream_mounts_ws(isolated_create_app, monkeypatch):
     """
     import app.main as main
 
-    monkeypatch.setattr(main, "check_ffmpeg", lambda: None)
-    monkeypatch.setattr(main, "detect_device",
+    monkeypatch.setattr("app.pipeline.audio_preprocessor.check_ffmpeg", lambda: None)
+    monkeypatch.setattr("app.runtime.assembly.detect_device",
                         lambda: {"type": "cuda", "vram_gb": 24.0, "name": "FakeGPU"})
-    monkeypatch.setattr(main, "resolve_device", lambda req, device_info=None: "cuda")
+    monkeypatch.setattr("app.runtime.assembly.resolve_device", lambda req, device_info=None: "cuda")
 
     class FakeVAD:
         BACKEND = "pytorch"
-        def __init__(self, *a, **k):
-            self._model = MagicMock()
-            self._infer_lock = threading.Lock()    # 对齐 VADEngine 接口（流式共用推理锁）
+        source = "fsmn"
         def load(self): pass
+        def create_session(self, **kwargs):
+            return MagicMock(flush=MagicMock(return_value=[]))
 
     class FakeASR:
         init_kwargs = None
@@ -176,6 +184,7 @@ def test_standard_mode_with_stream_mounts_ws(isolated_create_app, monkeypatch):
         def load(self): pass
         @property
         def align_enabled(self): return True
+        capabilities = BackendCapabilities(word_timestamps=True)
 
     class FakePunc:
         BACKEND = "pytorch"
@@ -186,12 +195,12 @@ def test_standard_mode_with_stream_mounts_ws(isolated_create_app, monkeypatch):
         def __init__(self, *a, **k): pass
         def set_processor(self, fn): pass
         def start(self): pass
-        def shutdown(self): pass
+        def shutdown(self, *, timeout=5): pass
 
-    monkeypatch.setattr(main, "VADEngine", FakeVAD)
-    monkeypatch.setattr(main, "QwenASREngine", FakeASR)
-    monkeypatch.setattr(main, "PuncEngine", FakePunc)
-    monkeypatch.setattr(main, "TaskManager", FakeTM)
+    monkeypatch.setattr("app.engines.vad_engine.VADEngine", FakeVAD)
+    monkeypatch.setattr("app.engines.qwen_asr_engine.QwenASREngine", FakeASR)
+    monkeypatch.setattr("app.engines.punc_engine.PuncEngine", FakePunc)
+    monkeypatch.setattr("app.runtime.task_manager.TaskManager", FakeTM)
 
     app = main.create_app(_args(
         serve_mode="standard", device="auto", enable_stream=True, asr_batch_size=7))
@@ -201,6 +210,7 @@ def test_standard_mode_with_stream_mounts_ws(isolated_create_app, monkeypatch):
 
     # capabilities 反映实时已启用
     caps = client.get("/v1/capabilities").json()
+    assert caps["word_timestamps"] is True
     assert caps["mode"] == "standard"
     assert caps["offline_api"] is True
     assert caps["stream"]["enabled"] is True
@@ -216,6 +226,7 @@ def test_standard_mode_with_stream_mounts_ws(isolated_create_app, monkeypatch):
         created = ws.receive_json()
         assert created["type"] == "session.created"
         assert created["backend"] == "vad-offline"
+        assert created["capabilities"]["features"] == caps["stream"]["features"]
         assert created["mode"] == "standard"
 
 
@@ -390,35 +401,35 @@ def test_log_effective_config_backfills_runtime_defaults(caplog):
 
 def _mock_standard_engines(monkeypatch):
     """standard 分支的重引擎全套 mock（体例同 test_standard_mode_with_stream_mounts_ws）。"""
-    import app.main as main
 
-    monkeypatch.setattr(main, "check_ffmpeg", lambda: None)
-    monkeypatch.setattr(main, "detect_device",
+    monkeypatch.setattr("app.pipeline.audio_preprocessor.check_ffmpeg", lambda: None)
+    monkeypatch.setattr("app.runtime.assembly.detect_device",
                         lambda: {"type": "cuda", "vram_gb": 24.0, "name": "FakeGPU"})
-    monkeypatch.setattr(main, "resolve_device", lambda req, device_info=None: "cuda")
+    monkeypatch.setattr("app.runtime.assembly.resolve_device", lambda req, device_info=None: "cuda")
 
     class FakeVAD:
         BACKEND = "pytorch"
-        def __init__(self, *a, **k):
-            self._model = MagicMock()
-            self._infer_lock = threading.Lock()
+        source = "fsmn"
         def load(self): pass
+        def create_session(self, **kwargs):
+            return MagicMock(flush=MagicMock(return_value=[]))
 
     class FakeASR:
         def __init__(self, *a, **k): self._model = MagicMock()
         def load(self): pass
         @property
         def align_enabled(self): return False
+        capabilities = BackendCapabilities()
 
     class FakeTM:
         def __init__(self, *a, **k): pass
         def set_processor(self, fn): pass
         def start(self): pass
-        def shutdown(self): pass
+        def shutdown(self, *, timeout=5): pass
 
-    monkeypatch.setattr(main, "VADEngine", FakeVAD)
-    monkeypatch.setattr(main, "QwenASREngine", FakeASR)
-    monkeypatch.setattr(main, "TaskManager", FakeTM)
+    monkeypatch.setattr("app.engines.vad_engine.VADEngine", FakeVAD)
+    monkeypatch.setattr("app.engines.qwen_asr_engine.QwenASREngine", FakeASR)
+    monkeypatch.setattr("app.runtime.task_manager.TaskManager", FakeTM)
 
 
 def test_standard_mode_speaker_enabled(isolated_create_app, monkeypatch):
@@ -695,7 +706,9 @@ def test_vllm_mode_compat_openai_mounted(isolated_create_app, monkeypatch):
     assert compat["openai"] is True
     assert compat["dashscope"] is False
     assert compat["realtime"] is True             # vLLM 流式恒开 → 实时兼容随挂
-    assert compat["realtime_partial"] is True     # R2 增量已下发（OpenAI delta best-effort）
+    assert compat["realtime_partial"] is True
+    assert compat["realtime_protocols"] == ["openai"]
+    assert client.get("/v2/capabilities").json()["stream"]["language_hint"]
 
     r = client.get("/compat/openai/v1/models", headers={"Authorization": "Bearer k"})
     assert r.status_code == 200
@@ -726,5 +739,35 @@ def test_vllm_mode_compat_disabled_by_default(isolated_create_app, monkeypatch):
     client = TestClient(app)
 
     assert client.get("/v2/capabilities").json()["compat"] == {
-        "openai": False, "dashscope": False, "realtime": False, "realtime_partial": False}
+        "openai": False, "dashscope": False, "realtime": False, "realtime_partial": False, "realtime_protocols": []}
     assert client.get("/compat/openai/v1/models").status_code == 404
+
+def test_failed_optional_models_do_not_contribute_capabilities(isolated_create_app, monkeypatch):
+    import app.main as main
+    _mock_standard_engines(monkeypatch)
+    for path in ("app.engines.punc_engine.PuncEngine", "app.engines.speaker_embedding_engine.SpeakerEmbeddingEngine"):
+        monkeypatch.setattr(path, MagicMock(side_effect=RuntimeError("missing weights")))
+    with TestClient(main.create_app(_args(enable_stream=True, enable_punc=True, enable_speaker=True))) as client:
+        health = client.get("/v2/health").json()
+        assert not health["punc_enabled"] and not health["speaker_enabled"]
+        caps = health["capabilities"]
+        for group in (caps, caps["stream"]):
+            assert group["features"]["punctuation"]["auxiliary"] is None
+            assert group["features"]["speaker_labels"]["auxiliary"] is None
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_standard_compat_capabilities_match_routes(isolated_create_app, monkeypatch, stream):
+    import app.main as main
+    _mock_standard_engines(monkeypatch)
+    app = main.create_app(_args(enable_stream=stream, enable_openai_api=True, enable_dashscope_api=False))
+    with TestClient(app) as client:
+        caps = client.get("/v2/capabilities").json()
+        assert caps["compat"] == dict(openai=True, dashscope=False, realtime=stream, realtime_partial=False,
+                                      realtime_protocols=["openai"] if stream else [])
+        assert caps["stream"]["language_hint"] is stream
+        assert client.get("/v2/health").json()["capabilities"] == caps
+        paths = {route.path for route in app.routes}
+        assert "/compat/openai/v1/audio/transcriptions" in paths
+        assert ("/compat/openai/v1/realtime" in paths) == stream
+        assert "/compat/dashscope/api-ws/v1/inference" not in paths

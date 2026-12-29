@@ -14,13 +14,17 @@ import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 
 import numpy as np
 
+from app.engines.asr_result import TranscriptionError
+from app.engines.forced_alignment import resolve_words
+from app.pipeline.sentence_segmenter import restore_punctuation
+from app.runtime.capabilities import feature_sources
 from app.utils.audio_resampler import pcm_bytes_to_array, resample_to_16k
 from app.utils.language import to_engine_language
-from app.utils.result_parser import extract_text, extract_words
-from app.engines.streaming_vad_engine import StreamingVADEngine
+from app.utils.result_parser import extract_words
 from app.runtime.speaker_cluster import OnlineSpeakerClusterer
 from app.runtime.noise_gate import NoiseFloorTracker, rms_dbfs, should_gate
 from app.runtime import scene_mapper
@@ -53,7 +57,7 @@ class AudioBuffer:
         self.sr = sr
         self._chunks: list[np.ndarray] = []
         self._total = 0       # _chunks 内样本总数
-        self._base_ms = 0     # 首样本对应的绝对时间(ms)
+        self._base_samples = 0  # 本次配置后已裁掉的样本数
 
     def append(self, arr: np.ndarray):
         if arr is not None and arr.size:
@@ -67,16 +71,16 @@ class AudioBuffer:
         return self._chunks[0] if self._chunks else np.zeros(0, dtype=np.float32)
 
     def _ms_to_idx(self, ms: int) -> int:
-        idx = int((ms - self._base_ms) * self.sr / 1000)
+        idx = int(ms * self.sr / 1000) - self._base_samples
         return max(0, min(idx, self._total))
 
     @property
     def base_ms(self) -> int:
-        return self._base_ms
+        return self._base_samples * 1000 // self.sr
 
     @property
     def end_ms(self) -> int:
-        return self._base_ms + int(self._total * 1000 / self.sr)
+        return (self._base_samples + self._total) * 1000 // self.sr
 
     @property
     def has_signal(self) -> bool:
@@ -84,7 +88,7 @@ class AudioBuffer:
 
     def slice_ms(self, start_ms, end_ms) -> np.ndarray:
         if start_ms is None:
-            start_ms = self._base_ms
+            start_ms = self.base_ms
         s = self._ms_to_idx(int(start_ms))
         e = self._ms_to_idx(int(end_ms))
         return self._merged()[s:e]
@@ -95,22 +99,31 @@ class AudioBuffer:
             buf = self._merged()[idx:]
             self._chunks = [buf] if buf.size else []
             self._total = int(buf.size)
-            self._base_ms += int(idx * 1000 / self.sr)
+            self._base_samples += idx
+
+    def clear(self):
+        """提交后清空包括不足一毫秒的尾部样本，保留会话时钟。"""
+        self._base_samples += self._total
+        self._chunks.clear()
+        self._total = 0
 
 
 class StreamSession:
     """单个 WS 会话：缓冲音频 → 在线 VAD 断句 → 内存离线解码 → 标点 → 产出 final 信封。"""
 
-    def __init__(self, sid, svad: StreamingVADEngine, asr, punc, executor, asr_sem,
-                 *, language=None, max_segment_sec=30, enable_words=False, speaker=None,
+    def __init__(self, sid, vad, asr, punc, executor, asr_sem,
+                 *, language=None, vad_chunk_ms=200, max_segment_sec=30, enable_words=False, aligner=None, speaker=None,
                  speaker_service=None, noise_filter=False, energy_floor_dbfs=-50.0,
                  snr_min_db=6.0, tagger=None, scene_enable=True, scene_enter_sec=2.0,
                  scene_exit_sec=2.0, scene_silence_dbfs=-50.0, scene_vocal_priority=True,
                  scene_singing_min=0.10, scene_singing_bias=0.0, scene_weights=None,
                  tag_interval_ms=960, tag_topk=5, scene_map=None):
         self.sid = sid
-        self._svad = svad
+        self._vad = vad
+        self._vad_chunk_ms = vad_chunk_ms
+        self._svad = None
         self._asr = asr
+        self._aligner = aligner
         self._punc = punc
         self._executor = executor
         self._asr_sem = asr_sem
@@ -162,7 +175,6 @@ class StreamSession:
         self.audio_fs = _TARGET_SR
         self.language = language
         self.wav_name = sid
-        self.vad_cache = None
         self.seg_id = 0
         self.seg_start_ms = None
         self.buffer = None
@@ -187,8 +199,6 @@ class StreamSession:
             # 避免非法 hint 击穿到引擎抛 Unsupported language
             self.language = to_engine_language(cfg_msg.get("language"))
         self.wav_name = cfg_msg.get("wav_name", self.sid)
-        self.vad_cache = self._svad.new_cache()
-        self._vad_offset_ms = 0
         self._vad_open = False
         self.seg_id = 0
         self.seg_start_ms = None
@@ -197,6 +207,10 @@ class StreamSession:
         self._emit_vad_events = bool(cfg_msg.get("emit_vad_events", False))
         self._apply_session_override(cfg_msg)
         self._apply_noise_override(cfg_msg)
+        if self._svad is not None:
+            self._svad.close()
+        self._svad = self._vad.create_session(
+            chunk_ms=self._vad_chunk_ms, max_end_silence_ms=self._max_end_silence_ms)
         if self._speaker is not None and self._with_diarize:
             self._spk_cluster = OnlineSpeakerClusterer(
                 threshold=self._spk_threshold,
@@ -305,8 +319,14 @@ class StreamSession:
             ignored.append("return_speaker_id")
         if cfg_msg.get("with_words") is True and not self._enable_words:
             ignored.append("with_words")
-        if cfg_msg.get("with_punc") is True and self._punc is None:
+        native_punc = self._asr.capabilities.punctuation
+        if cfg_msg.get("with_punc") is False and native_punc is True:
             ignored.append("with_punc")
+        elif (cfg_msg.get("with_punc") is True and self._punc is None
+              and native_punc is False):
+            ignored.append("with_punc")
+        if cfg_msg.get("scene_preset") and not self._scene_enable:
+            ignored.append("scene_preset")
         return ignored
 
     async def _in_thread(self, fn, *args):
@@ -330,8 +350,7 @@ class StreamSession:
         self.buffer.append(arr)
 
         self._frame_count += 1
-        events = await self._in_thread(
-            self._svad.process_chunk, arr, self.vad_cache, False, self._max_end_silence_ms)
+        events = await self._in_thread(self._svad.feed, arr)
         if events:
             logger.debug(f"[stream] frame#{self._frame_count} 收到{arr.size}样本 VAD事件={events}")
         elif self._frame_count % 16 == 0:      # 约每 2s 一次心跳，监控缓冲是否无界增长
@@ -378,10 +397,7 @@ class StreamSession:
         logger.debug(f"[stream] flush sid={self.sid[:8]} 总帧数={self._frame_count} "
                      f"seg_start={self.seg_start_ms}")
         try:
-            events = await self._in_thread(
-                self._svad.process_chunk, np.zeros(0, dtype=np.float32), self.vad_cache, True,
-                self._max_end_silence_ms,
-            )
+            events = await self._in_thread(self._svad.flush)
         except Exception as e:
             # FunASR 对空输入 + is_final 的行为无保证；失败不阻断末句缓冲冲刷
             logger.warning(f"[stream] VAD final 冲刷失败，继续冲刷剩余缓冲: {e}")
@@ -396,23 +412,21 @@ class StreamSession:
             self.seg_start_ms = None
 
         if self._emit_vad_events:
-            # OpenAI commit 后仍会在本连接继续推流。新 cache 的时间从 0 算起。
-            self.vad_cache = self._svad.new_cache()
-            self._vad_offset_ms = self.buffer.end_ms
-            self.buffer.drop_until_ms(self._vad_offset_ms)
+            # 在线 VAD 的 flush 已推进时间轴，这里只裁掉已提交的音频。
+            self.buffer.clear()
 
     async def _on_event(self, ev):
         t = ev["type"]
         if t == "start":
-            self.seg_start_ms = self._vad_offset_ms + ev["start"]
+            self.seg_start_ms = ev["start"]
             if self._emit_vad_events and not self._vad_open:
                 self._vad_open = True
                 yield {"type": "vad_start", "start": self.seg_start_ms}
         elif t in ("end", "complete"):
-            start_ms = self._vad_offset_ms + ev["start"] if t == "complete" else self.seg_start_ms
+            start_ms = ev["start"] if t == "complete" else self.seg_start_ms
             if start_ms is None:
                 start_ms = self.buffer.base_ms
-            end_ms = self._vad_offset_ms + ev["end"]
+            end_ms = ev["end"]
             async for msg in self._emit_final(start_ms, end_ms):
                 yield msg
             self.seg_start_ms = None
@@ -451,15 +465,36 @@ class StreamSession:
                     yield {"type": "final", "text": ""}
                 return
         t0 = time.monotonic()
-        async with self._asr_sem:                      # 串行化 GPU/ASR
-            res = await self._in_thread(self._asr.transcribe_array, seg, _TARGET_SR, self.language)
+        # 客户端断连可以取消会话，但已发出的同步推理仍占用并发名额直到返回。
+        await self._asr_sem.acquire()
+        decode = self._asr.transcribe_array
+        if self._enable_words:
+            # 已装配独立入口时，等标点确定后再调用一次共享对齐器。失败不重放 ASR。
+            decode = partial(decode, with_words=self._with_words and self._aligner is None)
+        inference = asyncio.create_task(self._in_thread(
+            decode, seg, _TARGET_SR, self.language, str(self.seg_id)))
+
+        def inference_done(task):
+            self._asr_sem.release()
+            if not task.cancelled():
+                task.exception()  # 会话已断开时也回收后台异常
+
+        inference.add_done_callback(inference_done)
+        try:
+            res = await asyncio.shield(inference)
+        except TranscriptionError:
+            raise
+        except Exception as exc:
+            raise TranscriptionError("实时转写失败") from exc
         decode_ms = (time.monotonic() - t0) * 1000
-        text = extract_text(res)
+        text = res.text
+        warnings = []
         if self._punc is not None and self._with_punc and text.strip():
-            try:
-                text = await self._in_thread(self._punc.restore, text)
-            except Exception as e:
-                logger.warning(f"标点恢复失败，使用原始文本: {e}")
+            restored = await self._in_thread(restore_punctuation, text, self._punc)
+            if restored:
+                text = restored
+            else:
+                warnings.append("with_punc")
         # 说话人判定：CPU 任务，在 _asr_sem 之外、线程池内执行（体例同标点）
         spk = None
         spk_name = None
@@ -470,6 +505,7 @@ class StreamSession:
                 spk = self._spk_cluster.assign(emb, int(end_ms - start_ms))
             except Exception as e:
                 logger.warning(f"说话人判定失败，本段不标注: {e}")
+                warnings.append("diarize")
             # 累计本簇语音时长（仅计 ≥min_seg 的段——这些才真正更新了质心；短段只挂靠不建簇，
             # 计入会灌水登记时长门槛与模板 dur）：供显式/自动登记的时长门槛与模板 dur
             if spk is not None and int(end_ms - start_ms) >= self._spk_min_seg_ms:
@@ -483,6 +519,7 @@ class StreamSession:
                         spk_id = hit.get("speaker_id")
                 except Exception as e:
                     logger.warning(f"声纹识别失败，本段不带真名: {e}")
+                    warnings.append("identify_speakers")
         logger.info(f"[stream] final#{self.seg_id} 段[{int(start_ms)},{int(end_ms)}]"
                     f"={int(end_ms - start_ms)}ms 样本={seg.size} 解码={decode_ms:.0f}ms 文本长度={len(text)}")
         msg = {
@@ -492,10 +529,17 @@ class StreamSession:
             "start": int(start_ms),
             "end": int(end_ms),
         }
-        if self._enable_words and self._with_words:
-            words = extract_words(res, int(start_ms) / 1000.0)
+        if self._enable_words and self._with_words and text.strip():
+            start = start_ms / 1000
+            words = await self._in_thread(
+                resolve_words, text, extract_words(res, start), start, end_ms / 1000,
+                self._aligner, (seg, _TARGET_SR), res.language or self.language)
             if words:
                 msg["words"] = words
+            else:
+                warnings.append("with_words")
+        if warnings:
+            msg["warnings"] = warnings
         if spk is not None:
             msg["speaker"] = spk
         if spk_name is not None:
@@ -562,9 +606,12 @@ class StreamSession:
         centroid = cluster.centroid_of(spk)
         if centroid is None:
             return cached
+        failed = []
         mapping = self._speaker_service.map_clusters(
-            [{"label": spk, "centroid": centroid}],
+            [{"label": spk, "centroid": centroid}], failed_labels=failed,
             id_threshold=self._spk_id_threshold, id_margin=self._spk_id_margin)
+        if failed:
+            raise RuntimeError("声纹查询失败")
         hit = mapping[0] if mapping else None
         result = ({"name": hit.get("name"), "speaker_id": hit.get("speaker_id")}
                   if hit and hit.get("speaker_id") else {"name": None, "speaker_id": None})
@@ -575,17 +622,14 @@ class StreamSession:
         if (result["speaker_id"] is None and cfg.STREAM_SPEAKER_AUTO_ENROLL
                 and spk not in self._auto_enrolled
                 and self._spk_dur_ms.get(spk, 0) >= cfg.SPEAKER_AUTO_ENROLL_MIN_SEC * 1000):
-            try:
-                name = self._speaker_service.store.alloc_auto_name()
-                sid = self._speaker_service.enroll_cluster(
-                    name, centroid, self._spk_dur_ms.get(spk, 0) / 1000.0,
-                    consent=True, source="auto")
-                result = {"name": name, "speaker_id": sid}
-                ver = self._speaker_service.store.cache_version
-                self._auto_enrolled.add(spk)
-                logger.info(f"[stream] 自动登记说话人 {spk}→{name} id={sid[:8]}")
-            except Exception as e:
-                logger.warning(f"实时自动登记失败，退回匿名: {e}")
+            name = self._speaker_service.store.alloc_auto_name()
+            sid = self._speaker_service.enroll_cluster(
+                name, centroid, self._spk_dur_ms.get(spk, 0) / 1000.0,
+                consent=True, source="auto")
+            result = {"name": name, "speaker_id": sid}
+            ver = self._speaker_service.store.cache_version
+            self._auto_enrolled.add(spk)
+            logger.info(f"[stream] 自动登记说话人 {spk}→{name} id={sid[:8]}")
         self._spk_name_cache[spk] = {**result, "count": count, "ver": ver}
         return result
 
@@ -659,6 +703,8 @@ class StreamSession:
                 weights=self._scene_weights)
         except Exception as e:
             logger.warning(f"[stream] 场景打标失败，跳过: {e}")
+            yield {"type": "error", "code": "auxiliary_failed", "fatal": False,
+                   "message": "辅助处理失败: scene"}
             return
         # 留存窗级分数供 final 段聚合（per-seg scene）；复用本次推理，不额外占 GPU
         self._scene_window_log.append(
@@ -677,6 +723,23 @@ class StreamSession:
                 "scores": scene_mapper.bucket_scores(tr.scores, self._scene_map),
             }
 
+    def close(self):
+        """释放会话的音频、端点、声纹和场景状态，保留共享引擎。"""
+        if self._svad is not None:
+            self._svad.close()
+            self._svad = None
+        self.buffer = None
+        self.seg_start_ms = None
+        self._spk_cluster = None
+        self._spk_name_cache = {}
+        self._spk_dur_ms = {}
+        self._auto_enrolled = set()
+        self._noise_tracker = None
+        self._scene_smoother = None
+        self._scene_chunks = []
+        self._scene_window_log = []
+        self._scene_samples = 0
+
 
 class VadOfflineBackend:
     """路线 B 活动后端：在线 VAD 断句 + 内存离线 Qwen ASR 解码。实现 StreamBackend 接口。"""
@@ -684,15 +747,18 @@ class VadOfflineBackend:
     mode = "standard"
     backend = "vad-offline"
 
-    def __init__(self, asr, vad, punc=None, *, speaker=None, speaker_service=None,
+    def __init__(self, asr, vad, punc=None, *, mode="standard", aligner=None, speaker=None, speaker_service=None,
                  max_sessions=4, asr_concurrency=1, max_segment_sec=30, vad_chunk_ms=200,
                  noise_filter=False, energy_floor_dbfs=-50.0, snr_min_db=6.0, tagger=None,
                  scene_enable=True, scene_enter_sec=2.0, scene_exit_sec=2.0,
                  scene_silence_dbfs=-50.0, scene_vocal_priority=True,
                  scene_singing_min=0.10, scene_singing_bias=0.0, scene_weights=None,
                  tag_interval_ms=960, tag_topk=5, scene_map=None):
-        self._svad = StreamingVADEngine(vad, chunk_ms=vad_chunk_ms)
+        self.mode = mode
+        self._vad = vad
+        self._vad_chunk_ms = vad_chunk_ms
         self._asr = asr
+        self._aligner = aligner
         self._punc = punc
         self._speaker = speaker
         self._speaker_service = speaker_service
@@ -713,7 +779,7 @@ class VadOfflineBackend:
         self._noise_filter = noise_filter
         self._energy_floor_dbfs = energy_floor_dbfs
         self._snr_min_db = snr_min_db
-        self._enable_words = bool(getattr(asr, "align_enabled", False))
+        self._enable_words = mode == "standard" and asr.capabilities.word_timestamps
         # 在事件循环启动前创建：依赖 Python >=3.10 的 Semaphore 延迟绑定循环语义
         # （setup.sh 已强制 3.10/3.12；<3.10 会在此处 RuntimeError）
         self._asr_sem = asyncio.Semaphore(asr_concurrency)
@@ -725,13 +791,19 @@ class VadOfflineBackend:
         # 临界区仅计数读改写，不阻塞事件循环
         self._count_lock = threading.Lock()
         self.capabilities = {
+            "features": feature_sources(
+                vad=vad.source, punctuation=asr.capabilities.punctuation,
+                word_timestamps=self._enable_words, align=aligner is not None,
+                restore=punc is not None, speaker=speaker is not None),
             "partial_results": False,
             "word_timestamps": self._enable_words,
-            "languages_auto": True,
+            # 通用 HTTP 模型清单只确认模型存在，不能证明上游支持自动语种。
+            "languages_auto": mode == "standard",
             "speaker_labels": speaker is not None,
             "speaker_identification": speaker is not None and speaker_service is not None,
             "noise_filter_tunable": True,   # 客户端可在 start 覆盖 noise_filter/energy_floor_dbfs/snr_min_db
             "speaker_tunable": speaker is not None,   # speaker_threshold/min_seg/max + id_threshold/margin
+            "language_hint": True,
             "endpoint_tunable": True,                 # max_end_silence_ms（断句尾静音）/ max_segment_sec
             "output_toggles": True,                   # with_punc / with_words / diarize 可按会话关闭
             "scene": self._scene_enable,              # 派生场景信封（scene 消息，迟滞平滑）
@@ -746,8 +818,9 @@ class VadOfflineBackend:
 
     def create_session(self, sid) -> StreamSession:
         return StreamSession(
-            sid, self._svad, self._asr, self._punc, self._executor, self._asr_sem,
-            max_segment_sec=self._max_segment_sec, enable_words=self._enable_words,
+            sid, self._vad, self._asr, self._punc, self._executor, self._asr_sem,
+            vad_chunk_ms=self._vad_chunk_ms,
+            max_segment_sec=self._max_segment_sec, enable_words=self._enable_words, aligner=self._aligner,
             speaker=self._speaker, speaker_service=self._speaker_service,
             noise_filter=self._noise_filter, energy_floor_dbfs=self._energy_floor_dbfs,
             snr_min_db=self._snr_min_db, tagger=self._tagger,
@@ -763,18 +836,11 @@ class VadOfflineBackend:
     def release(self, session):
         try:
             if session is not None:
-                session.buffer = None
-                session.vad_cache = None
-                session._spk_cluster = None    # 会话域语义：质心状态随会话释放
-                session._spk_name_cache = {}   # 声纹簇缓存同步清空
-                session._spk_dur_ms = {}       # 簇时长累计随会话释放
-                session._auto_enrolled = set() # 自动登记幂等标记随会话释放
-                session._noise_tracker = None  # 噪声底估计随会话释放
-                session._scene_smoother = None # 场景平滑状态随会话释放
-                session._scene_chunks = []
+                session.close()
         finally:
             with self._count_lock:
                 self._active = max(0, self._active - 1)
 
     def shutdown(self):
-        self._executor.shutdown(wait=False, cancel_futures=True)
+        # 断连后推理线程可能仍在运行，停服时等它退出再卸载共享引擎。
+        self._executor.shutdown(wait=True, cancel_futures=True)

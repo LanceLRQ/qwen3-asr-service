@@ -10,11 +10,14 @@ standard / CPU 模式不导入本模块，故不依赖 vLLM。
     finish_streaming_transcribe(state)         # 冲刷尾音
 底层为同步 vllm.LLM、单流、无 batch、无时间戳；generate 非并发安全 → _infer_lock 串行化。
 """
+from copy import deepcopy
 import logging
 import threading
 
 import numpy as np
 
+from app.engines.asr_result import ASRResult, BackendCapabilities, from_qwen
+from app.engines.forced_alignment import ForcedAlignment
 from app.utils.model_manager import ensure_model
 from app.config import MODEL_REPO_MAP, MODEL_LOCAL_MAP, MODEL_SOURCE
 
@@ -27,6 +30,18 @@ CHUNK_SIZE_SEC_MAX = 5.0
 
 def clamp_chunk_size_sec(value: float) -> float:
     return max(CHUNK_SIZE_SEC_MIN, min(CHUNK_SIZE_SEC_MAX, float(value)))
+
+
+def load_speech_model():
+    """仅 vLLM 加载随包的 CPU 权重。Silero 导入时会修改进程的 torch 线程数。"""
+    import torch
+
+    threads = torch.get_num_threads()
+    try:
+        from silero_vad import load_silero_vad
+    finally:
+        torch.set_num_threads(threads)
+    return load_silero_vad()
 
 
 class VLLMASREngine:
@@ -53,6 +68,7 @@ class VLLMASREngine:
         # 取有界小值=逐批对齐、峰值显存随批大小线性下降（块数为 1 的短音频无差异）。
         self._infer_batch_size = int(infer_batch_size)
         self._model = None
+        self._speech_model = None
         # vllm.LLM.generate 非并发安全：与路线 B 同思路，用锁串行化（见 §3 并发）
         self._infer_lock = threading.Lock()
 
@@ -75,33 +91,48 @@ class VLLMASREngine:
         if self._max_model_len:
             llm_kwargs["max_model_len"] = self._max_model_len
 
-        # 可选 ForcedAligner（离线 transcribe 出词级时间戳用）：在主进程加载一份
-        # transformers 对齐模型，**显存在 vLLM EngineCore 的 gpu_memory_utilization 预算之外**
-        # ——cuda 时须留 GPU 余量（util 过高→对齐前向 OOM），cpu 时彻底无 GPU 争用（float32）。
-        # 下载/加载失败则降级为无对齐（仍可出文本）。aligner 仓库 HF 与 modelscope 都有。
-        if self._enable_align:
-            import torch
-            try:
-                aligner_local = MODEL_LOCAL_MAP["aligner"]
-                ensure_model(MODEL_REPO_MAP[source]["aligner"], aligner_local)
-                on_cpu = self._align_device.startswith("cpu")
-                llm_kwargs["forced_aligner"] = aligner_local
-                llm_kwargs["forced_aligner_kwargs"] = dict(
-                    # CPU 上 bf16 多数算子慢/不支持 → float32；GPU 与主模型一致 bf16
-                    dtype=torch.float32 if on_cpu else torch.bfloat16,
-                    device_map="cpu" if on_cpu else "cuda")
-                logger.info(f"对齐模型将加载: {aligner_local} "
-                            f"(device={'cpu' if on_cpu else 'cuda'})")
-            except Exception as e:
-                logger.warning(f"对齐模型准备失败，离线降级为无词级时间戳: {e}")
-                self._enable_align = False
-
+        self._speech_model = load_speech_model()
         self._model = Qwen3ASRModel.LLM(model=local_dir, **llm_kwargs)
+        if self._enable_align:
+            self._enable_align = ForcedAlignment.attach(self._model, self._align_device)
         logger.info(f"vLLM ASR 引擎已加载: size={self._model_size} "
                     f"gpu_mem={self._gpu_mem} max_model_len={self._max_model_len or '默认'} "
                     f"chunk={self._chunk_size_sec}s align={self._enable_align}"
                     f"{f'@{self._align_device}' if self._enable_align else ''} "
                     f"infer_batch={self._infer_batch_size}")
+
+    def unload(self):
+        import torch
+
+        with self._infer_lock:
+            self._model = None
+            self._speech_model = None
+            torch.cuda.empty_cache()
+
+    def new_speech_detector(self):
+        """每次离线检查、每个候选句独占 Silero 的循环状态和不足 32 ms 的尾帧。"""
+        import torch
+
+        model = deepcopy(self._speech_model)
+        tail = np.empty(0, dtype=np.float32)
+        previous = False
+
+        @torch.no_grad()
+        def detect(samples):
+            nonlocal tail, previous
+            if tail.size:
+                samples = np.concatenate((tail, samples))
+            end = samples.size // 512 * 512
+            tail = samples[end:].copy()
+            for frame in torch.from_numpy(samples[:end]).view(-1, 512):
+                # 连续两帧达到语音阈值才放行，避免单帧噪声尖峰触发整句。
+                positive = model(frame, 16000).item() >= 0.5
+                if previous and positive:
+                    return True
+                previous = positive
+            return False
+
+        return detect
 
     # ── 三段式流式（同步；调用方在线程池内执行，避免阻塞事件循环）──
     def new_state(self, language=None, chunk_size_sec=None):
@@ -125,8 +156,8 @@ class VLLMASREngine:
         return state.text, state.language
 
     # ── 离线一次性转写（同步；与流式共用同一 vllm.LLM 与 _infer_lock，故串行）──
-    def transcribe(self, audio, language=None, with_words: bool = False):
-        """对一段音频做离线转写，返回 [ASRTranscription, ...]（单输入即长度 1）。
+    def transcribe(self, audio, language=None, with_words: bool = False, *, chunk_id: str | None = None) -> ASRResult:
+        """对一段音频做离线转写，返回 单个 ASRResult。
 
         audio 可为文件路径或 (np.ndarray, sr) / np.ndarray（qwen_asr 内部归一化），便于离线
         逐块转写时直接传切块数组、免临时文件。with_words 且对齐器已加载时产词级时间戳。
@@ -136,8 +167,13 @@ class VLLMASREngine:
             raise RuntimeError("vLLM ASR 引擎未加载，请先调用 load()")
         want_ts = bool(with_words) and self._enable_align
         with self._infer_lock:
-            return self._model.transcribe(
+            results = self._model.transcribe(
                 audio=audio, language=language, return_time_stamps=want_ts)
+        return from_qwen(results, audio if isinstance(audio, str) and chunk_id is None else chunk_id)
+
+    @property
+    def aligner(self):
+        return ForcedAlignment(self._model.forced_aligner, self._infer_lock) if self._enable_align else None
 
     def split_chunks(self, wav, sr, chunk_sec):
         """按低能量（静音）边界把长音频切块，返回 [(chunk_wav, offset_sec)]。
@@ -152,6 +188,11 @@ class VLLMASREngine:
     @property
     def is_loaded(self) -> bool:
         return self._model is not None
+
+    @property
+    def capabilities(self) -> BackendCapabilities:
+        return BackendCapabilities(realtime_incremental=True, word_timestamps=self._enable_align,
+                                   punctuation=True)
 
     @property
     def align_enabled(self) -> bool:

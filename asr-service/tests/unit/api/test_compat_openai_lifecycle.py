@@ -33,6 +33,8 @@ from app.api.compat.openai_ws_routes import (
     _map_session_update,
     build_openai_ws_router,
 )
+from app.engines.asr_result import ASRResult, BackendCapabilities
+from app.engines.streaming_vad_engine import StreamingVADEngine
 from app.runtime.stream_session import StreamSession
 from app.runtime.vllm_stream_session import VllmStreamBackend
 
@@ -348,12 +350,17 @@ class FakeSVAD:
         self.events_by_call = events_by_call
         self.calls = 0
 
-    def new_cache(self):
-        return {}
+    def create_session(self, **kwargs):
+        self.calls = 0
+        return self
 
-    def process_chunk(self, arr, cache, is_final, max_end_silence_ms=None):
-        if is_final:
-            return []
+    def close(self):
+        pass
+
+    def flush(self):
+        return []
+
+    def feed(self, arr):
         ev = self.events_by_call.get(self.calls, [])
         self.calls += 1
         return list(ev)
@@ -370,7 +377,8 @@ def _stream_session(configure_msg):
         1: [{"type": "end", "start": None, "end": 1000}],
     })
     asr = MagicMock()
-    asr.transcribe_array.return_value = [types.SimpleNamespace(text="hi")]
+    asr.capabilities = BackendCapabilities()
+    asr.transcribe_array.return_value = ASRResult("hi")
     ex = ThreadPoolExecutor(max_workers=2)
     s = StreamSession("sid", svad, asr, None, ex, asyncio.Semaphore(1))
     s.configure(configure_msg)
@@ -404,6 +412,11 @@ async def test_stream_session_vad_events_on():
 
 
 class _MockEngine:
+    capabilities = BackendCapabilities(realtime_incremental=True)
+
+    def new_speech_detector(self):
+        return lambda audio: bool(np.any(audio))
+
     def new_state(self, language=None, chunk_size_sec=None):
         return types.SimpleNamespace(text="", _acc="")
 
@@ -547,15 +560,20 @@ def test_session_update_cannot_discard_pending_audio(ws_client):
 def test_commit_preserves_speech_after_auto_final_in_same_packet(ws_client, packet_ms):
     # 4600 ms 时 VAD 才确认第一句结束。第二句较短，直到 flush 才能检测出来。
     class DelayedVAD(FakeSVAD):
-        def process_chunk(self, arr, cache, is_final, max_end_silence_ms=None):
-            cache["samples"] = cache.get("samples", 0) + arr.size
-            if is_final and cache["samples"] == 5180 * 16:
+        samples = 0
+
+        def feed(self, arr):
+            self.samples += arr.size
+            return super().feed(arr)
+
+        def flush(self):
+            if self.samples == 5180 * 16:
                 return [{"type": "complete", "start": 4700, "end": 5180}]
-            return super().process_chunk(arr, cache, is_final, max_end_silence_ms)
+            return []
 
     s, ex = _stream_session({})
-    s._svad = DelayedVAD({4599 // packet_ms: [{"type": "complete", "start": 0, "end": 3900}]})
-    s._asr.transcribe_array.side_effect = [[types.SimpleNamespace(text=t)] for t in ("第一句", "末词")]
+    s._vad = DelayedVAD({4599 // packet_ms: [{"type": "complete", "start": 0, "end": 3900}]})
+    s._asr.transcribe_array.side_effect = [ASRResult(t) for t in ("第一句", "末词")]
     pcm = _pcm_ms(3800) + bytes(900 * 32) + _pcm_ms(480)
     try:
         with ws_client(FakeBackend(lambda: s)).websocket_connect(OPENAI_WS) as ws:
@@ -652,7 +670,10 @@ async def test_consecutive_segments_keep_absolute_boundaries(mode, force_split):
     config = {"audio_fs": 16000, "emit_vad_events": True}
     if mode == "standard":
         s, _ = _stream_session(config)
-        s._svad = FakeSVAD({i: [{"type": "start", "start": 0}] for i in range(2)})
+        def generate(*, is_final, **kw):
+            return [] if is_final else [{"value": [[0, -1]]}]
+
+        s._svad = StreamingVADEngine(generate, 200, 800)
         if force_split:
             s._max_segment_sec = 1
             s._svad = FakeSVAD({0: [{"type": "start", "start": 0}]})
@@ -751,11 +772,29 @@ async def test_vllm_submillisecond_remainder_does_not_shift_the_next_turn():
         s._executor.shutdown(wait=False)
 
 
-async def test_native_vllm_keeps_original_per_frame_timestamps():
+async def test_native_vllm_accumulates_fractional_packet_durations():
     s = _vllm_session({"audio_fs": 16000})
     try:
         for _ in range(10):
             await _collect(s.feed_audio(_pcm_ms(100) + bytes(16)))
-        assert (await _collect(s.flush()))[0]["end"] == 1000
+        final, = await _collect(s.flush())
+        assert (final["type"], final["start"], final["end"]) == ("final", 0, 1005)
     finally:
         s._executor.shutdown(wait=False)
+
+
+async def test_commit_drops_fractional_tail_without_losing_clock_precision():
+    session, executor = _stream_session({"emit_vad_events": True})
+    try:
+        def generate(*, is_final, **kwargs):
+            return [] if is_final else [{"value": [[0, -1]]}]
+
+        session._svad = StreamingVADEngine(generate, 200, 800)
+        for start in (0, 100, 201):
+            frame, = await _collect(session.feed_audio(_pcm_ms(100) + _pcm_ms(1)[:16]))
+            assert frame["start"] == start
+            end, final = await _collect(session.flush())
+            assert end["end"] == final["end"] == session.buffer.end_ms
+            assert not session.has_pending_audio
+    finally:
+        executor.shutdown()

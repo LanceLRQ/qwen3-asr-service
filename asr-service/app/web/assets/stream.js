@@ -35,7 +35,7 @@
       'scene.preset': '场景预设',
       'preset.balanced': '均衡（人声优先）', 'preset.live': '直播（人声优先+清唱偏置）',
       'preset.music': '音乐优先',
-      'cap.tip.partial_results': '需 vLLM 模式才支持（当前 vad-offline 后端按段输出，不产增量结果）',
+      'cap.tip.partial_results': 'vLLM 原生流式和远端 Qwen 流式后端支持句中更新',
       // 诊断指标
       'diag.sent': '发送速率', 'diag.recv': '接收速率', 'diag.buf': '发送缓冲',
       'diag.frame': '最大帧', 'diag.stall': '渲染延迟',
@@ -61,7 +61,7 @@
       'adv.speaker': '说话人', 'adv.diarize': '说话人分离', 'adv.spkThreshold': '归簇阈值 (余弦 0.2–0.9)', 'adv.spkMinSeg': '短段门槛 (ms)', 'adv.spkMax': '说话人上限',
       'adv.idThreshold': '识别阈值 (余弦 0–1)', 'adv.idMargin': '区分余量 (余弦 0–1)',
       'adv.output': '输出内容', 'adv.punc': '标点恢复', 'adv.words': '词级时间戳', 'adv.default': '默认',
-      'warn.ignored': '部分参数因功能未启用被忽略：{0}',
+      'warn.ignored': '以下参数未生效：{0}', 'warn.failed': '以下辅助处理未完成：{0}',
       'tab.mic': '麦克风', 'tab.file': '文件模拟',
       // 麦克风
       'mic.start': '开始录音', 'mic.stop': '停止录音', 'mic.forceClose': '强制断开',
@@ -108,7 +108,7 @@
       'scene.preset': 'Scene preset',
       'preset.balanced': 'Balanced (vocal-priority)', 'preset.live': 'Live (vocal + a-cappella bias)',
       'preset.music': 'Music-first',
-      'cap.tip.partial_results': 'Requires vLLM mode (the current vad-offline backend emits per segment, not incrementally)',
+      'cap.tip.partial_results': 'Available with native vLLM streaming or the remote Qwen streaming backend',
       'diag.sent': 'Send rate', 'diag.recv': 'Recv rate', 'diag.buf': 'Send buffer',
       'diag.frame': 'Max frame', 'diag.stall': 'Render lag',
       'diag.unit.frame': 'fr/s', 'diag.unit.msg': 'msg/s', 'diag.unit.kb': 'KB',
@@ -130,7 +130,7 @@
       'adv.speaker': 'Speaker', 'adv.diarize': 'Speaker diarization', 'adv.spkThreshold': 'Cluster threshold (cosine 0.2–0.9)', 'adv.spkMinSeg': 'Min segment (ms)', 'adv.spkMax': 'Max speakers',
       'adv.idThreshold': 'ID threshold (cosine 0–1)', 'adv.idMargin': 'ID margin (cosine 0–1)',
       'adv.output': 'Output', 'adv.punc': 'Punctuation', 'adv.words': 'Word timestamps', 'adv.default': 'default',
-      'warn.ignored': 'Some params were ignored (feature not enabled): {0}',
+      'warn.ignored': 'Ignored options: {0}', 'warn.failed': 'Incomplete processing: {0}',
       'tab.mic': 'Microphone', 'tab.file': 'File simulation',
       'mic.start': 'Start recording', 'mic.stop': 'Stop recording', 'mic.forceClose': 'Force disconnect',
       'mic.hint': 'Grant microphone access, then speak to transcribe live.',
@@ -242,7 +242,7 @@
       // 关闭说话人分离时联动复位声纹识别——identify 依赖 diarize，否则会把 identify_speakers=true
       // 与 diarize=false 一并下发，服务端静默丢弃，UI 却仍显示识别开启
       watch(() => adv.diarize, (on) => { if (!on) identifySpeakers.value = false; });
-      const warn = ref('');               // 非致命软提示（params_ignored）
+      const warn = ref('');               // 参数与辅助处理提示
       // 数值框占位：有服务端默认值时直接显示该值（留空即用此值），否则显示「默认」
       function ph(key) {
         const d = srv.defaults[key];
@@ -277,7 +277,7 @@
         const known = CAP_ORDER.filter(k => k in c);
         const extra = Object.keys(c).filter(k => !CAP_ORDER.includes(k));
         // 已启用排前：成排亮色芯片更易扫读，禁用项弱化随后（sort 稳定，组内保持 CAP_ORDER）
-        // 目前仅「增量结果」带「为何不可用」说明（需 vLLM）；后续若多了再抽成集合/由服务端下发
+        // 目前仅「增量结果」带「为何不可用」说明；后续若多了再抽成集合/由服务端下发
         return known.concat(extra)
           .map(k => ({ key: k, label: t('cap.flag.' + k), on: !!c[k], tip: k === 'partial_results' ? t('cap.tip.partial_results') : '' }))
           .sort((a, b) => Number(b.on) - Number(a.on));
@@ -475,11 +475,10 @@
             for (const f of finals) if (f.speaker === m.label) { f.speakerName = m.name; f.speakerId = m.speaker_id; }
             enrollName[m.label] = '';
           } else if (m.type === 'error') {
-            // 仅 params_ignored（功能未启用的覆盖项）为软提示，单独展示；其余 error
-            // （含非致命的 feed_failed 等）一律走错误提示，避免真实错误被伪装成警告
-            if (m.code === 'params_ignored') {
+            if (m.code === 'params_ignored' || m.code === 'auxiliary_failed') {
               const i = (m.message || '').indexOf(': ');
-              warn.value = i >= 0 ? m.message.slice(i + 2) : (m.message || '');
+              const options = i >= 0 ? m.message.slice(i + 2) : (m.message || '');
+              warn.value = t(m.code === 'params_ignored' ? 'warn.ignored' : 'warn.failed', options);
             } else {
               hint.value = t('err.code', m.code, m.message);
             }
@@ -899,7 +898,7 @@
                 </n-tab-pane>
               </n-tabs>
               <n-alert v-if="hint" type="error" :show-icon="true" style="margin-top:12px;">{{ hint }}</n-alert>
-              <n-alert v-if="warn" type="warning" :show-icon="true" :bordered="false" style="margin-top:12px;">{{ t('warn.ignored', warn) }}</n-alert>
+              <n-alert v-if="warn" type="warning" :show-icon="true" :bordered="false" style="margin-top:12px;">{{ warn }}</n-alert>
             </n-card>
 
             <n-card v-if="canIdentify && identifySpeakers" :bordered="false" class="panel" size="small" style="margin-top:20px;">

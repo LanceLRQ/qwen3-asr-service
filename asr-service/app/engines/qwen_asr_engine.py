@@ -2,6 +2,8 @@ import logging
 import threading
 import warnings
 import torch
+from app.engines.asr_result import ASRResult, BackendCapabilities, from_qwen
+from app.engines.forced_alignment import ForcedAlignment
 from app.utils.model_manager import ensure_model
 from app.config import MODEL_REPO_MAP, MODEL_LOCAL_MAP, MODEL_SOURCE
 
@@ -50,23 +52,9 @@ class QwenASREngine:
             max_new_tokens=256,
         )
 
-        # 可选加载 ForcedAligner
-        if self._enable_align:
-            aligner_local = MODEL_LOCAL_MAP["aligner"]
-            aligner_repo = MODEL_REPO_MAP[source]["aligner"]
-            try:
-                ensure_model(aligner_repo, aligner_local)
-                load_kwargs["forced_aligner"] = aligner_local
-                load_kwargs["forced_aligner_kwargs"] = dict(
-                    dtype=dtype,
-                    device_map=self._device,
-                )
-                logger.info(f"对齐模型将加载: {aligner_local}")
-            except Exception as e:
-                logger.warning(f"对齐模型下载失败，降级为无对齐模式: {e}")
-                self._enable_align = False
-
         self._model = Qwen3ASRModel.from_pretrained(**load_kwargs)
+        if self._enable_align:
+            self._enable_align = ForcedAlignment.attach(self._model, self._device)
 
         # 抑制 transformers 每次 generate 时的 pad_token_id 警告
         logging.getLogger("transformers.generation.utils").setLevel(logging.ERROR)
@@ -80,29 +68,36 @@ class QwenASREngine:
         self,
         audio_path: str,
         language: str | None = None,
-    ) -> list[dict]:
+        with_words: bool = True,
+    ) -> ASRResult:
         """
         对单个音频执行 ASR 识别。
 
         返回:
-            [ASRTranscription, ...]
+            ASRResult
         """
         if self._model is None:
             raise RuntimeError("ASR 模型未加载，请先调用 load()")
 
         with self._infer_lock:
-            results = self._model.transcribe(
-                audio=audio_path,
-                language=language,
-                return_time_stamps=self._enable_align,
-            )
-        return results
+            want_words = self._enable_align and with_words
+            try:
+                results = self._model.transcribe(
+                    audio=audio_path, language=language, return_time_stamps=want_words)
+            except Exception:
+                if not want_words:
+                    raise
+                logger.warning("含时间戳的转写失败，尝试仅转写")
+                results = self._model.transcribe(
+                    audio=audio_path, language=language, return_time_stamps=False)
+        return from_qwen(results, audio_path)
 
     def batch_transcribe(
         self,
         audio_paths: list[str],
         language: str | None = None,
-    ) -> list:
+        with_words: bool = True,
+    ) -> list[ASRResult]:
         """
         批量音频 ASR 识别，利用 Qwen3ASRModel 内部按 max_inference_batch_size 分批并行推理。
 
@@ -111,7 +106,7 @@ class QwenASREngine:
             language: 语言（标量，广播到所有音频）
 
         返回:
-            List[ASRTranscription]，每个元素对应一个输入音频
+            list[ASRResult]，每个元素对应一个输入音频
         """
         if self._model is None:
             raise RuntimeError("ASR 模型未加载，请先调用 load()")
@@ -123,16 +118,22 @@ class QwenASREngine:
             results = self._model.transcribe(
                 audio=audio_paths,
                 language=language,
-                return_time_stamps=self._enable_align,
+                return_time_stamps=self._enable_align and with_words,
             )
-        return results
+        return [from_qwen([item], path) for item, path in zip(results, audio_paths, strict=True)]
+
+    @property
+    def aligner(self):
+        return ForcedAlignment(self._model.forced_aligner, self._infer_lock) if self._enable_align else None
 
     def transcribe_array(
         self,
         audio,
         sr: int = 16000,
         language: str | None = None,
-    ) -> list:
+        chunk_id: str | None = None,
+        *, with_words: bool = True,
+    ) -> ASRResult:
         """对内存音频数组执行 ASR 识别（实时逐句解码，不落盘）。
 
         参数:
@@ -141,7 +142,7 @@ class QwenASREngine:
             language: 语言（可选）
 
         返回:
-            [ASRTranscription, ...]
+            ASRResult
         """
         if self._model is None:
             raise RuntimeError("ASR 模型未加载，请先调用 load()")
@@ -150,9 +151,9 @@ class QwenASREngine:
             results = self._model.transcribe(
                 audio=(audio, sr),
                 language=language,
-                return_time_stamps=self._enable_align,
+                return_time_stamps=self._enable_align and with_words,
             )
-        return results
+        return from_qwen(results, chunk_id)
 
     def unload(self):
         self._model = None
@@ -163,6 +164,10 @@ class QwenASREngine:
     @property
     def is_loaded(self) -> bool:
         return self._model is not None
+
+    @property
+    def capabilities(self) -> BackendCapabilities:
+        return BackendCapabilities(batch=True, word_timestamps=self._enable_align, punctuation=True)
 
     @property
     def align_enabled(self) -> bool:

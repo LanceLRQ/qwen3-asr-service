@@ -2,12 +2,26 @@
 
 **中文** | [English](architecture_EN.md)
 
+## 集成入口与模型调用
+
+standard 和 vLLM 模式在本机加载 Qwen3-ASR。standard 在 GPU 上使用 Transformers，在 CPU 上使用 OpenVINO；vLLM 模式加载自己的 CUDA 引擎。OpenAI 和 DashScope 兼容接口供外部客户端调用，各有独立开关。各模式均可通过 `--web` / `--no-web` 控制 Web UI。
+
+HTTP 服务与 [Python 入口](development.md#在-python-中调用离线流程)共用离线装配和请求校验。standard 和 remote 执行 `ASRPipeline.run`，本地 vLLM 执行 `run_vllm_offline`。同一组引擎只允许一次离线推理。
+
+- `POST /v2/asr/sync` 与 `service.transcribe` 直接返回转写结果，不创建任务。繁忙时分别返回 HTTP 503 或抛出 `OfflineBusy`。
+- `POST /v2/asr` 与 `service.submit` 进入任务队列，完成后在 `result` 中读取相同结构。OpenAI 兼容同步转写仍会提交任务，等待完成后转换为 OpenAI 格式。
+
+Python 原文件归调用方。HTTP 上传文件由服务清理。超时或断连触发协作取消，正在执行的推理退出后才释放名额、清理文件。
+
+remote 模式逐块发送语音到 HTTP 转写服务，接收纯文本、Qwen 语种前缀或已验证的片段相对秒数。`--remote-word-timestamps` 主动请求上游词时间，`--remote-enable-align` 只对缺失或无效的块做本地对齐。standard 和 remote 共用 VAD 整句实时流程，远端句中增量需独立的 `--remote-stream-url` 服务。本地 vLLM 使用原生增量解码。详见[分模式能力矩阵](api/v2/basics.md#按模式选择能力)。
+
 ## 项目结构
 
 ```
 asr-service/
 ├── app/
 │   ├── main.py                    # 服务入口（参数解析 + 按 serve-mode 装配）
+│   ├── offline.py                 # Python 离线入口与任务生命周期
 │   ├── config.py                  # 全局配置
 │   ├── api/
 │   │   ├── routes.py              # 离线批处理路由（v1/v2 工厂）
@@ -25,13 +39,19 @@ asr-service/
 │   │   ├── qwen_asr_engine.py     # Qwen3-ASR 识别引擎（GPU）
 │   │   ├── openvino_asr_engine.py # OpenVINO ASR 引擎（CPU）
 │   │   ├── processor_numpy.py     # 纯 NumPy Mel 提取 + BPE 解码
+│   │   ├── remote_asr_engine.py   # 远端 HTTP 语种和词时间转换
 │   │   ├── vad_engine.py          # FSMN-VAD 语音检测引擎
+│   │   ├── streaming_vad_engine.py # 在线 VAD 会话缓存和毫秒事件
 │   │   └── punc_engine.py         # CT-Transformer 标点引擎
 │   ├── pipeline/
 │   │   ├── asr_pipeline.py        # ASR 流水线编排
+│   │   ├── offline_auxiliary.py   # 离线说话人处理和缺项检查
 │   │   └── audio_preprocessor.py  # ffmpeg 格式转换
 │   ├── runtime/
 │   │   ├── device.py              # 设备检测与选择
+│   │   ├── capabilities.py        # 分模式声明能力来源和关闭条件
+│   │   ├── assembly.py            # HTTP 与 Python 共用的离线引擎装配
+│   │   ├── offline.py             # 直接调用和队列任务共用推理名额
 │   │   ├── task_manager.py        # 任务队列管理
 │   │   ├── task_store.py          # 离线任务持久化（tasks.db）
 │   │   └── stream_session.py      # 实时转写会话（在线 VAD 分段）
@@ -106,6 +126,6 @@ asr-service/
 ## 关键设计
 
 - **引擎模式**：每个模型（ASR/VAD/标点/对齐）封装为独立引擎，加载失败按重要性降级（VAD/ASR 失败终止启动，标点失败降级关闭）。
-- **v1/v2 路由工厂**：同一组控制器函数注册到两个前缀，协议变更全部 additive，旧客户端零破坏。
+- **v1/v2 路由工厂**保留两版的任务接口，原生同步转写仅在 v2 注册。
 - **任务队列**：单工作线程串行处理 + 线程池真超时；可选 write-through 持久化（[tasks.db](configuration.md#离线任务持久化tasksdb)），持久化故障不影响任务执行。
 - **配置链**：启动参数单一 schema 同时驱动 argparse、config.yaml 校验与示例文件，消除多处默认值漂移（详见 [配置文档](configuration.md)）。

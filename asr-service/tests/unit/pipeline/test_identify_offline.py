@@ -9,6 +9,7 @@ import types
 import numpy as np
 import pytest
 
+from app.engines.asr_result import ASRResult, BackendCapabilities
 from app.pipeline.asr_pipeline import ASRPipeline
 
 DIM = 192
@@ -38,7 +39,7 @@ class FakeSpeakerService:
     def __init__(self):
         self.calls: list[list[dict]] = []
 
-    def map_and_enroll_clusters(self, clusters, *, id_threshold=None, id_margin=None):
+    def map_and_enroll_clusters(self, clusters, *, id_threshold=None, id_margin=None, failed_labels=None):
         self.calls.append(clusters)
         out = []
         for c in clusters:
@@ -63,14 +64,12 @@ def run_env(monkeypatch, tmp_path):
     monkeypatch.setattr("app.pipeline.asr_pipeline.sf.write", lambda *a, **k: None)
     monkeypatch.setattr("app.pipeline.asr_pipeline.convert_to_wav", lambda a, b: None)
     monkeypatch.setattr("app.pipeline.asr_pipeline.get_audio_duration", lambda p: 12.0)
-    monkeypatch.setattr("app.pipeline.asr_pipeline.UPLOADS_DIR", str(tmp_path / "up"))
-    monkeypatch.setattr("app.pipeline.asr_pipeline.AUDIO_CHUNKS_DIR", str(tmp_path / "chunks"))
     return tmp_path
 
 
 def _make_pipe(speaker_engine, speaker_service):
-    asr = types.SimpleNamespace(align_enabled=False,
-                                transcribe=lambda audio_path, language: "你好")
+    asr = types.SimpleNamespace(capabilities=BackendCapabilities(),
+                                transcribe=lambda audio_path, language: ASRResult("你好"))
     vad = types.SimpleNamespace(detect=lambda p: [(0, 3000), (8000, 11000)])
     return ASRPipeline(asr_engine=asr, vad_engine=vad, punc_engine=None,
                        speaker_engine=speaker_engine, speaker_service=speaker_service)
@@ -79,7 +78,7 @@ def _make_pipe(speaker_engine, speaker_service):
 def test_identify_attaches_names_and_mapping(run_env, tmp_path):
     service = FakeSpeakerService()
     pipe = _make_pipe(FakeSpeakerEngine(), service)
-    result = pipe.run(str(tmp_path / "a.mp3"), "t1", identify_speakers=True)
+    result = pipe.run(str(tmp_path / "a.mp3"), identify_speakers=True)
 
     assert [seg["speaker"] for seg in result["segments"]] == ["A", "B"]
     assert [seg["speaker_name"] for seg in result["segments"]] == ["张三", "说话人_01"]
@@ -95,7 +94,7 @@ def test_identify_clusters_interface_fields(run_env, tmp_path):
     """S3→V3 衔接面：service 收到 [{"label","centroid","dur_sec"}]。"""
     service = FakeSpeakerService()
     pipe = _make_pipe(FakeSpeakerEngine(), service)
-    pipe.run(str(tmp_path / "a.mp3"), "t1", identify_speakers=True)
+    pipe.run(str(tmp_path / "a.mp3"), identify_speakers=True)
     clusters = service.calls[0]
     assert [c["label"] for c in clusters] == ["A", "B"]
     for c in clusters:
@@ -105,12 +104,12 @@ def test_identify_clusters_interface_fields(run_env, tmp_path):
 
 def test_identify_miss_keeps_anonymous(run_env, tmp_path):
     class AllMissService:
-        def map_and_enroll_clusters(self, clusters, *, id_threshold=None, id_margin=None):
+        def map_and_enroll_clusters(self, clusters, *, id_threshold=None, id_margin=None, failed_labels=None):
             return [{"label": c["label"], "speaker_id": None, "name": None,
                      "score": None} for c in clusters]
 
     pipe = _make_pipe(FakeSpeakerEngine(), AllMissService())
-    result = pipe.run(str(tmp_path / "a.mp3"), "t1", identify_speakers=True)
+    result = pipe.run(str(tmp_path / "a.mp3"), identify_speakers=True)
     assert all("speaker_name" not in seg for seg in result["segments"])
     assert [seg["speaker"] for seg in result["segments"]] == ["A", "B"]   # 匿名保留
     assert result["speakers"][0]["speaker_id"] is None
@@ -119,7 +118,7 @@ def test_identify_miss_keeps_anonymous(run_env, tmp_path):
 def test_identify_flag_off_keeps_s3_shape(run_env, tmp_path):
     service = FakeSpeakerService()
     pipe = _make_pipe(FakeSpeakerEngine(), service)
-    result = pipe.run(str(tmp_path / "a.mp3"), "t1", identify_speakers=False)
+    result = pipe.run(str(tmp_path / "a.mp3"), identify_speakers=False)
     assert result["speakers"] == ["A", "B"]            # 纯标签列表（S3 形态）
     assert all("speaker_name" not in seg for seg in result["segments"])
     assert service.calls == []
@@ -127,7 +126,7 @@ def test_identify_flag_off_keeps_s3_shape(run_env, tmp_path):
 
 def test_identify_without_service_keeps_s3_shape(run_env, tmp_path):
     pipe = _make_pipe(FakeSpeakerEngine(), None)
-    result = pipe.run(str(tmp_path / "a.mp3"), "t1", identify_speakers=True)
+    result = pipe.run(str(tmp_path / "a.mp3"), identify_speakers=True)
     assert result["speakers"] == ["A", "B"]
     assert all("speaker_name" not in seg for seg in result["segments"])
 
@@ -135,7 +134,7 @@ def test_identify_without_service_keeps_s3_shape(run_env, tmp_path):
 def test_identify_skipped_when_diarization_fails(run_env, tmp_path):
     service = FakeSpeakerService()
     pipe = _make_pipe(BoomSpeakerEngine(), service)
-    result = pipe.run(str(tmp_path / "a.mp3"), "t1", identify_speakers=True)
+    result = pipe.run(str(tmp_path / "a.mp3"), identify_speakers=True)
     assert "speakers" not in result                    # 分离失败 → 降级一致
     assert service.calls == []                         # 不调用声纹服务
 
@@ -144,10 +143,23 @@ def test_identify_with_diarize_off_warns_not_silent(run_env, tmp_path):
     """diarize=false 时声纹库虽就位也无法识别（不聚类）——须软提示而非静默丢弃。"""
     service = FakeSpeakerService()
     pipe = _make_pipe(FakeSpeakerEngine(), service)
-    result = pipe.run(str(tmp_path / "a.mp3"), "t1", identify_speakers=True,
+    result = pipe.run(str(tmp_path / "a.mp3"), identify_speakers=True,
                       options={"diarize": False, "speaker_id_threshold": 0.5})
     assert "speakers" not in result
     assert all("speaker_name" not in seg for seg in result["segments"])
     assert service.calls == []                          # 未触达声纹库
     assert "identify_speakers" in result["warnings"]
     assert "speaker_id_threshold/margin" in result["warnings"]
+
+
+def test_failed_identification_keeps_anonymous_labels_and_warns(run_env, tmp_path):
+    from unittest.mock import Mock
+
+    service = Mock()
+    service.map_and_enroll_clusters.side_effect = RuntimeError("private")
+    pipe = _make_pipe(FakeSpeakerEngine(), service)
+    result = pipe.run(str(tmp_path / "a.mp3"), identify_speakers=True,
+                      options={"return_speaker_id": True})
+    assert result["speakers"] == ["A", "B"]
+    assert sorted(result["warnings"]) == ["identify_speakers", "return_speaker_id"]
+    assert "private" not in str(result)

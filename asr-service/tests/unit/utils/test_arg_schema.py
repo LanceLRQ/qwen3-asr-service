@@ -11,6 +11,13 @@ from app.utils.arg_schema import ARG_SPECS, build_parser, schema_defaults
 # 重构前 main.py argparse 的默认值表（dest 键），作为零行为变化的基准
 LEGACY_DEFAULTS = {
     "serve_mode": "standard",
+    "remote_base_url": None,
+    "remote_stream_url": None,
+    "remote_model": "qwen3-asr",
+    "remote_api_key": None,
+    "remote_timeout": 60.0,
+    "remote_enable_align": False,
+    "remote_word_timestamps": False,
     "device": "auto",
     "model_size": None,
     "enable_align": True,
@@ -23,6 +30,7 @@ LEGACY_DEFAULTS = {
     "asr_batch_size": 32,
     "api_key": None,
     "max_queue_size": None,
+    "sync_timeout": 300,
     "enable_stream": False,
     "max_stream_sessions": None,
     "stream_asr_concurrency": None,

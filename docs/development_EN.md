@@ -4,6 +4,65 @@
 
 For contributors: dev environment, testing, end-to-end smoke, key code conventions. For architecture and pipeline see [Architecture](architecture_EN.md); for the full parameter table see [Configuration](configuration_EN.md).
 
+## Call the offline pipeline from Python
+
+Run the [example](../asr-service/examples/offline.py) from `asr-service/` in the Python environment for your configuration. The default is direct transcription. Add `--task` to submit a task and wait. Press Ctrl+C while waiting to request cancellation.
+
+```bash
+python -m examples.offline short.wav --config config.yaml --language zh
+python -m examples.offline meeting.wav --config config.yaml --task
+```
+
+Use one configuration per process. Call `open_offline` once to reuse the engines across files. Exiting the context releases resources. The caller chooses how to run each file regardless of its duration.
+
+| Execution | Python | Native HTTP | On success |
+|---|---|---|---|
+| Direct | `service.transcribe` | [`POST /v2/asr/sync`](api/v2/transcription_EN.md#synchronous-transcription) | [Transcription result](api/v2/tasks_EN.md#result-structure) with no task record |
+| Queued | `service.submit` | [`POST /v2/asr`](api/v2/transcription_EN.md#submit-asr-task) | Python returns the ID, HTTP returns an object containing `task_id`. Read `result` after completion. |
+
+```python
+from app.offline import open_offline
+
+with open_offline(["--config", "config.yaml"]) as service:
+    print(service.capabilities)
+    result = service.transcribe("short.wav", language="zh", with_words=True)
+    print(result["full_text"], result.get("warnings", []))
+
+    task_id = service.submit("meeting.wav", language="zh-CN", diarize=True)
+    print(service.tasks.get_task(task_id)["progress"])
+    task = service.tasks.wait_done(task_id, timeout=60)
+    if task is None:  # This example requests cancellation after one minute.
+        service.tasks.cancel_task(task_id)
+        task = service.tasks.wait_done(task_id, timeout=60)
+    if task is not None:
+        print(task["status"], task["result"], task["error"])
+```
+
+Direct calls need no HTTP service, task worker or task database. The first submission or access to `service.tasks` starts the task manager. Persistence follows `enable_task_store`. If another service process is using the task database, configure a separate `task_db_path` for this process to prevent startup cleanup from marking the other process's unfinished tasks as failed.
+
+A `wait_done` timeout returns `None` and leaves the task running. `cancel_task` returns the previous state while in-flight inference may still be finishing. Keep the source file available until processing ends. The caller retains ownership on success, failure and cancellation.
+
+Both methods take a file path followed by keyword arguments named after the [native form fields](api/v2/transcription_EN.md#submit-asr-task). `zh`, `zh-CN` and `Chinese` are equivalent. Omit `with_words`, `with_punc` or `diarize` to inherit defaults, or pass `True` or `False` to request a specific setting. `max_segment` takes an integer from 1 to 30. Both voiceprint thresholds range from 0 to 1. Check `warnings` for options that could not take effect.
+
+Direct calls and queued tasks share one offline inference slot. When busy, `transcribe` raises `app.runtime.offline.OfflineBusy`. Use `submit` explicitly to queue work. In an event loop, move blocking calls to a worker thread and keep `service` open until the calls finish.
+
+```python
+import asyncio
+
+async def transcribe_clip(service, path):
+    return await asyncio.to_thread(service.transcribe, path, language="zh")
+```
+
+For a queued task, use `await asyncio.to_thread(service.tasks.wait_done, task_id, timeout=60)`. `transcribe` also accepts `progress_callback` and `cancelled` callbacks. Callers with custom engines can still use `ASRPipeline.run` (standard and remote) or `run_vllm_offline` (local vLLM). These are project-internal APIs.
+
+An offline engine returns `ASRResult` for each input, carrying chunk identity, text, optional language, and optional `WordTime` entries in seconds from the start of that chunk. Convert vendor responses inside the engine. Declare offline, batch, word-time and incremental decoding capabilities explicitly. The pipeline converts to global seconds once; protocol adapters handle public units. For effective offline timestamps, query `GET /v2/capabilities` and read `word_timestamps`. In remote mode, `--remote-enable-align` loads a separate local aligner. Request `with_words=false` to skip alignment for a file.
+
+For a new adapter, follow the [recorded upstream response](baselines/s6-capabilities/verbose.json). The remote adapter reads top-level `language` and `words[].word/start/end`. It validates times in seconds relative to the submitted clip. A malformed list invalidates that chunk's words only. Choose the first valid language from structured metadata, the Qwen prefix and the request. Never infer units from numeric values.
+
+Offline VAD `detect(path)` returns millisecond intervals. `create_session` shares the adapter's inference lock and gives each stream its own state. `feed` and `flush` emit millisecond boundaries. Call `close` to release the session. A punctuation adapter implements `restore(text)` and preserves spoken content. The speaker engine takes a 16 kHz mono waveform and windows in seconds via `embed_windows`. Cluster labels are selected with `label_for(start, end)` in seconds. See the [S6 checks](baselines/s6-capabilities/README.md).
+
+See the [S5 verification report](baselines/s5-offline/README.md) for requests, results and reproduction steps across all four entry points. See the [S3 offline comparison](baselines/s3-offline/README.md) for measurements across six runtime configurations.
+
 ## Table of Contents
 
 - [1. Dev environment](#1-dev-environment)
@@ -47,6 +106,8 @@ venv/bin/python -m pip install -r requirements-test.txt   # tests
 Add **runtime** deps to `requirements.txt` (e.g. `httpx` for the compat DashScope download); test-only deps to `requirements-test.txt`.
 
 ## 3. Running tests
+
+For GPU tests, use the [cross-stage regression guide](baselines/README.md). It covers all four offline entry points, diarization without word timing and aligner load failures. Use the pinned commits to reproduce historical assertions.
 
 ```bash
 cd asr-service

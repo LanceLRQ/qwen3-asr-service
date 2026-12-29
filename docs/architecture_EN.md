@@ -2,12 +2,26 @@
 
 [中文](architecture.md) | **English**
 
+## How an integration reaches the model
+
+The standard and vLLM modes load Qwen3-ASR locally. Standard uses Transformers on GPU or OpenVINO on CPU. The vLLM mode loads its own CUDA engine. OpenAI and DashScope compatibility expose inbound APIs. Each protocol has its own enable switch. The Web UI is optional (`--web` / `--no-web`).
+
+The HTTP service and [Python entry point](development_EN.md#call-the-offline-pipeline-from-python) share offline engine setup and request validation. Standard and remote use `ASRPipeline.run`. Local vLLM uses `run_vllm_offline`. Each set of engines handles one offline inference at a time.
+
+- `POST /v2/asr/sync` and `service.transcribe` return the transcription directly without creating a task. A busy slot returns HTTP 503 or raises `OfflineBusy`, respectively.
+- `POST /v2/asr` and `service.submit` queue a task. Its `result` has the same structure after completion. OpenAI-compatible synchronous transcription still submits a task, waits and converts the result to OpenAI format.
+
+Python callers own their input files. The service cleans up HTTP uploads. A timeout or disconnect requests cooperative cancellation. The slot and uploaded file are released only after in-flight inference exits.
+
+Remote mode sends each VAD chunk to the HTTP transcription service. It accepts plain text, the Qwen language prefix and verified word times in chunk-relative seconds. `--remote-word-timestamps` requests word times from a compatible upstream. `--remote-enable-align` adds local alignment for missing or invalid chunks. Standard and remote share the whole-utterance VAD path. Remote incremental decoding requires a separate `--remote-stream-url` service. Local vLLM uses its native decoder. See [capabilities by mode](api/v2/basics_EN.md#choosing-capabilities-by-mode).
+
 ## Project Structure
 
 ```
 asr-service/
 ├── app/
 │   ├── main.py                    # Service entry (argument parsing + serve-mode assembly)
+│   ├── offline.py                 # Python offline entry point and task lifecycle
 │   ├── config.py                  # Global configuration
 │   ├── api/
 │   │   ├── routes.py              # Offline batch routes (v1/v2 factory)
@@ -25,13 +39,19 @@ asr-service/
 │   │   ├── qwen_asr_engine.py     # Qwen3-ASR recognition engine (GPU)
 │   │   ├── openvino_asr_engine.py # OpenVINO ASR engine (CPU)
 │   │   ├── processor_numpy.py     # Pure NumPy Mel extraction + BPE decoding
+│   │   ├── remote_asr_engine.py   # Remote HTTP language and word-time conversion
 │   │   ├── vad_engine.py          # FSMN-VAD voice activity detection engine
+│   │   ├── streaming_vad_engine.py # Per-session VAD state and millisecond events
 │   │   └── punc_engine.py         # CT-Transformer punctuation engine
 │   ├── pipeline/
 │   │   ├── asr_pipeline.py        # ASR pipeline orchestration
+│   │   ├── offline_auxiliary.py   # Offline speaker labels and missing-output checks
 │   │   └── audio_preprocessor.py  # ffmpeg format conversion
 │   ├── runtime/
 │   │   ├── device.py              # Device detection and selection
+│   │   ├── capabilities.py        # Feature sources and per-mode controls
+│   │   ├── assembly.py            # Shared offline engine setup for HTTP and Python
+│   │   ├── offline.py             # Shared inference slot for direct calls and tasks
 │   │   ├── task_manager.py        # Task queue management
 │   │   ├── task_store.py          # Offline task persistence (tasks.db)
 │   │   └── stream_session.py      # Real-time session (online VAD segmentation)
@@ -106,6 +126,6 @@ Offline and real-time share the same model engines (VAD/ASR/punctuation); the re
 ## Key Design Decisions
 
 - **Engine pattern**: each model (ASR/VAD/punctuation/alignment) is wrapped in an independent engine; load failures degrade by importance (VAD/ASR failures abort startup, punctuation failure degrades to disabled).
-- **v1/v2 route factories**: the same controller functions are registered under both prefixes; all protocol changes are additive, so old clients never break.
+- **v1/v2 route factories** keep task endpoints under both prefixes and register native synchronous transcription only in v2.
 - **Task queue**: a single worker thread processes serially with a thread pool providing true timeouts; optional write-through persistence ([tasks.db](configuration_EN.md#offline-task-persistence-tasksdb)) — persistence failures never affect task execution.
 - **Configuration chain**: a single startup-parameter schema drives argparse, config.yaml validation and the example file simultaneously, eliminating default-value drift (see the [configuration reference](configuration_EN.md)).

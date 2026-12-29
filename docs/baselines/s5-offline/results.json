@@ -1,0 +1,125 @@
+{
+  "capabilities": {
+    "mode": "standard",
+    "offline_api": true,
+    "word_timestamps": true,
+    "speaker_labels": true,
+    "speaker_identification": false,
+    "audio_tagging": false,
+    "scene": false
+  },
+  "samples": {
+    "short": {
+      "input_sha256": "7391c1a5dfa13b390080c10da315d015317160685727e937f2763a7c7ef278c9",
+      "request": {
+        "language": "en",
+        "with_words": true,
+        "diarize": true,
+        "with_punc": true
+      },
+      "result_sha256": {
+        "http_sync": "f9b60b4e7387ddc1c10d6b529f200cda7bd4bf827082c20673c2699e1cfeee73",
+        "http_task": "f9b60b4e7387ddc1c10d6b529f200cda7bd4bf827082c20673c2699e1cfeee73",
+        "python_direct": "f9b60b4e7387ddc1c10d6b529f200cda7bd4bf827082c20673c2699e1cfeee73",
+        "python_task": "f9b60b4e7387ddc1c10d6b529f200cda7bd4bf827082c20673c2699e1cfeee73"
+      },
+      "http_task_deltas": [
+        0,
+        1
+      ],
+      "speakers": [
+        "A"
+      ],
+      "segments": 1,
+      "words": 6,
+      "warnings": [
+        "with_punc"
+      ],
+      "text": "The blue train leaves at noon."
+    },
+    "dialogue": {
+      "input_sha256": "2de70de9210b9d3ae7bd2584ebd41ca2131a9cd06e830fa1c5e9e8cca11cd230",
+      "request": {
+        "language": "en",
+        "with_words": true,
+        "diarize": true,
+        "with_punc": true
+      },
+      "result_sha256": {
+        "http_sync": "b440bd23c5be425e22a0c7299226b3820d45cc981d8493e00c6e4518f5d86419",
+        "http_task": "b440bd23c5be425e22a0c7299226b3820d45cc981d8493e00c6e4518f5d86419",
+        "python_direct": "b440bd23c5be425e22a0c7299226b3820d45cc981d8493e00c6e4518f5d86419",
+        "python_task": "b440bd23c5be425e22a0c7299226b3820d45cc981d8493e00c6e4518f5d86419"
+      },
+      "http_task_deltas": [
+        0,
+        1
+      ],
+      "speakers": [
+        "A"
+      ],
+      "segments": 3,
+      "words": 18,
+      "warnings": [
+        "with_punc"
+      ],
+      "text": "The blue train leaves at noon.Please meet me at the station.I will bring the yellow bag."
+    },
+    "silence": {
+      "input_sha256": "262d1f34f300560a4c82ba8127ddea9e1d72946f187fdbd3e8f70ee096077aec",
+      "request": {
+        "language": "en",
+        "with_words": true,
+        "diarize": true,
+        "with_punc": true
+      },
+      "result_sha256": {
+        "http_sync": "95a1b7a9769e100c424ba50acb904ffc44175b84b319156374422bd9bccd2f8b",
+        "http_task": "95a1b7a9769e100c424ba50acb904ffc44175b84b319156374422bd9bccd2f8b",
+        "python_direct": "95a1b7a9769e100c424ba50acb904ffc44175b84b319156374422bd9bccd2f8b",
+        "python_task": "95a1b7a9769e100c424ba50acb904ffc44175b84b319156374422bd9bccd2f8b"
+      },
+      "http_task_deltas": [
+        0,
+        1
+      ],
+      "speakers": [],
+      "segments": 0,
+      "words": 0,
+      "warnings": [
+        "with_punc"
+      ],
+      "text": ""
+    },
+    "long": {
+      "input_sha256": "4408942c8e52e5316fd349dd164a067b9ec765105b9ebe8135e77f4b5b33f273",
+      "request": {
+        "language": "en",
+        "with_words": true,
+        "diarize": true,
+        "with_punc": true
+      },
+      "result_sha256": {
+        "http_sync": "81cd7b52b43a5d2369a1d1af18f49cef2d714d4e90d1ff8e7816822ba5cdfd91",
+        "http_task": "81cd7b52b43a5d2369a1d1af18f49cef2d714d4e90d1ff8e7816822ba5cdfd91",
+        "python_direct": "81cd7b52b43a5d2369a1d1af18f49cef2d714d4e90d1ff8e7816822ba5cdfd91",
+        "python_task": "81cd7b52b43a5d2369a1d1af18f49cef2d714d4e90d1ff8e7816822ba5cdfd91"
+      },
+      "http_task_deltas": [
+        0,
+        1
+      ],
+      "speakers": [
+        "A",
+        "B",
+        "C"
+      ],
+      "segments": 30,
+      "words": 180,
+      "warnings": [
+        "with_punc"
+      ],
+      "text": "The blue train leaves at noon.Please meet me at the station.I will bring the yellow gag.The blue train leaves at noon.Please meet me at the station.I will bring the yellow bag.The blue train leaves at noon.Please meet me at the station.I will bring the yellow gag.The blue train leaves at noon.Please meet me at the station.I will bring the yellow bag.The blue train leaves at noon.Please meet me at the station.I will bring the yellow gag.The blue train leaves at noon.Please meet me at the station.I will bring the yellow bag.The blue train leaves at noon.Please meet me at the station.I will bring the yellow gag.The blue train leaves at noon.Please meet me at the station.I will bring the yellow bag.The blue train leaves at noon.Please meet me at the station.I will bring the yellow gag.The blue train leaves at noon.Please meet me at the station.I will bring the yellow bag."
+    }
+  }
+}

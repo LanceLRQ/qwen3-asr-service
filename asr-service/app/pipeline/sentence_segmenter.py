@@ -20,10 +20,15 @@ evolution.md §二.4 的落地：把"处理用的 ASR 切块（受 MAX_SEGMENT_D
 
 输出句子级 segments（同形），其中 start/end 为绝对秒，words/speaker 视有无透传。
 """
+import logging
 import math
+import re
 
 from app import config as cfg
 
+logger = logging.getLogger(__name__)
+
+_CLOSING = "”’」』》）】)]}\"'"
 _SENTENCE_PUNCT = "。！？!?;；"   # 句末标点（中英）
 _CLAUSE_PUNCT = "，,、"          # 子句标点（超长句弱切点）
 _FAIL_MARK = "[识别失败]"
@@ -35,10 +40,17 @@ _ABBREVIATIONS = {
 }
 
 
+def chunk_separator(left, right):
+    """独立识别块交界处的英文单词需要一个空格。"""
+    boundary = left[-1:] + right[:1]
+    return " " if len(boundary) == 2 and boundary.isascii() and boundary.isalnum() else ""
+
+
 def segment_sentences(chunks, *, max_segment=None,
-                      long_pause_ms=None, short_pause_ms=None, dedupe=True):
+                      long_pause_ms=None, short_pause_ms=None, dedupe=True, transcript_parts=None):
     """把 ASR 处理块重组为句子级 segments。max_segment 为 None/0 时不按时长切。
 
+    transcript_parts 接收最终输出段的全文片段，只在独立块的英文词界补空格。
     dedupe=True 时先去除"处理块被拦腰切断"导致的边界重复识别（仅作用于紧邻块边界，
     见 dedupe_contiguous_boundaries）。
     """
@@ -64,21 +76,23 @@ def segment_sentences(chunks, *, max_segment=None,
             sentences.append(buf)
             buf = None
 
-    def append_piece(piece, hard_after):
+    def append_piece(piece, hard_after, separator):
         nonlocal buf
+        # 局部对齐失败时将缺词片段单独输出，保留相邻片段的有效词时间。
+        if buf is not None and bool(buf["words"]) != bool(piece["words"]):
+            flush()
         if buf is None:
             buf = {
                 "text": piece["text"],
+                "separator": separator,
                 "words": list(piece["words"]) if piece["words"] else None,
                 "start": piece["start"],
                 "end": piece["end"],
                 "speaker": piece.get("speaker"),
             }
         else:
-            buf["text"] += piece["text"]
+            buf["text"] += separator + piece["text"]
             if piece["words"]:
-                if buf["words"] is None:
-                    buf["words"] = []
                 buf["words"].extend(piece["words"])
             buf["end"] = max(buf["end"], piece["end"])
         if hard_after:
@@ -107,12 +121,13 @@ def segment_sentences(chunks, *, max_segment=None,
         pieces = _split_chunk_pieces(chunk, long_pause)
         nxt = chunks[ci + 1] if ci + 1 < len(chunks) else None
         for k, piece in enumerate(pieces):
+            separator = chunk_separator(prev["text"], text) if prev and k == 0 else ""
             if k < len(pieces) - 1:
                 # 块内片段：以内部句末标点 / 长停顿结尾 → 强切
-                append_piece(piece, hard_after=True)
+                append_piece(piece, hard_after=True, separator=separator)
             else:
                 append_piece(piece, hard_after=_chunk_end_is_hard(
-                    piece, chunk, nxt, speaker, long_pause, short_pause))
+                    piece, chunk, nxt, speaker, long_pause, short_pause), separator=separator)
         prev = chunk
     flush()
 
@@ -132,6 +147,8 @@ def segment_sentences(chunks, *, max_segment=None,
         if s.get("speaker") is not None:
             seg["speaker"] = s["speaker"]
         out.append(seg)
+        if transcript_parts is not None and s["text"] != _FAIL_MARK:
+            transcript_parts.append(s.get("separator", "") + s["text"])
     return out
 
 
@@ -200,9 +217,44 @@ def _chunk_end_is_hard(piece, chunk, nxt, speaker, long_pause, short_pause):
         return True
     gap = float(nxt["start"]) - float(chunk["end"])
     spk_change = _speaker_changed(speaker, nxt.get("speaker"))
-    if _ends_with_sentence_punct(piece["text"]) and (gap >= short_pause or spk_change):
+    if has_sentence_punctuation(piece["text"]) and (gap >= short_pause or spk_change):
         return True              # 块末标点 + 真实停顿/换人 → 真句末
     return gap >= long_pause or spk_change   # 无标点也可被长停顿/换人切开
+
+
+def split_speaker_turns(segments, diar):
+    """同一句内的换人只在有明确窗口证据的词边界切开，保留原文中的标点与空格。"""
+    for seg in segments:
+        words = seg.get("words")
+        if not words or len(words) < 2:
+            yield seg
+            continue
+        if diar.label_for(words[0]["start"], words[-1]["end"], require_single=True) is not None:
+            yield seg
+            continue
+        cuts = []
+        previous = None
+        for i, word in enumerate(words):
+            label = diar.label_for(word["start"], word["end"], require_single=True)
+            if label is None:
+                continue
+            if previous is not None and label != previous:
+                cuts.append(i)
+            previous = label
+        if not cuts:
+            yield seg
+            continue
+        yield from _word_slices(seg["text"], words, _word_positions(seg["text"], words), cuts)
+
+
+def _word_slices(text, words, positions, cuts):
+    """按词索引切原文，词间的标点和空格留在前段。"""
+    first = start = 0
+    for end in [*cuts, len(words)]:
+        stop = positions[end] if end < len(words) else len(text)
+        yield {"text": text[start:stop], "words": words[first:end],
+               "start": words[first]["start"], "end": words[end - 1]["end"]}
+        first, start = end, stop
 
 
 def _speaker_changed(a, b) -> bool:
@@ -224,17 +276,30 @@ def _split_chunk_pieces(chunk, long_pause):
 
     positions = _word_positions(text, words) if words else None
 
-    cuts = set()
-    for i in range(n):
-        if _is_sentence_end_at(text, i):
-            cuts.add(i + 1)                          # 在标点之后切
-    if words and positions:
-        for wi in range(len(words) - 1):
-            if (words[wi + 1]["start"] - words[wi]["end"]) >= long_pause:
-                cuts.add(positions[wi + 1])          # 长词间隙：在后一词起始处切
-    cuts = sorted(c for c in cuts if 0 < c < n)      # 排除块末切点（块末单独处理）
+    if words:
+        # 每对相邻词之间只切一次，优先用句末标点，跳过落在词内的切点。
+        spans = []
+        start = 0
+        punctuation = sentence_cuts(text)
+        cut = next(punctuation, None)
+        for i in range(1, len(words)):
+            prev_end = positions[i - 1] + len(words[i - 1]["text"])
+            while cut is not None and cut < prev_end:
+                cut = next(punctuation, None)
+            paused = words[i]["start"] - words[i - 1]["end"] >= long_pause
+            if cut is not None and cut <= positions[i]:
+                end = cut
+            elif paused:
+                end = positions[i]
+            else:
+                continue
+            spans.append((start, end))
+            # 长停顿处沿用原先的纯空白丢弃规则，左引号等符号随下句保留。
+            start = positions[i] if paused and text[end:positions[i]].isspace() else end
+        spans.append((start, n))
+    else:
+        spans = _spans(0, n, sentence_cuts(text))
 
-    spans = _spans(0, n, cuts)
     pieces = _pieces(text, words, positions, cs, ce, spans, speaker)
     return pieces or [{"text": text, "words": words, "start": cs, "end": ce, "speaker": speaker}]
 
@@ -245,25 +310,44 @@ def _apply_max_segment(sentences, max_seg, short_pause):
     """超过 max_seg 的句子：先按子句标点细切，仍超长且无标点的片段按时间硬切。"""
     out = []
     for s in sentences:
-        if (s["end"] - s["start"]) <= max_seg:
+        if s["text"] == _FAIL_MARK or (s["end"] - s["start"]) <= max_seg:
             out.append(s)
             continue
-        out.extend(_subsplit(s, max_seg))
+        pieces = _subsplit(s, max_seg)
+        if s.get("separator"):
+            pieces[0]["separator"] = s["separator"]
+        out.extend(pieces)
     return out
+
+
+def split_long_words(text, words, max_seg):
+    """超长句优先按词间逗号细切。单个词超过上限时保留其完整时间。"""
+    positions = _word_positions(text, words)
+    cuts = []
+    first = 0
+    for i in range(1, len(words)):
+        prev_end = positions[i - 1] + len(words[i - 1]["text"])
+        gap = text[prev_end:positions[i]]
+        if (words[i]["end"] - words[first]["start"] > max_seg
+                or any(ch in _CLAUSE_PUNCT for ch in gap)):
+            cuts.append(i)
+            first = i
+    return list(_word_slices(text, words, positions, cuts))
 
 
 def _subsplit(s, max_seg):
     text = s["text"]
-    words = s.get("words") or None
     speaker = s.get("speaker")
-    cs, ce = float(s["start"]), float(s["end"])
+    if s.get("words"):
+        pieces = split_long_words(text, s["words"], max_seg)
+        if speaker is not None:
+            for piece in pieces:
+                piece["speaker"] = speaker
+        return pieces
+
     n = len(text)
-    positions = _word_positions(text, words) if words else None
-
-    cuts = sorted(i + 1 for i, ch in enumerate(text) if ch in _CLAUSE_PUNCT and 0 < i + 1 < n)
-    spans = _spans(0, n, cuts)
-    raw = _pieces(text, words, positions, cs, ce, spans, speaker)
-
+    cuts = [i + 1 for i, ch in enumerate(text) if ch in _CLAUSE_PUNCT and i + 1 < n]
+    raw = _pieces(text, None, None, s["start"], s["end"], _spans(0, n, cuts), speaker)
     final = []
     for p in raw:
         if (p["end"] - p["start"]) > max_seg * 1.5:
@@ -274,7 +358,7 @@ def _subsplit(s, max_seg):
 
 
 def _time_slice(p, max_seg):
-    """无标点超长片段：按等时长切若干段，文本按字符比例分摊，词按归属落段。"""
+    """无词时间的超长片段按字符比例分摊。"""
     dur = p["end"] - p["start"]
     text = p["text"]
     n = len(text)
@@ -283,16 +367,13 @@ def _time_slice(p, max_seg):
         k = min(k, n)                     # 切片数不超过字符数，杜绝空文本片段
     if k <= 1:
         return [p]
-    words = p.get("words") or None
-    positions = _word_positions(text, words) if words else None
     out = []
     for j in range(k):
         c0 = round(n * j / k)
         c1 = n if j == k - 1 else round(n * (j + 1) / k)
         st = p["start"] + dur * j / k
         en = p["start"] + dur * (j + 1) / k
-        pw = [w for wi, w in enumerate(words) if c0 <= positions[wi] < c1] if words else None
-        out.append({"text": text[c0:c1], "words": pw or None,
+        out.append({"text": text[c0:c1], "words": None,
                     "start": st, "end": en, "speaker": p.get("speaker")})
     return out
 
@@ -342,9 +423,47 @@ def _word_positions(full_text, words):
     return positions
 
 
-def _ends_with_sentence_punct(text):
-    t = text.rstrip()
+def sentence_cuts(text):
+    """连续句末符号和右引号、右括号留在前句。"""
+    i = 0
+    while i < len(text):
+        if _is_sentence_end_at(text, i):
+            i += 1
+            while i < len(text) and text[i] in _SENTENCE_PUNCT + _CLOSING:
+                i += 1
+            yield i
+        else:
+            i += 1
+
+
+def has_recognized_punctuation(text):
+    """上游未声明标点能力时，句内的逗号也表明关闭请求无法生效。"""
+    return any(ch in _CLAUSE_PUNCT or _is_sentence_end_at(text, i) for i, ch in enumerate(text))
+
+
+def has_sentence_punctuation(text):
+    t = text.rstrip().rstrip(_CLOSING).rstrip()
     return bool(t) and _is_sentence_end_at(t, len(t) - 1)
+
+
+def _spoken_content(text):
+    # 比较正文时允许恢复大小写、空白和标点，但保留数字内部的小数点。
+    return re.sub(r"[\s，,。！？!?;；、]|(?<!\d)\.|\.(?!\d)", "", text).casefold()
+
+
+def restore_punctuation(text, engine):
+    """返回有完整句末标点的文本，补齐失败或未配置时由调用方保留原文。"""
+    if has_sentence_punctuation(text):
+        return text
+    if engine is not None:
+        try:
+            restored = engine.restore(text)
+            if (restored and has_sentence_punctuation(restored)
+                    and _spoken_content(restored) == _spoken_content(text)):
+                return restored
+        except Exception:
+            logger.warning("标点恢复失败，保留原文")
+    return None
 
 
 def _is_sentence_end_at(text, i):
@@ -362,7 +481,7 @@ def _is_english_period_end(text, i):
     if i == 0:
         return False
     prev = text[i - 1]
-    if not prev.isalnum():
+    if not prev.isalnum() and prev not in _CLOSING:
         return False                       # .env / 连续标点 / 句点前是空白
     nxt = text[i + 1] if i + 1 < len(text) else ""
     if prev.isdigit() and nxt.isdigit():
@@ -372,7 +491,7 @@ def _is_english_period_end(text, i):
     if (nxt.isupper() or _is_cjk(nxt)) and not nxt.isspace():
         return _alpha_run_len(text, i) >= 2
     # 真句末信号：到文本结尾 / 后接空白；后接小写等 → 词内点（e.g 首点 / domain）
-    if not (nxt == "" or nxt.isspace()):
+    if not (nxt == "" or nxt.isspace() or nxt in _CLOSING):
         return False
     if _preceding_token_is_abbrev(text, i):
         return False                       # Mr. / Dr. / etc. / e.g. / i.e. / U.S.

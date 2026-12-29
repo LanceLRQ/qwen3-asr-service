@@ -73,11 +73,18 @@ def test_feed_and_finish_sequence():
     assert [c[0] for c in eng._model.calls] == ["init", "feed", "feed", "finish"]
 
 
-def test_is_loaded():
+def test_is_loaded(monkeypatch):
+    from unittest.mock import Mock
+
+    empty_cache = Mock()
+    monkeypatch.setattr("torch.cuda.empty_cache", empty_cache)
     eng = VLLMASREngine()
     assert eng.is_loaded is False
     eng._model = _MockModel()
     assert eng.is_loaded is True
+    eng.unload()
+    assert eng.is_loaded is False
+    empty_cache.assert_called_once()
 
 
 def test_align_device_normalized():
@@ -91,3 +98,20 @@ def test_infer_batch_size_default_bounded():
     """对齐/ASR 批大小默认有界（4，非 -1）：防长音频把全部 180s 块一次对齐致 OOM。"""
     assert VLLMASREngine()._infer_batch_size == 4
     assert VLLMASREngine(infer_batch_size=1)._infer_batch_size == 1
+
+
+def test_speech_detectors_isolate_partial_frames_and_reject_spikes():
+    from unittest.mock import Mock
+
+    engine = _engine_with_model()
+    engine._speech_model = Mock(side_effect=lambda frame, sr: frame[0])
+    first, second = engine.new_speech_detector(), engine.new_speech_detector()
+    speech = np.ones(512, np.float32)
+    assert not first(speech[:320])
+    assert not second(speech)
+    assert not first(speech[320:])
+    assert not second(speech * 0)
+    assert first(speech)
+    assert not second(speech)
+    assert second(speech)
+    engine._speech_model.assert_not_called()

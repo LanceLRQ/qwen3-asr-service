@@ -185,3 +185,18 @@ def test_sse_events_no_segments_falls_back_to_full_text():
 def test_sse_events_empty_result_only_done():
     events = result_to_openai_sse_events({"segments": [], "full_text": ""})
     assert events == [{"type": "transcript.text.done", "text": ""}]
+
+
+def test_partial_word_results_and_warnings_keep_protocol_schemas():
+    from app.api.compat.mappers import result_to_dashscope_transcript
+
+    result = dict(RESULT, warnings=["with_words", "diarize"],
+                  segments=[RESULT["segments"][0], {"text": "世界", "start": 3.2, "end": 5}])
+    verbose = result_to_openai(result, response_format="verbose_json", want_word_ts=True, language=None)
+    dash = result_to_dashscope_transcript(result, "http://x/a.wav")
+    assert "warnings" not in str(verbose) and "warnings" not in str(dash)
+    assert verbose["text"] == dash["transcripts"][0]["text"] == "你好世界"
+    assert verbose["words"][-1] == {"word": "好", "start": 0.2, "end": 0.4}
+    a, b = dash["transcripts"][0]["sentences"]
+    assert a["words"][-1]["begin_time"] == 200 and a["words"][-1]["end_time"] == 400
+    assert b["begin_time"] == 3200 and "words" not in b

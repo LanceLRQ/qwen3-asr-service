@@ -344,6 +344,191 @@ def test_openai_adapter_partial_revision_best_effort():
     assert a.translate_partials({"text": "你好世界"})[0]["delta"] == "世界"
     assert a.translate_partials({"text": "你好世界"}) == []      # 无新增 → 不发
     assert a.translate_partials({"text": "你们好"}) == []        # 修订(非纯追加) → best-effort 跳过
-    a.translate_finals({"text": "你们好", "start": 0, "end": 1})  # item_0 → seq 递增 + 基准归零
+    assert a.translate_partials({"text": "你们好呀"}) == []
+    assert a.translate_partials({"text": ""}) == []
+    resumed, = a.translate_partials({"text": "你好世界！"})
+    assert (resumed["delta"], resumed["item_id"]) == ("！", "item_0")
+    committed, created, completed = a.translate_finals({"text": "你们好呀", "start": 0, "end": 1})
+    assert committed["item_id"] == created["item"]["id"] == "item_0"
+    assert (completed["transcript"], completed["item_id"]) == ("你们好呀", "item_0")
     nxt = a.translate_partials({"text": "早"})
     assert nxt[0]["delta"] == "早" and nxt[0]["item_id"] == "item_1"
+
+
+def test_commit_failure_reported_without_another_frame(ws_app, monkeypatch):
+    class FailedFlush(FakeSession):
+        async def flush(self):
+            raise RuntimeError("private details")
+            yield
+
+    monkeypatch.setattr(cfg, "STREAM_MAX_SESSION_SECONDS", 2)
+    backend = FakeBackend(FailedFlush)
+    with ws_app(backend).websocket_connect(OPENAI_WS) as ws:
+        ws.receive_json()
+        ws.send_json({"type": "input_audio_buffer.append", "audio": "AQA="})
+        ws.send_json({"type": "input_audio_buffer.commit"})
+        assert ws.receive_json()["type"] == "input_audio_buffer.committed"
+        assert ws.receive_json()["type"] == "conversation.item.created"
+        failure = ws.receive_json()
+        assert failure["type"].endswith(".failed") and failure["item_id"] == "item_0"
+        assert failure["error"]["code"] == "transcription_failed"
+        assert "private details" not in str(failure)
+    assert backend.released == 1
+
+
+@pytest.mark.parametrize("path", [OPENAI_WS, DASHSCOPE_WS])
+@pytest.mark.parametrize("overflow", [False, True])
+def test_slow_consumer_released_on_disconnect_or_overflow(ws_app, monkeypatch, path, overflow):
+    import asyncio
+    import threading
+
+    started = threading.Event()
+    cancelled = threading.Event()
+
+    class SlowSession(FakeSession):
+        async def feed_audio(self, pcm):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+            yield
+
+    monkeypatch.setattr(cfg, "STREAM_MAX_BACKLOG_BYTES", 4)
+    backend = FakeBackend(SlowSession)
+    with ws_app(backend).websocket_connect(path) as ws:
+        def send_frame():
+            if path == OPENAI_WS:
+                ws.send_json({"type": "input_audio_buffer.append", "audio": "AAAAAA=="})
+            else:
+                ws.send_bytes(bytes(4))
+
+        if path == OPENAI_WS:
+            ws.receive_json()
+        send_frame()
+        assert started.wait(2)
+        if overflow:
+            send_frame()
+            error = ws.receive_json()
+            code = error["error"]["code"] if path == OPENAI_WS else error["header"]["error_code"]
+            assert code == "backlog_overflow"
+    assert cancelled.wait(2)
+    assert backend.released == 1
+
+
+def test_repeated_commits_during_slow_flush_preserve_audio_boundaries(ws_app):
+    import asyncio
+    import threading
+
+    started = threading.Event()
+    resume = threading.Event()
+    calls = []
+
+    class SlowFlush(FakeSession):
+        async def flush(self):
+            calls.append("commit")
+            started.set()
+            assert await asyncio.to_thread(resume.wait, 3)
+            yield FINAL
+
+        async def feed_audio(self, pcm):
+            calls.append(pcm)
+            if False:
+                yield
+
+    with ws_app(FakeBackend(SlowFlush)).websocket_connect(OPENAI_WS) as ws:
+        ws.receive_json()
+        commit = {"type": "input_audio_buffer.commit"}
+        ws.send_json({"type": "input_audio_buffer.append", "audio": "YWI="})
+        ws.send_json(commit)
+        assert started.wait(2)
+        for _ in range(32):
+            ws.send_json(commit)
+        ws.send_json({"type": "input_audio_buffer.append", "audio": "Y2Q="})
+        ws.send_json(commit)
+        ws.send_json({"type": "session.update"})
+        resume.set()
+        for seq in range(2):
+            assert ws.receive_json()["item_id"] == f"item_{seq}"
+            assert ws.receive_json()["item"]["id"] == f"item_{seq}"
+            assert ws.receive_json()["transcript"] == FINAL["text"]
+            if not seq:
+                for _ in range(32):
+                    assert ws.receive_json()["error"]["code"] == "input_audio_buffer_commit_empty"
+        assert ws.receive_json()["type"] == "session.updated"
+    assert calls == [b"ab", "commit", b"cd", "commit"]
+
+
+def test_compat_disconnect_closes_upstream_before_releasing_slot(ws_app):
+    from threading import Event
+
+    released = Event()
+    events = []
+
+    class Session(FakePartialSession):
+        async def aclose(self):
+            events.append("close upstream")
+
+    class Backend(FakeBackend):
+        def release(self, session):
+            events.append("release slot")
+            released.set()
+
+    with ws_app(Backend(session_factory=Session)).websocket_connect(OPENAI_WS) as ws:
+        ws.receive_json()
+        ws.send_json({"type": "input_audio_buffer.append", "audio": "AQA="})
+        ws.receive_json()
+        ws.close()
+        assert released.wait(2)
+    assert events == ["close upstream", "release slot"]
+
+
+@pytest.mark.parametrize("path", [OPENAI_WS, DASHSCOPE_WS])
+def test_native_warnings_are_not_translated_as_finals(ws_app, path):
+    events = [
+        {"type": "error", "code": "auxiliary_failed", "message": "private error", "fatal": False},
+        dict(FINAL, warnings=["with_words", "diarize"]),
+    ]
+    backend = FakeBackend(session_factory=lambda: FakeSession(flush_finals=events))
+    with ws_app(backend).websocket_connect(path) as ws:
+        if path == OPENAI_WS:
+            ws.receive_json()
+            ws.send_json({"type": "session.update", "session": {}})
+            ws.receive_json()
+            ws.send_json({"type": "input_audio_buffer.append", "audio": "AQA="})
+            ws.send_json({"type": "input_audio_buffer.commit"})
+            assert ws.receive_json()["type"] == "input_audio_buffer.committed"
+            assert ws.receive_json()["type"] == "conversation.item.created"
+            frame = ws.receive_json()
+            assert frame["item_id"] == "item_0" and frame["transcript"] == FINAL["text"]
+        else:
+            ws.send_json({"header": {"action": "run-task", "task_id": "task"}, "payload": {}})
+            assert ws.receive_json()["header"]["event"] == "task-started"
+            ws.send_json({"header": {"action": "finish-task", "task_id": "task"}})
+            frame = ws.receive_json()
+            sentence = frame["payload"]["output"]["sentence"]
+            assert sentence["text"] == FINAL["text"] and sentence["sentence_id"] == 1
+            assert ws.receive_json()["header"]["event"] == "task-finished"
+        assert "warnings" not in str(frame) and "private" not in str(frame)
+
+
+def test_paraformer_transcription_error_is_terminal(ws_app):
+    from app.engines.asr_result import TranscriptionError
+    from starlette.websockets import WebSocketDisconnect
+
+    class Failed(FakeSession):
+        async def feed_audio(self, pcm):
+            raise TranscriptionError("private upstream detail")
+            yield
+
+    with ws_app(FakeBackend(Failed)).websocket_connect(DASHSCOPE_WS) as ws:
+        ws.send_json({"header": {"action": "run-task", "task_id": "t1"}, "payload": {}})
+        assert ws.receive_json()["header"]["event"] == "task-started"
+        ws.send_bytes(bytes(4))
+        error = ws.receive_json()
+        assert error["header"]["event"] == "task-failed"
+        assert "private" not in str(error)
+        assert error["header"]["error_code"] == "internal"
+        with pytest.raises(WebSocketDisconnect) as exc:
+            ws.receive_json()
+        assert exc.value.code == 1011

@@ -93,9 +93,24 @@ class TemplateDeleteResponse(BaseModel):
     hint: str | None = None            # 剩 0 模板时提示补样本或删除说话人
 
 
+class FeatureSource(BaseModel):
+    native: bool | None      # 未确认的上游能力为 null
+    auxiliary: str | None
+    can_disable: bool
+
+
 class StreamCapabilities(BaseModel):
+    features: dict[str, FeatureSource] = {}
+    languages_auto: bool = False
+    language_hint: bool = False
+    speaker_identification: bool = False
+    output_toggles: bool = False
+    noise_filter_tunable: bool = False
+    speaker_tunable: bool = False
+    endpoint_tunable: bool = False
     enabled: bool = False
-    backend: str | None = None        # "vad-offline" | "vllm-native"
+    backend: str | None = None        # vad-offline / remote-qwen-streaming / vllm-native
+    max_sessions: int = 0
     path: str | None = None           # "/v2/asr/stream"（统一端点）
     partial_results: bool = False
     word_timestamps: bool = False
@@ -104,9 +119,12 @@ class StreamCapabilities(BaseModel):
 
 
 class CapabilitiesResponse(BaseModel):
-    mode: str                          # "standard" | "vllm"
+    features: dict[str, FeatureSource] = {}
+    languages_auto: bool = False
+    mode: str                          # "standard" | "vllm" | "remote"
     offline_api: bool
-    speaker_labels: bool = False       # 说话人分离总开关（离线+实时同一开关）
+    word_timestamps: bool = False     # 离线词时间（识别后端或已装配的独立对齐器）
+    speaker_labels: bool = False       # 离线说话人分离，实时能力见 stream.speaker_labels
     speaker_identification: bool = False   # 声纹库真名识别（enroll/identify 可用）
     audio_tagging: bool = False        # 通用音频事件标注（离线 audio_events）
     scene: bool = False                # 派生场景视图（segment.scene），需 audio_tagging
@@ -114,7 +132,7 @@ class CapabilitiesResponse(BaseModel):
     scene_presets: list[str] = []      # 可选预设列表（WebUI 下拉 / 按请求 scene_preset 覆盖）
     stream: StreamCapabilities
     defaults: dict = {}                # 可覆盖参数的当前生效默认值（Web UI 占位提示，反映实际配置）
-    compat: dict = {}                  # 兼容接口已挂端点（vLLM Phase 3：openai/dashscope/realtime/realtime_partial）
+    compat: dict = {}                  # 兼容接口开关、实时协议列表及增量能力
 
 
 class HealthResponse(BaseModel):

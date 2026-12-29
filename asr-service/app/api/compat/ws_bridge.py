@@ -26,7 +26,8 @@ from uuid import uuid4
 from fastapi import WebSocket, WebSocketDisconnect
 
 import app.config as cfg
-from app.api.ws_routes import verify_ws_token
+from app.api.ws_routes import release_stream_session, verify_ws_token
+from app.engines.asr_result import TranscriptionError
 
 logger = logging.getLogger(__name__)
 
@@ -115,7 +116,7 @@ async def _run_round(ws: WebSocket, adapter, session, deadline, loop) -> bool:
                 # 等后端裁掉已识别的音频后再判断，避免将剩余语音当作空缓冲。
                 if getattr(adapter, "has_audio", None) is False:
                     adapter.has_audio = getattr(session, "has_pending_audio", False)
-            except WebSocketDisconnect:
+            except (WebSocketDisconnect, TranscriptionError):
                 raise
             except Exception:
                 if hasattr(adapter, "transcription_failed"):
@@ -219,4 +220,4 @@ async def run_compat_ws(ws: WebSocket, adapter) -> None:
         except Exception:
             pass
     finally:
-        backend.release(session)
+        await release_stream_session(backend, session)

@@ -2,7 +2,7 @@
 
 [← Compatibility APIs Overview](../compat_EN.md) ｜ [中文](dashscope.md) | **English**
 
-Use Paraformer for async file recognition and `WS /inference`. Qwen realtime uses `WS /realtime`. Both protocols run on this service. Enable `--enable-dashscope-api`. Standard mode also needs `--enable-stream` for WebSockets. See [authentication and base URLs](../compat_EN.md#2-authentication).
+Use Paraformer for async file recognition and `WS /inference`. Qwen realtime uses `WS /realtime`. Both protocols run on this service. Enable `--enable-dashscope-api`. Standard and remote modes also need `--enable-stream` for WebSockets. See [authentication and base URLs](../compat_EN.md#2-authentication).
 
 For offline recognition use `dashscope.base_http_api_url = "http://<host>:8765/compat/dashscope/api/v1"`. This API takes `file_urls`. For multipart uploads use [OpenAI](openai_EN.md#transcription) or [native v2](../v2/transcription_EN.md).
 
@@ -85,7 +85,7 @@ print(result.output)
 WS /inference
 ```
 
-Paraformer realtime (standard mode needs `--enable-stream`; under vLLM mode `--serve-mode vllm` it auto-mounts with `--enable-dashscope-api`, no `--enable-stream` needed). ws base = `ws://<host>:8765/compat/dashscope/api-ws/v1`. `header/payload` envelope:
+Paraformer realtime (standard and remote modes need `--enable-stream`; under vLLM mode `--serve-mode vllm` it auto-mounts with `--enable-dashscope-api`, no `--enable-stream` needed). ws base = `ws://<host>:8765/compat/dashscope/api-ws/v1`. `header/payload` envelope:
 
 1. Client → `run-task`: `{"header":{"action":"run-task","task_id":"<uuid>","streaming":"duplex"},"payload":{"parameters":{"format":"pcm","sample_rate":16000,"language_hints":["zh"]}}}`
 2. Server → `task-started`
@@ -94,7 +94,7 @@ Paraformer realtime (standard mode needs `--enable-stream`; under vLLM mode `--s
 5. Client → `finish-task` → Server → `task-finished`
 6. The same connection can issue another `run-task` (connection reuse)
 
-> **Capabilities & limits**: depends on the serving mode — **standard** (VAD-offline) emits only whole sentences `result-generated` (`sentence_end:true`), no intermediate results (`sentence_end:false`); **vLLM** (`--serve-mode vllm`, native streaming) streams intermediate `result-generated` within a sentence (`sentence_end:false`, cumulative text, `begin_time`/`end_time`=null, no `words`), then a final `sentence_end:true`. DashScope's intermediate-result semantics are inherently cumulative and align naturally with vLLM partials — forwarded cleanly (not best-effort).
+> **Capabilities & limits**  Standard and remote whole-utterance sessions emit `result-generated` with `sentence_end=true`. Native vLLM and incremental remote sessions also emit cumulative text with `sentence_end=false`, null begin/end times and no `words`. Incremental remote requires a separate `--remote-stream-url` service and supports a single session.
 
 ---
 
@@ -104,7 +104,7 @@ Paraformer realtime (standard mode needs `--enable-stream`; under vLLM mode `--s
 ws://<host>:8765/compat/dashscope/api-ws/v1/realtime?model=qwen3-asr-flash-realtime
 ```
 
-This service uses the model loaded at startup and requires no cloud key or quota. The default alias above also accepts the snapshot suffixes `-2025-10-27` and `-2026-02-10`. Other names return `invalid_model` and close with code 1008. With the DashScope Python SDK, pass the URL without the query string and the alias separately as `model`.
+Recognition uses the configured backend. Remote mode sends audio to the selected upstream. The default alias above also accepts the snapshot suffixes `-2025-10-27` and `-2026-02-10`. Other names return `invalid_model` and close with code 1008. With the DashScope Python SDK, pass the URL without the query string and the alias separately as `model`.
 
 After `session.created`, you can update the session before streaming. Omitted fields keep their values. Supply a valid language string or omit `language` at the start for automatic detection. A manual turn looks like this.
 
@@ -114,11 +114,11 @@ After `session.created`, you can update the session before streaming. Omitted fi
 
 - Wait for `session.updated`. Send `input_audio_buffer.append` with Base64 audio in `audio`. Use mono signed 16-bit little-endian PCM (`pcm` or `pcm16`) at 16000 Hz (default) or 8000 Hz. Opus is unsupported. The decoded frame limit defaults to 2 MiB. Invalid or oversized frames return `invalid_value` or `frame_too_large` and leave queued audio intact.
 - **Manual** (`turn_detection: null`). Each `input_audio_buffer.commit` with pending audio produces one `input_audio_buffer.committed`, one `conversation.item.created` and one `conversation.item.input_audio_transcription.completed`. Internal splits are combined. Committed silence gives an empty transcript. An empty commit returns `input_audio_buffer_commit_empty`.
-- **Automatic** (default). Set `turn_detection` to `{"type":"server_vad","silence_duration_ms":400}` to adjust trailing silence (200–2000 ms). Speech start and stop precede automatic commitment. Manual commits with pending audio return `invalid_value` in this mode. vLLM can also send `conversation.item.input_audio_transcription.text`. Replace the preview with `text + stash` each time. The final `transcript` is authoritative.
+- **Automatic** (default). Set `turn_detection` to `{"type":"server_vad","silence_duration_ms":400}` to adjust trailing silence (200–2000 ms). Speech start and stop precede automatic commitment. Manual commits with pending audio return `invalid_value` in this mode. vLLM and incremental remote sessions can also send `conversation.item.input_audio_transcription.text`. Replace the preview with `text + stash` each time. The final `transcript` is authoritative.
 - Match `item_id` to `item.id` in the creation event. `previous_item_id` points to the preceding item. Finish with `session.finish`. Pending speech completes before `session.finished`, followed by a normal close. With no speech left, the server only sends `session.finished`. An inference failure after commitment emits `…failed` and closes with code 1011.
 - After an automatic turn, use `session.update` to switch to manual mode even if the client keeps sending all-zero PCM frames. This silence counts toward the timeline and is excluded from the next commit.
-- If speech is pending or manual audio is uncommitted, the server returns `invalid_config` and keeps the audio. To preserve short utterances, standard mode treats nonzero buffered samples as pending, so microphone noise can also block an update. vLLM checks whether the speech segment has ended.
-- Invalid configuration at a turn boundary closes with code 1008. The local backend uses its own VAD threshold and prefix padding. Only an explicit language hint is echoed. No emotion labels are generated.
+- If speech is pending or manual audio is uncommitted, the server returns `invalid_config` and keeps the audio. To preserve short utterances, whole-utterance mode treats nonzero buffered samples as pending, so microphone noise can also block an update. vLLM retains up to half a second of audio while confirming speech. Incremental remote sessions block updates during an active utterance even before the first partial.
+- Invalid configuration at a turn boundary closes with code 1008. The local backend uses its own VAD threshold and prefix padding. Only accepted language hints are echoed. Incremental remote sessions use automatic detection and return an empty `input_audio_transcription` object in `session.updated`. The gateway still applies the requested trailing silence. No emotion labels are generated.
 
 Protocol references cover the [client events](https://help.aliyun.com/zh/model-studio/qwen-asr-realtime-client-events) and [server events](https://help.aliyun.com/zh/model-studio/qwen-asr-realtime-server-events). The local limits above apply.
 

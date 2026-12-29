@@ -1,6 +1,7 @@
 import logging
 import threading
 from funasr import AutoModel
+from app.engines.streaming_vad_engine import StreamingVADEngine
 from app.utils.model_manager import ensure_model_modelscope
 from app.config import MODEL_LOCAL_MAP, MODELSCOPE_ONLY_REPO_MAP
 import app.config as cfg
@@ -12,6 +13,7 @@ class VADEngine:
     """FSMN-VAD 语音活动检测引擎（始终使用 PyTorch 后端）"""
 
     BACKEND = "pytorch"
+    source = "fsmn"
 
     def __init__(self):
         self._model_key = "vad"
@@ -37,22 +39,23 @@ class VADEngine:
         logger.info(f"VAD 模型已加载 (PyTorch): {local_dir} "
                     f"speech_noise_thres={cfg.VAD_SPEECH_NOISE_THRES}")
 
-    def detect(self, audio_path: str) -> list[tuple[int, int]]:
-        """
-        检测语音段，返回时间区间列表（毫秒）。
-
-        返回:
-            [(start_ms, end_ms), ...]
-        """
+    def _generate(self, **kwargs):
         if self._model is None:
             raise RuntimeError("VAD 模型未加载，请先调用 load()")
-
         with self._infer_lock:
-            # 显式传 max_end_silence_time：在线 StreamingVADEngine 的会话级覆盖经 init_cache
-            # 写入共享 vad_opts 后不会复位，离线若不传则沿用上一个流式会话的遗留值导致段边界漂移；
-            # 每次离线推理都以默认值重写，保证断句确定性（值同构造期默认，零行为变化）
-            res = self._model.generate(
-                input=audio_path, max_end_silence_time=cfg.VAD_MAX_SILENCE)
+            return self._model.generate(**kwargs)
+
+    def create_session(self, *, chunk_ms=200, max_end_silence_ms=None) -> StreamingVADEngine:
+        """每个会话持有独立的在线状态，与离线检测共用串行推理入口。"""
+        if not self.is_loaded:
+            raise RuntimeError("VAD 模型未加载，请先调用 load()")
+        return StreamingVADEngine(self._generate, chunk_ms,
+                                  cfg.VAD_MAX_SILENCE if max_end_silence_ms is None else max_end_silence_ms)
+
+    def detect(self, audio_path: str) -> list[tuple[int, int]]:
+        """检测语音段，返回 [(start_ms, end_ms), ...]。"""
+        # FunASR init_cache 会改共享选项，离线每次重写默认尾静音。
+        res = self._generate(input=audio_path, max_end_silence_time=cfg.VAD_MAX_SILENCE)
 
         segments = []
         if res and len(res) > 0 and res[0]:

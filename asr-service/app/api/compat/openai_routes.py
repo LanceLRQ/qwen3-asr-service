@@ -71,7 +71,7 @@ async def _save_upload(file: UploadFile) -> str:
                         413, f"File too large (>{MAX_AUDIO_FILE_SIZE}MB)",
                         param="file", code="invalid_value")
                 f.write(chunk)
-    except OpenAICompatError:
+    except BaseException:
         if os.path.exists(save_path):
             os.remove(save_path)
         raise
@@ -106,7 +106,7 @@ async def create_transcription(
     path = await _save_upload(file)
     try:
         task_id = _task_manager.submit(
-            file_path=path, language=to_engine_language(language), wav_name=file.filename,
+            file_path=path, owns_file=True, language=to_engine_language(language), wav_name=file.filename,
             options={"with_words": want_word_ts})
     except queue.Full:
         os.remove(path)
@@ -125,6 +125,10 @@ async def create_transcription(
         raise OpenAICompatError(500, msg, err_type="server_error", code="internal_error")
 
     result = task.get("result") or {}
+    # 兼容格式无法可靠表达主识别缺段，须在输出正文或开始 SSE 前报错。
+    if "asr" in result.get("warnings", []):
+        raise OpenAICompatError(500, "Partial transcription failure",
+                                err_type="server_error", code="internal_error")
     if stream:
         # stream=true → SSE：整段解码后分句吐 delta，末尾 done（response_format 此时不适用）
         return StreamingResponse(
@@ -162,7 +166,10 @@ async def list_models():
 
 
 def _model_id() -> str:
-    size = (_service_info or {}).get("model_size") or "unknown"
+    info = _service_info or {}
+    if info.get("remote_model"):
+        return info["remote_model"]
+    size = info.get("model_size") or "unknown"
     return f"qwen3-asr-{size}"
 
 

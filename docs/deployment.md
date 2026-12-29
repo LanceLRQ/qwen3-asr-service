@@ -2,6 +2,28 @@
 
 **中文** | [English](deployment_EN.md)
 
+接入独立部署的 Qwen3-ASR HTTP 服务，见[远端离线部署与验证](baselines/s2-remote/README.md)。
+
+远端整句实时可复用同一配置，在服务启动命令后加 `--enable-stream`，按客户端需要添加 `--enable-openai-api` 或 `--enable-dashscope-api`。本地 VAD 切出语音段后，上游逐段转写。客户端在结束时发送协议规定的结束信号以接收尾句。
+
+远端整句模式的词级对齐和说话人标注仅用于离线任务；实时会话的能力见 `GET /v2/capabilities` 中的 `stream`。三种实时协议的延迟与断连实测见[实时验收](baselines/s4-realtime/README.md)。替换识别模型的配置和结果见 [PocketSphinx 英文离线验收](baselines/s4-second-model/README.md)。
+
+### 远端增量部署与验收矩阵
+
+在上游 Qwen ASR 环境运行 `qwen-asr-demo-streaming --host 127.0.0.1 --port 8000`。网关保留离线 API 基址和模型配置，加上 `--enable-stream --remote-stream-url http://127.0.0.1:8000`。分机部署时填写网关可访问的 demo 地址，只填 origin，省略 API 路径。原生和兼容端点共享一个实时会话名额，每个 demo 实例应专供一个网关进程使用。
+
+客户端通过 `/compat/dashscope/api-ws/v1/realtime` 接入 Qwen 实时协议。网关通过 `/api/start`、`/api/chunk` 和 `/api/finish` 调用独立的 HTTP demo。该上游仅自动识别语种，请在可信网络部署。见[四协议验收步骤](baselines/s7-acceptance/realtime.md)。
+
+| remote 网关配置 | 预期 `stream.backend` | 验收项 |
+|---|---|---|
+| 关闭实时，demo 地址可填可不填 | `null` | 离线请求使用 `remote_base_url`。 |
+| 开启实时，省略 demo 地址 | `vad-offline` | 每个 VAD 段返回一个 final。 |
+| 开启实时，提供 demo 地址 | `remote-qwen-streaming` | 原生先返回 partial，再返回 final。核对 `partial_results=true`、`max_sessions=1`，实时词时间和说话人标注均关闭。 |
+
+按需打开两个兼容开关，在 `GET /v2/capabilities` 核对 `compat.realtime_protocols`、`compat.realtime_partial` 和 `stream.language_hint`。保持第一条连接时，第二条并发连接应被拒绝；关闭第一条后，新连接应能接入。三个配置下均应能通过独立的离线上游完成离线转写。
+
+实测上游版本、三种协议的逐事件记录和积压实验见[远端增量验收](baselines/s4-upstream/README.md)。 独立 demo 刚启动时，首条增量可能晚于句末。只在完成有声预热后按句中增量验收，见 [S7 冷热对照](baselines/s7-acceptance/README.md)。
+
 ## 目录
 
 - [系统要求](#系统要求)
@@ -160,6 +182,47 @@ docker compose -f docker/docker-compose.yml down
 
 `docker/docker-compose.yml` 中可配置启动参数、API 密钥、端口映射等，详见文件内注释。CPU 版编排见 `docker/docker-compose.cpu.yml`。
 
+### CPU 网关接独立文件转写服务
+
+从干净的仓库根目录构建。先启动提供 `GET /v1/models` 和 `POST /v1/audio/transcriptions` 的服务，确认别名为 `qwen3-asr`。示例假设上游监听宿主机上容器可达的地址，已导出网关密钥 `ASR_API_KEY` 与上游密钥 `ASR_REMOTE_API_KEY`，且已备好 FSMN。分机部署请换成可达的上游基址，含 `/v1`。同一 Compose 网络也可用服务名。容器内 `127.0.0.1` 只指向网关。
+
+```bash
+rev=$(git rev-parse --short=10 HEAD)
+export ASR_CPU_IMAGE="qwen-gateway:$rev-cpu" ASR_CPU_BIND=127.0.0.1:8765
+docker build -f docker/Dockerfile.cpu --build-arg APP_VERSION="dev-$rev" -t "$ASR_CPU_IMAGE" .
+run=$(mktemp -d)
+mkdir -p "$run/docker" "$run/asr-service/models/vad"
+cp docker/docker-compose.cpu.yml "$run/docker/"
+cp asr-service/config.remote.example.yaml "$run/asr-service/config.yaml"
+cp -a asr-service/models/vad/fsmn "$run/asr-service/models/vad/"
+export ASR_REMOTE_BASE_URL=http://host.docker.internal:18764/v1 MODEL_SOURCE=manual
+: "${ASR_API_KEY:?}" "${ASR_REMOTE_API_KEY:?}"
+compose="$run/docker/docker-compose.cpu.yml"
+docker compose -p qwen-gateway -f "$compose" up -d --no-build --pull never
+docker compose -p qwen-gateway -f "$compose" logs --tail=20
+curl -fsS --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:8765/v2/health
+curl -fsS http://127.0.0.1:8765/
+curl -fsS http://127.0.0.1:8765/v2/capabilities
+```
+
+`run` 用于隔离验证，长期运行请改为持久目录，保留其中的配置、模型、日志和数据。等待服务就绪后核对版本、`device=cpu`、`asr_backend=remote`、`stream.backend=vad-offline`。用[三种调用示例](api/v2/transcription.md)验证有声返回。Compose 未指定镜像时仍默认使用发布的 `latest-cpu`，验收须保留显式镜像名。
+
+| 功能 | CPU 镜像中的依赖 | 放入网关 models 目录的权重 |
+|---|---|---|
+| 文件转写、整句实时 | httpx、FunASR、CPU torch 和 torchaudio、FFmpeg | `vad/fsmn`，来自 `iic/speech_fsmn_vad_zh-cn-16k-common-pytorch` |
+| 离线补词时间 | qwen-asr 0.0.6 提供 Qwen3ForcedAligner | `align/0.6b`，来自 `Qwen/Qwen3-ForcedAligner-0.6B`，设置 `remote_enable_align: true` |
+| 离线说话人分离 | CAM++、SciPy、scikit-learn | `speaker/campplus`，来自 `iic/speech_campplus_sv_zh-cn_16k-common`，设置 `enable_speaker: true` |
+
+软件包已随镜像安装。只挂所需辅助权重，无需本地 ASR 或 GPU。示例的 `MODEL_SOURCE=manual` 禁止缺权重时自动下载，配置中需省略 `model_source`。改变开关后重建容器，核对 `features`、实际 `segments` 和 `warnings`。缺对齐器时可继续转写，请求词时间会收到 `with_words` 提示。上游拒绝鉴权或不可达时，先检查基址、模型别名、监听地址和两组密钥。模型发现失败会阻止启动，运行中失败则同步返回 502、任务状态为 `failed`。
+
+#### 从 v2.4.2 升级与回退
+
+1. 记下旧镜像 ID、原配置、挂载及环境变量来源。停止旧容器，完整备份配置和整个数据目录，包含 SQLite 旁文件、声纹模板及自定义路径。保留原模型目录和旧版编排。
+2. 用数据副本和新镜像先验证原 OpenVINO 配置，再用独立副本切至上述 remote 配置。保留原鉴权、任务持久化开关和保留期。使用声纹库时还需原 CAM++ 权重、`enable_speaker`、`enable_speaker_db` 与原登记策略。未获授权请关闭自动登记。
+3. 用原客户端提交 `POST /v1/asr`，核对 `GET /v1/asr/{task_id}`、`/v2/tasks?history=true` 和 `/v2/speakers`。重启后再次查询新旧任务并用获授权样本验证匹配。回退时停掉网关，单独保存升级后的新数据，用原镜像、原配置和升级前数据快照重新启动。升级后新增记录不在旧快照中，旧版本只读原格式配置。
+
+[复现实验和验收范围](baselines/s7-acceptance/README.md) · [昇腾待联调清单](baselines/s7-acceptance/ascend.md)
+
 ### vLLM 原生流式镜像（独立）
 
 vLLM 模式（路线 A，逐句 partial→final 渐进流式 + 与 standard 同契约的离线 `/v2/asr`）为 **GPU 专用的独立镜像**，基于 vLLM 官方镜像 `vllm/vllm-openai` 派生，不与默认镜像合并——standard 用户不下载 vLLM 重型 CUDA kernels，vllm 用户不下载 OpenVINO/funasr。能力差异（含离线分段/标点/说话人的取舍）与参数见 [配置文档：vLLM 原生流式模式](configuration.md#vllm-原生流式模式路线-a)。
@@ -271,7 +334,7 @@ CPU 模式下 `asr_backend` 为 `openvino`、`vad_backend`/`punc_backend` 为 `o
 
 ## CPU 模式说明
 
-CPU 模式使用 OpenVINO 推理引擎替代 PyTorch，核心特点：
+本节只适用于本地 standard 模式。CPU 网关的远端转写和可选对齐见上方部署说明。
 
 - **INT8 量化模型**：相比 FP32 大幅减少内存占用和计算量
 - **纯 NumPy 预处理**：Mel 特征提取和 BPE 解码完全由 NumPy 实现，不依赖 torch/transformers 做推理
