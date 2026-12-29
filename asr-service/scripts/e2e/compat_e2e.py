@@ -275,30 +275,46 @@ def _ws_url(args, path):
 async def _openai_realtime(args, pcm, sr):
     import websockets
     url = _ws_url(args, "/compat/openai/v1/realtime")
+    url += ("&" if "?" in url else "?") + "intent=transcription"
     async with websockets.connect(url, max_size=None) as ws:
-        created = json.loads(await ws.recv())
-        assert created["type"] == "session.created", created
+        async def expect(kind):
+            msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=30))
+            assert msg["type"] == kind, (kind, msg)
+            return msg
+
+        await expect("session.created")
         await ws.send(json.dumps({"type": "session.update", "session": {"audio": {"input": {
             "format": {"type": "audio/pcm", "rate": sr},
-            "transcription": {"language": "zh"}}}}}))
-        updated = json.loads(await ws.recv())
-        assert updated["type"] == "session.updated", updated
-        for fr in _frames(pcm, sr):
-            await ws.send(json.dumps({"type": "input_audio_buffer.append",
-                                      "audio": base64.b64encode(fr).decode()}))
-            await asyncio.sleep(0.01)
+            "transcription": {"language": "zh"}, "turn_detection": {"type": "server_vad"}}}}}))
+        await expect("session.updated")
+
+        # Issue #31：先提交 100 ms 静音，再在同一连接切到手动模式提交语音。
+        previous = None
+        for audio in (bytes(sr // 10 * 2), pcm):
+            if previous is not None:
+                await ws.send(json.dumps({"type": "session.update", "session": {"turn_detection": None}}))
+                updated = await expect("session.updated")
+                assert updated["session"]["turn_detection"] is None
+                assert updated["session"]["audio"]["input"]["format"]["rate"] == sr
+            for fr in _frames(audio, sr):
+                await ws.send(json.dumps({"type": "input_audio_buffer.append",
+                                          "audio": base64.b64encode(fr).decode()}))
+                await asyncio.sleep(0.01)
+            await ws.send(json.dumps({"type": "input_audio_buffer.commit"}))
+            committed = await expect("input_audio_buffer.committed")
+            created = await expect("conversation.item.created")
+            completed = await expect("conversation.item.input_audio_transcription.completed")
+            item = committed["item_id"]
+            assert item and item != previous
+            assert committed["previous_item_id"] == created["previous_item_id"] == previous
+            assert item == created["item"]["id"] == completed["item_id"]
+            if previous is None:
+                assert completed["transcript"] == "", completed
+            previous = item
         await ws.send(json.dumps({"type": "input_audio_buffer.commit"}))
-        transcripts = []
-        try:
-            while True:
-                msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=30))
-                if msg.get("type") == "conversation.item.input_audio_transcription.completed":
-                    transcripts.append(msg["transcript"])
-                elif msg.get("type") == "error":
-                    raise AssertionError(f"error 事件: {msg.get('error')}")
-        except asyncio.TimeoutError:
-            pass
-    return transcripts
+        error = await expect("error")
+        assert error["error"]["code"] == "input_audio_buffer_commit_empty", error
+        return completed["transcript"]
 
 
 async def _dashscope_realtime(args, pcm, sr):
@@ -320,14 +336,23 @@ async def _dashscope_realtime(args, pcm, sr):
         await ws.send(json.dumps({"header": {"action": "finish-task", "task_id": tid},
                                   "input": {}}))
         sentences = []
+        pending = False
         while True:
             msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=30))
+            assert msg["header"]["task_id"] == tid, msg
             ev = msg["header"]["event"]
             if ev == "result-generated":
                 sent = msg["payload"]["output"]["sentence"]
-                assert sent.get("sentence_end") is True, "非整句结果"
+                assert sent["sentence_id"] == len(sentences) + 1, sent
+                # vLLM 的中间结果和整句共用编号，只有整句才能推进编号。
+                pending = sent["sentence_end"] is False
+                if pending:
+                    assert sent["begin_time"] is None and sent["end_time"] is None, sent
+                    continue
+                assert sent["sentence_end"] is True, sent
                 sentences.append(sent["text"])
             elif ev == "task-finished":
+                assert not pending, "中间结果缺少对应的最终句"
                 break
             elif ev == "task-failed":
                 raise AssertionError(f"task-failed: {msg['header'].get('error_message')}")
@@ -339,10 +364,9 @@ def check_openai_realtime(args, pcm, sr):
         import websockets  # noqa: F401
     except ImportError:
         raise Skip("缺 websockets")
-    transcripts = asyncio.run(_openai_realtime(args, pcm, sr))
-    assert transcripts, "未收到任何 completed（language 未生效 / 实时链路异常？）"
-    assert transcripts[0].strip(), "首句 transcript 为空"
-    return f"completed×{len(transcripts)} 首句={transcripts[0][:16]!r}"
+    transcript = asyncio.run(_openai_realtime(args, pcm, sr))
+    assert transcript.strip(), "语音提交的 transcript 为空"
+    return f"静音、语音、空缓冲回执正常，语音={transcript[:16]!r}"
 
 
 def check_dashscope_realtime(args, pcm, sr):
