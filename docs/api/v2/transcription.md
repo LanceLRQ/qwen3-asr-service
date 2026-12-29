@@ -219,7 +219,7 @@ WS /v2/asr/stream
 | audio_fs | 16000 | 音频采样率，允许 8000–96000，非 16k 时服务端自动重采样 |
 | language | null | 识别语言提示，`null`/省略=自动检测；取值与归一化规则同[离线提交](#语言代码取值与归一化)（非法/未识别码降级为自动检测，不报错） |
 | wav_name | "stream" | 会话名（展示用） |
-| identify_speakers | false | 对说话人标签做声纹识别（需 `session.created.capabilities.speaker_identification=true`） |
+| identify_speakers | false | 对说话人标签做声纹识别（需 `session.created.capabilities.speaker_identification=true`）。本项和 `return_speaker_id` 只接受 JSON 布尔值，字符串、数字及 `null` 会触发 `invalid_config` |
 | return_speaker_id | false | 命中/登记的说话人在 `final.speaker_id` 回传声纹库 uuid（供客户端记忆声纹）；需同时 `identify_speakers=true` 生效，否则被忽略 |
 | noise_filter | 服务端默认 | 本会话覆盖远场段级过滤开关（缺省沿用服务端配置；需 `capabilities.noise_filter_tunable=true`） |
 | energy_floor_dbfs | 服务端默认 | 本会话覆盖绝对能量门（dBFS），范围 `[-90, 0]`，越界回 `invalid_config` |

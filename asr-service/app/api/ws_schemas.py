@@ -18,8 +18,8 @@ class StartMsg(BaseModel):
     audio_fs: int = 16000
     language: str | None = None
     wav_name: str = "stream"
-    identify_speakers: bool = False    # 声纹识别（需 speaker_identification 能力）
-    return_speaker_id: bool = False    # final 信封回传声纹库 speaker_id（需 identify_speakers 命中/登记）
+    identify_speakers: bool = Field(default=False, strict=True)  # 需 speaker_identification 能力
+    return_speaker_id: bool = Field(default=False, strict=True)  # 需 identify_speakers 命中/登记
     # 远场过滤可选覆盖（缺省=服务端默认）；服务端范围钳制，仅影响本会话
     noise_filter: bool | None = None
     energy_floor_dbfs: float | None = None

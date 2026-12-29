@@ -126,6 +126,24 @@ def test_invalid_config_returns_error_and_releases():
     assert backend.released is True
 
 
+@pytest.mark.parametrize("key", ["identify_speakers", "return_speaker_id"])
+@pytest.mark.parametrize("value", ["false", "true", 0, 1, None, []])
+def test_voiceprint_switches_reject_non_booleans(key, value):
+    from app.api.ws_schemas import StartMsg
+
+    backend = FakeBackend()
+    with _make_client(backend).websocket_connect("/v2/asr/stream") as ws:
+        assert ws.receive_json()["type"] == "session.created"
+        ws.send_json({"type": "start", key: value})
+        ws.send_json({"type": "stop"})
+        error = ws.receive_json()
+        assert error["type"] == "error" and error["code"] == "invalid_config"
+        assert error["fatal"] and key in error["message"]
+    assert backend.released
+    with pytest.raises(ValueError):
+        StartMsg(**{key: value})
+
+
 def test_frame_too_large_rejected_session_continues(monkeypatch):
     monkeypatch.setattr("app.config.STREAM_MAX_FRAME_BYTES", 8)
     backend = FakeBackend()

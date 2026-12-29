@@ -215,7 +215,7 @@ Client                                  Server
 | audio_fs | 16000 | Sample rate, 8000–96000 allowed; non-16k input is resampled server-side |
 | language | null | Language hint; `null`/omitted = auto-detect. Same accepted forms and normalization as [offline submit](#language-codes-and-normalization) (invalid/unrecognized codes fall back to auto-detect, no error) |
 | wav_name | "stream" | Session name (for display) |
-| identify_speakers | false | Run voiceprint identification on speaker labels (requires `session.created.capabilities.speaker_identification=true`) |
+| identify_speakers | false | Run voiceprint identification on speaker labels (requires `session.created.capabilities.speaker_identification=true`). This field and `return_speaker_id` accept only JSON booleans. Strings, numbers and `null` trigger `invalid_config`. |
 | return_speaker_id | false | Return the voiceprint-DB uuid in `final.speaker_id` for matched/enrolled speakers (so clients can remember voiceprints); requires `identify_speakers=true`, otherwise ignored |
 | noise_filter | server default | Override far-field segment gating for this session (defaults to the server config; requires `capabilities.noise_filter_tunable=true`) |
 | energy_floor_dbfs | server default | Override the absolute energy gate (dBFS) for this session, range `[-90, 0]`; out-of-range returns `invalid_config` |

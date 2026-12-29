@@ -119,6 +119,9 @@ async def stream(ws: WebSocket):
         try:
             # VAD 边界是 OpenAI 兼容层内部事件，原生客户端不能开启。
             start_msg.pop("emit_vad_events", None)
+            for key in ("identify_speakers", "return_speaker_id"):
+                if not isinstance(start_msg.get(key, False), bool):
+                    raise ValueError(f"{key} 必须为布尔值")
             warnings = session.configure(start_msg) or []
         except ValueError as e:
             # 配置校验失败属客户端错误，消息为服务端自产文案，可直接回传

@@ -203,7 +203,8 @@ class StreamSession:
         self.buffer = AudioBuffer(sr=_TARGET_SR)
         self._frame_count = 0
         self._emit_vad_events = bool(cfg_msg.get("emit_vad_events", False))
-        self._identify = bool(cfg_msg.get("identify_speakers", False))
+        self._identify = cfg_msg.get("identify_speakers") is True
+        self._return_speaker_id = cfg_msg.get("return_speaker_id") is True
         self._apply_session_override(cfg_msg)
         self._apply_noise_override(cfg_msg)
         if self._svad is not None:
@@ -218,7 +219,6 @@ class StreamSession:
             )
         else:
             self._spk_cluster = None
-        self._return_speaker_id = bool(cfg_msg.get("return_speaker_id", False))
         self._spk_name_cache = {}
         self._spk_dur_ms = {}
         self._auto_enrolled = set()
@@ -313,14 +313,14 @@ class StreamSession:
         # 声纹识别真正能跑的前提：声纹库 + 说话人引擎 + diarize 同时就位（diarize 关时
         # _spk_cluster 为 None，identify/id 阈值全部失效）——与离线管线判定保持一致
         spk_id_ready = svc_ok and spk_ok and self._with_diarize
-        identifying = spk_id_ready and cfg_msg.get("identify_speakers") is True
+        identifying = spk_id_ready and self._identify
         for k in ("speaker_id_threshold", "speaker_id_margin"):
             if cfg_msg.get(k) is not None and not identifying:
                 ignored.append(k)
-        if cfg_msg.get("identify_speakers") is True and not spk_id_ready:
+        if self._identify and not spk_id_ready:
             ignored.append("identify_speakers")
         # return_speaker_id 依赖 identify 实际生效（命中/登记才有 id 可回传）
-        if cfg_msg.get("return_speaker_id") is True and not identifying:
+        if self._return_speaker_id and not identifying:
             ignored.append("return_speaker_id")
         if cfg_msg.get("with_words") is True and not self._enable_words:
             ignored.append("with_words")
