@@ -543,6 +543,46 @@ def test_session_update_cannot_discard_pending_audio(ws_client):
         assert _until_empty(ws)[-1]["transcript"] == FINAL["text"]
 
 
+@pytest.mark.parametrize("packet_ms", [100, 200, 500, 650, 1000, 1300, 5200])
+def test_commit_preserves_speech_after_auto_final_in_same_packet(ws_client, packet_ms):
+    # 4600 ms 时 VAD 才确认第一句结束。第二句较短，直到 flush 才能检测出来。
+    class DelayedVAD(FakeSVAD):
+        def process_chunk(self, arr, cache, is_final, max_end_silence_ms=None):
+            cache["samples"] = cache.get("samples", 0) + arr.size
+            if is_final and cache["samples"] == 5180 * 16:
+                return [{"type": "complete", "start": 4700, "end": 5180}]
+            return super().process_chunk(arr, cache, is_final, max_end_silence_ms)
+
+    s, ex = _stream_session({})
+    s._svad = DelayedVAD({4599 // packet_ms: [{"type": "complete", "start": 0, "end": 3900}]})
+    s._asr.transcribe_array.side_effect = [[types.SimpleNamespace(text=t)] for t in ("第一句", "末词")]
+    pcm = _pcm_ms(3800) + bytes(900 * 32) + _pcm_ms(480)
+    try:
+        with ws_client(FakeBackend(lambda: s)).websocket_connect(OPENAI_WS) as ws:
+            ws.receive_json()
+            ws.send_json({"type": "session.update", "session": {
+                "audio": {"input": {"format": {"rate": 16000}}}}})
+            ws.receive_json()
+            step = packet_ms * 32
+            for i in range(0, len(pcm), step):
+                ws.send_json({**_APPEND, "audio": base64.b64encode(pcm[i:i + step]).decode()})
+            ws.send_json(_COMMIT)
+            ws.send_json(_COMMIT)
+            events = _until_empty(ws)
+            assert [e["type"] for e in events] == _TS + _TS[2:]
+            assert [_item_id(e) for e in events] == ["item_0"] * 5 + ["item_1"] * 3
+            assert [e["transcript"] for e in events if e["type"] == _TS[-1]] == ["第一句", "末词"]
+            assert [call.args[0].size for call in s._asr.transcribe_array.call_args_list] == [3900 * 16, 480 * 16]
+            ws.send_json({**_APPEND, "audio": base64.b64encode(bytes(3200)).decode()})
+            ws.send_json(_COMMIT)
+            ws.send_json(_COMMIT)
+            following = _until_empty(ws)
+            assert [e["type"] for e in following] == _TS[2:]
+            assert following[-1]["item_id"] == "item_2" and following[-1]["transcript"] == ""
+    finally:
+        ex.shutdown()
+
+
 def test_revision_does_not_change_delivered_delta_prefix():
     adapter = OpenAIRealtimeAdapter()
     deltas = [e["delta"] for text in ("北京", "北方", "北方人", "北京人")
@@ -633,6 +673,26 @@ async def test_consecutive_segments_keep_absolute_boundaries(mode, force_split):
         assert [f["end"] for f in frames if f["type"] == "vad_end"] == [1000, 2000]
     finally:
         s._executor.shutdown(wait=False)
+
+
+@pytest.mark.parametrize("end_ms", [960, 1000, 1080, 1200, None])
+async def test_forced_split_does_not_reopen_on_silent_tail(end_ms):
+    s, ex = _stream_session({"emit_vad_events": True})
+    s._max_segment_sec = 1
+    events = {0: [{"type": "start", "start": 0}]}
+    if end_ms is not None:
+        events[2] = [{"type": "end", "end": end_ms}]
+    s._svad = FakeSVAD(events)
+    try:
+        first = await _collect(s.feed_audio(_pcm_ms(800) + bytes(200 * 32)))
+        assert [f["type"] for f in first] == ["vad_start", "vad_end", "final"]
+        assert first[-1]["end"] == 1000
+        assert await _collect(s.feed_audio(bytes(200 * 32))) == []
+        assert await _collect(s.feed_audio(bytes(200 * 32))) == []
+        assert await _collect(s.flush()) == []
+        s._asr.transcribe_array.assert_called_once()
+    finally:
+        ex.shutdown()
 
 
 def test_failed_session_creation_releases_slot(ws_client):

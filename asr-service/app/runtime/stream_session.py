@@ -78,6 +78,10 @@ class AudioBuffer:
     def end_ms(self) -> int:
         return self._base_ms + int(self._total * 1000 / self.sr)
 
+    @property
+    def has_signal(self) -> bool:
+        return any(np.any(chunk) for chunk in self._chunks)
+
     def slice_ms(self, start_ms, end_ms) -> np.ndarray:
         if start_ms is None:
             start_ms = self._base_ms
@@ -309,6 +313,11 @@ class StreamSession:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._executor, fn, *args)
 
+    @property
+    def has_pending_audio(self) -> bool:
+        """VAD 可能只消费了本包前半句，余下样本要等下一块或 flush 才能判定。"""
+        return self.buffer is not None and (self._vad_open or self.buffer.has_signal)
+
     async def feed_audio(self, pcm_bytes):
         """喂入一块二进制 PCM16，异步产出 final 信封（按句）。"""
         if self.buffer is None:
@@ -319,11 +328,6 @@ class StreamSession:
         if self.audio_fs != _TARGET_SR:
             arr = await self._in_thread(resample_to_16k, arr, self.audio_fs)
         self.buffer.append(arr)
-
-        # 上一帧恰好被长句上限切断时，只有收到后续音频才开启下一段。
-        if self._emit_vad_events and self.seg_start_ms is not None and not self._vad_open:
-            self._vad_open = True
-            yield {"type": "vad_start", "start": self.seg_start_ms}
 
         self._frame_count += 1
         events = await self._in_thread(
@@ -337,6 +341,11 @@ class StreamSession:
         for ev in events:
             async for msg in self._on_event(ev):
                 yield msg
+
+        # 强切后先处理可能迟到的上一句 end。仅有静音时不宣布续句开始。
+        if self._emit_vad_events and self.seg_start_ms is not None and not self._vad_open and np.any(arr):
+            self._vad_open = True
+            yield {"type": "vad_start", "start": self.seg_start_ms}
 
         # 场景标注（独立于 VAD 断句的连续状态信号；buffer 会被 final/idle 裁剪故单独累积）
         if self._scene_smoother is not None:
@@ -415,7 +424,8 @@ class StreamSession:
         if self._emit_vad_events:
             # complete 可能没有单独的 start。强制切分、flush 也从这里成对收尾。
             if not self._vad_open:
-                if empty:
+                # 强切保留的续句起点没有对应的语音，跳过回溯到切点附近的静音尾段。
+                if empty or (self.seg_start_ms is not None and not np.any(seg)):
                     return
                 yield {"type": "vad_start", "start": start_ms}
             self._vad_open = False
