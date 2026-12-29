@@ -70,7 +70,10 @@ async def fetch_to_local(url: str, *, max_mb: int, timeout_s: int,
          ⑥ 扩展名白名单复用 ALLOWED_EXTENSIONS。
     注：DNS rebinding（校验 IP 与连接 IP 不一致）窗口未完全闭合，初版已知项。
     """
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+    except ValueError as e:
+        raise FetchError("FetchForbidden", "URL 格式无效") from e
     if parsed.scheme not in ("http", "https"):
         raise FetchError("FetchForbidden", f"仅支持 http/https，收到: {parsed.scheme or '(空)'}")
     if not parsed.hostname:

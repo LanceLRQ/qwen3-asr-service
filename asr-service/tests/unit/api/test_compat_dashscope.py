@@ -4,12 +4,13 @@ DashScope 下载+入队走 BackgroundTasks，TestClient 会在响应后执行并
 即可轮询。覆盖：提交校验、全链路提交→轮询→二跳、多 file_urls、下载失败/队列满隔离、
 GET/POST 轮询、external base url / X-Forwarded、缺 async header、超量、鉴权、未知 task。
 """
+import asyncio
 import queue
 
 import pytest
 
 import app.config as cfg
-from app.api.compat.fetch import FetchError
+from app.api.compat.fetch import FetchError, fetch_to_local
 
 SUBMIT_URL = "/compat/dashscope/api/v1/services/audio/asr/transcription"
 
@@ -246,6 +247,47 @@ def test_incomplete_file_does_not_block_auxiliary_degradation(ds_client, tm_fact
     assert bad["code"] == "InternalError" and bad["transcription_url"] is None
     assert "private-error" not in bad["message"]
     assert client.get(good["transcription_url"]).json()["transcripts"][0]["text"] == "你好。世界。"
+
+
+@pytest.mark.parametrize("failure,code", [
+    ("url", "FetchForbidden"), ("download", "InternalError"),
+    ("submit", "InternalError"), ("full", "Throttling"),
+])
+def test_background_failure_is_terminal_and_isolated(ds_client, tmp_path, failure, code):
+    class SelectiveTM(FakeTM):
+        def submit(self, **kwargs):
+            if kwargs["wav_name"] == "bad.wav":
+                if failure == "full":
+                    raise queue.Full()
+                raise RuntimeError("private-error")
+            return super().submit(**kwargs)
+
+    async def fetch(url, **kwargs):
+        if url.endswith("bad.wav"):
+            if failure == "url":
+                return await fetch_to_local(url, **kwargs)
+            if failure == "download":
+                raise OSError("private-error")
+        else:
+            await asyncio.sleep(0)  # 同批另一项仍在下载时发生异常
+        path = tmp_path / url.rsplit("/", 1)[-1]
+        path.write_bytes(b"audio")
+        return str(path)
+
+    tm = SelectiveTM()
+    client = ds_client(task_manager=tm, fetch=fetch)
+    bad_url = "https://[invalid/bad.wav" if failure == "url" else "http://x/bad.wav"
+    tid = _submit(client, [bad_url, "http://x/good.wav"]).json()["output"]["task_id"]
+    for method in ("GET", "POST"):
+        out = client.request(method, f"/compat/dashscope/api/v1/tasks/{tid}").json()["output"]
+        assert out["task_status"] == "SUCCEEDED"
+        assert out["task_metrics"] == {"TOTAL": 2, "SUCCEEDED": 1, "FAILED": 1}
+        bad, good = out["results"]
+        assert bad["subtask_status"] == "FAILED" and bad["code"] == code
+        assert "private-error" not in bad["message"] and bad["transcription_url"] is None
+        assert client.get(good["transcription_url"]).json()["transcripts"][0]["text"] == "你好世界"
+    assert [item["wav_name"] for item in tm.submitted] == ["good.wav"]
+    assert list(tmp_path.iterdir()) == [tmp_path / "good.wav"]
 
 
 def test_queue_full_throttling(ds_client):

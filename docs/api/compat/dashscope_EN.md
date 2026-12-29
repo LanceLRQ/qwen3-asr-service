@@ -53,6 +53,7 @@ Response: `{"output":{"task_status":"PENDING","task_id":"<id>"},"request_id":"<r
 ```
 Poll with GET or POST. Files being downloaded or queued are `PENDING`. Files being processed are `RUNNING`. Once all files finish, the parent reports `SUCCEEDED` if any file succeeded and `FAILED` if all files failed. Check each `results[].subtask_status` and follow `transcription_url` only for successful files.
 
+- Download and submission failures affect only the file that failed. It reports `FAILED` with a `null` URL. URL parsing errors return `FetchForbidden`, a full queue returns `Throttling`, and unexpected errors return `InternalError`.
 - If transcription fails for part of a file, that file reports `FAILED` with `InternalError` and a `null` URL. Accessing its transcript directly returns HTTP 500. Missing auxiliary results such as word times or speaker labels still allow the text to be downloaded.
 - Polling refreshes the parent record. A completed file may expire sooner. It then reports `FAILED` with `UNKNOWN_TASK` and its previous URL returns HTTP 404. Other successful files remain available.
 

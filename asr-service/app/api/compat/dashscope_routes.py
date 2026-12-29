@@ -49,7 +49,7 @@ class SubTask:
     idx: int
     file_url: str
     inner_id: str | None = None        # TaskManager task_id；下载/入队失败为 None
-    status: str | None = None          # 固定 FAILED（下载失败/队列满）；否则随 inner 状态
+    status: str | None = None          # 下载或入队失败时固定为 FAILED，否则随 inner 状态
     code: str | None = None
     message: str | None = None
 
@@ -122,24 +122,31 @@ async def _process_parent(rec: ParentRec) -> None:
 
     async def _one(sub: SubTask):
         async with limiter:
+            path = None
             try:
                 path = await fetch_to_local(
                     sub.file_url, max_mb=max_mb, timeout_s=cfg.COMPAT_FETCH_TIMEOUT,
                     allow_private=cfg.COMPAT_FETCH_ALLOW_PRIVATE)
-            except FetchError as e:
-                sub.status, sub.code, sub.message = "FAILED", e.code, e.message
-                logger.warning(f"[compat/dashscope] 下载失败 {sub.file_url}: {e.message}")
-                return
-            try:
                 # submit 是同步阻塞（队列 + 可选 SQLite 写）→ to_thread 避免阻塞事件循环
                 sub.inner_id = await asyncio.to_thread(
                     _task_manager.submit,
                     file_path=path, owns_file=True, language=rec.language,
                     wav_name=os.path.basename(sub.file_url) or "audio.wav",
                     options=rec.options)
+                return  # 入队成功后文件归 TaskManager 管理
+            except FetchError as e:
+                sub.status, sub.code, sub.message = "FAILED", e.code, e.message
+                logger.warning("[compat/dashscope] 下载失败 task=%s file=%d code=%s",
+                               rec.parent_id, sub.idx, e.code)
             except queue.Full:
-                _safe_remove(path)
                 sub.status, sub.code, sub.message = "FAILED", "Throttling", "任务队列已满"
+            except Exception as e:
+                # 隔离单文件异常，避免任务组取消同批下载或轮询一直停在 PENDING。
+                sub.status, sub.code, sub.message = "FAILED", "InternalError", "下载或提交任务失败"
+                logger.error("[compat/dashscope] 下载或提交异常 task=%s file=%d type=%s",
+                             rec.parent_id, sub.idx, type(e).__name__)
+            if path is not None:
+                _safe_remove(path)
 
     async with anyio.create_task_group() as tg:
         for sub in rec.subtasks:
@@ -210,7 +217,7 @@ async def query_task(task_id: str, request: Request):
     for sub in rec.subtasks:
         code, message = sub.code, sub.message
         url = None
-        if sub.status == "FAILED":        # 下载失败/队列满（固定终态）
+        if sub.status == "FAILED":        # 下载或入队失败（固定终态）
             st = "FAILED"
         elif sub.inner_id is None:        # 尚未入队（后台进行中）
             st = "PENDING"

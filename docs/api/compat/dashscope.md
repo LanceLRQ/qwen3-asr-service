@@ -53,6 +53,7 @@ Paraformer 提供异步文件识别和 `WS /inference`，Qwen 实时转写使用
 ```
 可通过 GET 或 POST 轮询。下载及排队中的文件为 `PENDING`，处理中的文件为 `RUNNING`。全部结束后，只要有一个文件成功，父任务就返回 `SUCCEEDED`，全部失败才返回 `FAILED`。请逐项检查 `results[].subtask_status`，仅从成功项的 `transcription_url` 下载结果。
 
+- 下载或入队失败只影响该文件。URL 解析失败返回 `FetchForbidden`，队列已满返回 `Throttling`，其他未分类异常返回 `InternalError`。该文件状态为 `FAILED`，下载地址为 `null`。
 - 主转写缺段时，该文件返回 `FAILED` 和 `InternalError`，下载地址为 `null`。直接访问该文件的二跳地址返回 HTTP 500。仅缺少词时间、说话人等辅助结果时仍可下载正文。
 - 轮询会刷新父记录的保留时间。已完成的子任务可能先被清理，此时该文件返回 `FAILED` 和 `UNKNOWN_TASK`，旧下载地址返回 HTTP 404。其他文件仍可单独下载。
 
