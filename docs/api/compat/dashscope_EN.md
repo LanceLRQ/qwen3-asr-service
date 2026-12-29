@@ -96,7 +96,7 @@ Paraformer realtime (standard and remote modes need `--enable-stream`; under vLL
 3. Client → binary PCM frames (~100ms each)
 4. Server → per sentence `result-generated`: `payload.output.sentence` with `sentence_id`/`begin_time`/`end_time`(ms)/`text`/`sentence_end:true`/`words[]`. `sentence_id` starts at 1 per task and increments after each final; intermediate and final results for the same sentence share an ID. A new task on a reused connection resets the sequence to 1.
 5. Client → `finish-task` → Server → `task-finished`
-6. The same connection can issue another `run-task` (connection reuse)
+6. The same connection can issue another `run-task`. Each task reads its own `language_hints`. Omit the field or send an empty array for automatic detection.
 
 > **Capabilities & limits**  Standard and remote whole-utterance sessions emit `result-generated` with `sentence_end=true`. Native vLLM and incremental remote sessions also emit cumulative text with `sentence_end=false`, null begin/end times and no `words`. Incremental remote requires a separate `--remote-stream-url` service and supports a single session.
 

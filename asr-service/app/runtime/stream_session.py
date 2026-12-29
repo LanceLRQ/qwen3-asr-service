@@ -194,10 +194,10 @@ class StreamSession:
             raise ValueError(
                 f"audio_fs 必须在 [{_MIN_AUDIO_FS}, {_MAX_AUDIO_FS}] 范围内，收到 {audio_fs}")
         self.audio_fs = audio_fs
-        if cfg_msg.get("language") is not None:
+        if "language" in cfg_msg:
             # 归一成引擎规范名（zh→Chinese / 带地区子标签亦可）；未识别→None 交自动检测，
             # 避免非法 hint 击穿到引擎抛 Unsupported language
-            self.language = to_engine_language(cfg_msg.get("language"))
+            self.language = to_engine_language(cfg_msg["language"])
         self.wav_name = cfg_msg.get("wav_name", self.sid)
         self._vad_open = False
         self.seg_id = 0

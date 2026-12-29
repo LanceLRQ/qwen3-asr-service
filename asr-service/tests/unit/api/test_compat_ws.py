@@ -222,6 +222,34 @@ def test_dashscope_connection_reuse(ws_app):
     assert backend.released == 1   # 整连接只释放一次（跨两轮）
 
 
+@pytest.mark.parametrize("mode", ["standard", "vllm"])
+def test_dashscope_new_task_resets_language(ws_app, mode):
+    from unittest.mock import MagicMock
+    from app.engines.asr_result import BackendCapabilities
+    from app.runtime.stream_session import StreamSession
+    from app.runtime.vllm_stream_session import EnergyEndpointer, VllmStreamSession
+
+    if mode == "vllm":
+        session = VllmStreamSession("sid", None, EnergyEndpointer(), None, None)
+    else:
+        vad = MagicMock()
+        vad.create_session.return_value.flush.return_value = []
+        asr = MagicMock(capabilities=BackendCapabilities())
+        session = StreamSession("sid", vad, asr, None, None, None)
+    client = ws_app(FakeBackend(lambda: session))
+    with client.websocket_connect(DASHSCOPE_WS) as ws:
+        for i, (params, expected) in enumerate([
+            ({"language_hints": ["zh"]}, "Chinese"), ({}, None),
+            ({"language_hints": ["en"]}, "English"), ({"language_hints": []}, None),
+        ]):
+            ws.send_json({"header": {"action": "run-task", "task_id": str(i)},
+                          "payload": {"parameters": params}})
+            assert ws.receive_json()["header"]["event"] == "task-started"
+            assert session.language == expected
+            ws.send_json({"header": {"action": "finish-task", "task_id": str(i)}})
+            assert ws.receive_json()["header"]["event"] == "task-finished"
+
+
 def test_dashscope_sentence_ids_preserve_multiple_sentences_and_reset(ws_app):
     texts = ["第一句话。", "接着说第二句。", "最后一句。"]
     backend = FakeBackend(session_factory=lambda: FakeSession(

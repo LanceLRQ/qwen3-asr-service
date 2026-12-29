@@ -45,9 +45,8 @@ def _map_run_task(obj: dict) -> dict:
     if params.get("sample_rate") is not None:
         cfg_msg["audio_fs"] = params["sample_rate"]
     hints = params.get("language_hints")
-    engine_lang = to_engine_language(hints[0] if hints else None)
-    if engine_lang is not None:
-        cfg_msg["language"] = engine_lang
+    # run-task 开始独立任务。显式传 None，清除同一连接上一轮的提示。
+    cfg_msg["language"] = to_engine_language(hints[0] if hints else None)
     return cfg_msg
 
 

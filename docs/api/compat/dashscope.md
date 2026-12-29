@@ -96,7 +96,7 @@ Paraformer realtime（standard 和 remote 模式需 `--enable-stream`；vLLM 模
 3. 客户端 → 二进制 PCM 帧（~100ms/帧）
 4. 服务端 → 每句 `result-generated`：`payload.output.sentence` 含 `sentence_id`/`begin_time`/`end_time`(ms)/`text`/`sentence_end:true`/`words[]`。`sentence_id` 每个任务从 1 递增，同一句的中间结果与最终结果共用编号；连接复用时新任务重新从 1 开始。
 5. 客户端 → `finish-task` → 服务端 → `task-finished`
-6. 同一连接可再发 `run-task` 起新任务（连接复用）
+6. 同一连接可再发 `run-task` 起新任务。每个任务单独读取 `language_hints`，省略或传空数组时自动检测语言。
 
 > **能力与限制**  standard 和远端整句只发送 `sentence_end=true` 的 `result-generated`。原生 vLLM 和远端增量还发送 `sentence_end=false` 的累计中间文本，此时时间为 `null`，不带 `words`。远端增量需独立的 `--remote-stream-url` 服务，限一个会话。
 
