@@ -78,6 +78,10 @@ class AudioBuffer:
     def end_ms(self) -> int:
         return self._base_ms + int(self._total * 1000 / self.sr)
 
+    @property
+    def has_signal(self) -> bool:
+        return any(np.any(chunk) for chunk in self._chunks)
+
     def slice_ms(self, start_ms, end_ms) -> np.ndarray:
         if start_ms is None:
             start_ms = self._base_ms
@@ -163,6 +167,9 @@ class StreamSession:
         self.seg_start_ms = None
         self.buffer = None
         self._frame_count = 0
+        # 兼容层可选：把 VAD start/end 作为额外帧上抛（OpenAI Realtime），
+        # 原生 /v2 协议保持关闭，行为不变。
+        self._emit_vad_events = False
 
     def configure(self, cfg_msg: dict):
         cfg_msg = cfg_msg or {}
@@ -181,10 +188,13 @@ class StreamSession:
             self.language = to_engine_language(cfg_msg.get("language"))
         self.wav_name = cfg_msg.get("wav_name", self.sid)
         self.vad_cache = self._svad.new_cache()
+        self._vad_offset_ms = 0
+        self._vad_open = False
         self.seg_id = 0
         self.seg_start_ms = None
         self.buffer = AudioBuffer(sr=_TARGET_SR)
         self._frame_count = 0
+        self._emit_vad_events = bool(cfg_msg.get("emit_vad_events", False))
         self._apply_session_override(cfg_msg)
         self._apply_noise_override(cfg_msg)
         if self._speaker is not None and self._with_diarize:
@@ -303,6 +313,11 @@ class StreamSession:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._executor, fn, *args)
 
+    @property
+    def has_pending_audio(self) -> bool:
+        """VAD 可能只消费了本包前半句，余下样本要等下一块或 flush 才能判定。"""
+        return self.buffer is not None and (self._vad_open or self.buffer.has_signal)
+
     async def feed_audio(self, pcm_bytes):
         """喂入一块二进制 PCM16，异步产出 final 信封（按句）。"""
         if self.buffer is None:
@@ -326,6 +341,11 @@ class StreamSession:
         for ev in events:
             async for msg in self._on_event(ev):
                 yield msg
+
+        # 强切后先处理可能迟到的上一句 end。仅有静音时不宣布续句开始。
+        if self._emit_vad_events and self.seg_start_ms is not None and not self._vad_open and np.any(arr):
+            self._vad_open = True
+            yield {"type": "vad_start", "start": self.seg_start_ms}
 
         # 场景标注（独立于 VAD 断句的连续状态信号；buffer 会被 final/idle 裁剪故单独累积）
         if self._scene_smoother is not None:
@@ -375,23 +395,45 @@ class StreamSession:
                 yield msg
             self.seg_start_ms = None
 
+        if self._emit_vad_events:
+            # OpenAI commit 后仍会在本连接继续推流。新 cache 的时间从 0 算起。
+            self.vad_cache = self._svad.new_cache()
+            self._vad_offset_ms = self.buffer.end_ms
+            self.buffer.drop_until_ms(self._vad_offset_ms)
+
     async def _on_event(self, ev):
         t = ev["type"]
         if t == "start":
-            self.seg_start_ms = ev["start"]
+            self.seg_start_ms = self._vad_offset_ms + ev["start"]
+            if self._emit_vad_events and not self._vad_open:
+                self._vad_open = True
+                yield {"type": "vad_start", "start": self.seg_start_ms}
         elif t in ("end", "complete"):
-            start_ms = ev["start"] if t == "complete" else self.seg_start_ms
+            start_ms = self._vad_offset_ms + ev["start"] if t == "complete" else self.seg_start_ms
             if start_ms is None:
                 start_ms = self.buffer.base_ms
-            async for msg in self._emit_final(start_ms, ev["end"]):
+            end_ms = self._vad_offset_ms + ev["end"]
+            async for msg in self._emit_final(start_ms, end_ms):
                 yield msg
             self.seg_start_ms = None
-            self.buffer.drop_until_ms(ev["end"])
+            self.buffer.drop_until_ms(end_ms)
 
     async def _emit_final(self, start_ms, end_ms):
         seg = self.buffer.slice_ms(start_ms, end_ms)
-        if seg is None or seg.size == 0:
+        empty = seg is None or seg.size == 0
+        if self._emit_vad_events:
+            # complete 可能没有单独的 start。强制切分、flush 也从这里成对收尾。
+            if not self._vad_open:
+                # 强切保留的续句起点没有对应的语音，跳过回溯到切点附近的静音尾段。
+                if empty or (self.seg_start_ms is not None and not np.any(seg)):
+                    return
+                yield {"type": "vad_start", "start": start_ms}
+            self._vad_open = False
+            yield {"type": "vad_end", "start": start_ms, "end": max(start_ms, end_ms)}
+        if empty:
             logger.debug(f"[stream] 跳过空段 start={start_ms} end={end_ms}")
+            if self._emit_vad_events:
+                yield {"type": "final", "text": ""}
             return
         # 远场/环境音门控：响度过低或相对底噪不够突出的段，送 ASR 前丢弃（不静默——记日志）
         if self._noise_tracker is not None:
@@ -405,6 +447,8 @@ class StreamSession:
                     f"[stream] 远场/噪声丢弃 段[{int(start_ms)},{int(end_ms)}]"
                     f"={int(end_ms - start_ms)}ms dbfs={seg_dbfs:.1f} "
                     f"floor={'—' if floor is None else f'{floor:.1f}'} 门={reason}")
+                if self._emit_vad_events:
+                    yield {"type": "final", "text": ""}
                 return
         t0 = time.monotonic()
         async with self._asr_sem:                      # 串行化 GPU/ASR

@@ -59,6 +59,38 @@ When the service is started with `--api-key`, all compat endpoints require `Auth
 
 > The realtime rows (last two above) differ by serving mode: **standard** (VAD-offline) needs `--enable-stream` and emits only whole-sentence finals, no per-token increments; **vLLM** (`--serve-mode vllm`, native streaming) has streaming always on, mounts realtime compat with the compat switches (**no `--enable-stream` needed**), and emits per-token increments — DashScope intermediate `result-generated` (`sentence_end:false`) is naturally cumulative and forwarded cleanly; OpenAI `…delta` is **best-effort** (partials are cumulative and may be revised, so only a pure append yields a delta suffix, revision frames are skipped, and the authoritative full text is still the `…completed` event).
 
+## Realtime transcription lifecycle events (OpenAI Realtime)
+
+`WS /compat/openai/v1/realtime?intent=transcription` supports the transcription events below. The same `item_id` is shared across `speech_started` → `speech_stopped` → `committed` → `item.created` → `completed`, and a new id is allocated for the next utterance.
+
+Server VAD (`turn_detection: {"type": "server_vad"}`):
+
+```text
+input_audio_buffer.speech_started                        # item_id=item_0
+input_audio_buffer.speech_stopped                        # item_id=item_0
+input_audio_buffer.committed                             # item_id=item_0
+conversation.item.created                                # item.id=item_0
+conversation.item.input_audio_transcription.completed    # item_id=item_0
+```
+
+Manual commit (the client sends `input_audio_buffer.commit`, usually with `turn_detection: null`):
+
+```text
+input_audio_buffer.committed                             # ack after prior audio processing, item_id=item_0
+conversation.item.created                                # item.id=item_0
+conversation.item.input_audio_transcription.completed    # item_id=item_0
+```
+
+Sending `input_audio_buffer.commit` with an empty buffer returns an `error` with code `input_audio_buffer_commit_empty` and does not create an item.
+
+- Late or duplicate VAD ends do not emit a second `committed`, and never append `speech_stopped` after `committed`.
+- `session.update` accepts both GA (`session.audio.input.turn_detection`) and beta (`session.turn_detection`) paths, and echoes `turn_detection` in `session.updated`.
+- With `turn_detection: null`, the backend may split audio internally at speech boundaries or length limits. It combines these segments into a single item at commit. Manual turns emit no speech boundary events or deltas.
+- The default is `server_vad`. Committing while speech is active emits `speech_stopped` before the receipt. The backend controls detection thresholds and silence duration. Additional VAD settings are echoed but do not override backend settings. Updates with pending audio return `invalid_config` and preserve the audio and settings.
+- Committed audio with no recognized speech completes with an empty transcript. An inference failure after commitment emits `conversation.item.input_audio_transcription.failed` for that item and closes the connection. Wait for the terminal event before disconnecting.
+- vLLM uses an energy threshold. Sustained loud background noise can trigger speech events and provisional deltas. Use `completed` for the final text.
+- Only the OpenAI adapter enables internal VAD events. Native `/v2/asr/stream` clients cannot enable them.
+
 ## Compat vs native v2
 
 - Need to **integrate an existing OpenAI/DashScope ecosystem** (SDKs, off-the-shelf clients) → use the compat APIs.

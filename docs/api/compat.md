@@ -57,7 +57,39 @@
 | 置信度/logprob | ➖ 占位 | ➖ 不提供 |
 | 引导/温度/热词/顺滑 | ❌ 忽略 | ❌ 忽略 |
 
-> 实时（上表最后两行）的挂载与增量能力因模式而异：**standard**（VAD-offline）需 `--enable-stream`，仅产整句 final、无逐字增量；**vLLM**（`--serve-mode vllm`，原生流式）流式恒开、实时随兼容开关自动挂载（**无需 `--enable-stream`**），并产逐字增量——DashScope 中间 `result-generated`（`sentence_end:false`）天然累计、干净直发；OpenAI `…delta` 为 **best-effort**（partial 累计且可修订，仅纯追加时取新增后缀作 delta、修订帧跳过，权威全文仍以 `…completed` 为准）。
+> 实时（上表最后两行）的挂载与增量能力因模式而异：**standard**（VAD-offline）需 `--enable-stream`，仅产整句 final、无逐字增量；**vLLM**（`--serve-mode vllm`，原生流式）流式恒开、实时随兼容开关自动挂载（**无需 `--enable-stream`**），并产逐字增量——DashScope 中间 `result-generated`（`sentence_end:false`）天然累计、干净直发；OpenAI 自动断句下的 `…delta` 为 **best-effort**（partial 累计且可修订，仅纯追加时取新增后缀作 delta、修订帧跳过，权威全文仍以 `…completed` 为准）。
+
+## 实时转写生命周期事件（OpenAI Realtime）
+
+`WS /compat/openai/v1/realtime?intent=transcription` 支持以下转写事件；同一句的 `item_id` 在 `speech_started` → `speech_stopped` → `committed` → `item.created` → `completed` 之间保持一致，下一句自动换新 id。
+
+服务端 VAD（`turn_detection: {"type": "server_vad"}`）：
+
+```text
+input_audio_buffer.speech_started                        # item_id=item_0
+input_audio_buffer.speech_stopped                        # item_id=item_0
+input_audio_buffer.committed                             # item_id=item_0
+conversation.item.created                                # item.id=item_0
+conversation.item.input_audio_transcription.completed    # item_id=item_0
+```
+
+手动 commit（客户端发送 `input_audio_buffer.commit`，通常配 `turn_detection: null`）：
+
+```text
+input_audio_buffer.committed                             # 此前已接收音频处理完成后回执 item_id=item_0
+conversation.item.created                                # item.id=item_0
+conversation.item.input_audio_transcription.completed    # item_id=item_0
+```
+
+缓冲区为空时发送 `input_audio_buffer.commit` 会收到 `error`，错误码为 `input_audio_buffer_commit_empty`，不会创建 item。
+
+- 迟到或重复的 VAD end 不会重复发送 `committed`，也不会在 `committed` 之后补发 `speech_stopped`。
+- `session.update` 同时接受 GA（`session.audio.input.turn_detection`）与 beta（`session.turn_detection`），并在 `session.updated` 中回显 `turn_detection`。
+- `turn_detection: null` 开启手动模式。后端仍按语音边界和长度上限分段解码，直到客户端提交才合成一条消息。此模式不发语音起止或 `delta` 事件。
+- 默认模式为 `server_vad`，手动截断已开始的语音时先发 `speech_stopped`。检测阈值和静音时长由后端决定，回显的附加 VAD 参数不会覆盖后端设置。有未提交音频时更新配置会返回 `invalid_config`，保留音频和原配置。
+- 提交的音频没有可识别语音时，`completed.transcript` 为空字符串。已提交的转写失败则返回该条消息的 `conversation.item.input_audio_transcription.failed` 并关闭连接。请在收到终态后再断开。
+- vLLM 使用能量阈值判断语音。持续较响的环境噪声可能触发语音事件和临时增量，最终文本以 `completed` 为准。
+- 后端 VAD 事件只在 OpenAI 兼容层启用。原生 `/v2/asr/stream` 不接受客户端开启此内部选项。
 
 ## 与原生 v2 的取舍
 

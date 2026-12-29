@@ -86,6 +86,8 @@ async def stream(ws: WebSocket):
             ws.receive_json(), timeout=deadline - loop.time())
         logger.info(f"[stream] 收到 start: {start_msg}")
         try:
+            # VAD 边界是 OpenAI 兼容层内部事件，原生客户端不能开启。
+            start_msg.pop("emit_vad_events", None)
             warnings = session.configure(start_msg)
         except ValueError as e:
             # 配置校验失败属客户端错误，消息为服务端自产文案，可直接回传
