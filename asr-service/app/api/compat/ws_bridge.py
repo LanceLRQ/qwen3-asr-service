@@ -102,6 +102,10 @@ async def _run_round(ws: WebSocket, adapter, session, deadline, loop) -> bool:
             try:
                 async for f in session.feed_audio(payload):
                     await _emit(f)
+                # 一包内可能既有上一句的 final，也有尚未触发 VAD start 的下一句。
+                # 等后端裁掉已识别的音频后再判断，避免将剩余语音当作空缓冲。
+                if getattr(adapter, "has_audio", None) is False:
+                    adapter.has_audio = getattr(session, "has_pending_audio", False)
             except WebSocketDisconnect:
                 raise
             except Exception:

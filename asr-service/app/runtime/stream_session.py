@@ -78,6 +78,10 @@ class AudioBuffer:
     def end_ms(self) -> int:
         return self._base_ms + int(self._total * 1000 / self.sr)
 
+    @property
+    def has_signal(self) -> bool:
+        return any(np.any(chunk) for chunk in self._chunks)
+
     def slice_ms(self, start_ms, end_ms) -> np.ndarray:
         if start_ms is None:
             start_ms = self._base_ms
@@ -308,6 +312,11 @@ class StreamSession:
     async def _in_thread(self, fn, *args):
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._executor, fn, *args)
+
+    @property
+    def has_pending_audio(self) -> bool:
+        """VAD 可能只消费了本包前半句，余下样本要等下一块或 flush 才能判定。"""
+        return self.buffer is not None and (self._vad_open or self.buffer.has_signal)
 
     async def feed_audio(self, pcm_bytes):
         """喂入一块二进制 PCM16，异步产出 final 信封（按句）。"""
