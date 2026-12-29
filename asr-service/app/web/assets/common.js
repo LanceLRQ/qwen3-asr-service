@@ -223,12 +223,28 @@ window.AsrCommon = (function () {
     } else if (status >= 200 && status < 300) service.auth = 'ok';
   }
 
+  // fetch 没有上传字节事件。仅在需要传输进度时换用 XHR，响应沿用同一套鉴权和错误处理。
+  function upload(url, body, headers, onUpload) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', url);
+      for (const [key, value] of Object.entries(headers)) xhr.setRequestHeader(key, value);
+      xhr.upload.addEventListener('progress', onUpload);
+      xhr.upload.addEventListener('load', onUpload);
+      xhr.addEventListener('load', () => resolve(new Response(xhr.responseText || null, { status: xhr.status })));
+      xhr.addEventListener('error', () => reject(new TypeError('Upload failed')));
+      xhr.addEventListener('abort', () => reject(new DOMException('Upload aborted', 'AbortError')));
+      xhr.send(body);
+    });
+  }
+
   // 只有业务请求可以更新授权状态。绝不将请求头、URL 或异常正文直接呈现给用户。
-  async function request(path, init = {}) {
+  async function request(path, init = {}, onUpload) {
     const credential = apiKey.value;
-    const response = await fetch('/v2/' + path, {
-      ...init, headers: { ...authHeaders(), ...init.headers }, cache: 'no-store',
-    }).catch(error => {
+    const headers = { ...authHeaders(), ...init.headers };
+    const url = '/v2/' + path;
+    const response = await (onUpload ? upload(url, init.body, headers, onUpload)
+      : fetch(url, { ...init, headers, cache: 'no-store' })).catch(error => {
       if (credential === apiKey.value && error.name !== 'AbortError') recordFailure('NETWORK');
       throw error;
     });
@@ -311,6 +327,10 @@ window.AsrCommon = (function () {
     logo: 'M3 10v4|M7 7v10|M11 3v18|M15 8v8|M19 6v12',
     upload: 'M12 16V4|M8 8l4-4 4 4|M4 20h16',
     download: 'M12 4v12|M8 12l4 4 4-4|M4 20h16',
+    search: 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0z|M16 16l5 5',
+    volume: 'M3 9h4l5-5v16l-5-5H3z|M16 8a6 6 0 0 1 0 8|M19 5a10 10 0 0 1 0 14',
+    mute: 'M3 9h4l5-5v16l-5-5H3z|M16 9l6 6m0-6-6 6',
+    copy: 'M9 8h11v13H9z|M15 5V3H4v13h2',
     play: 'M6 4l14 8-14 8V4z',
     stop: 'M7 7h10v10H7z',
     mic: 'M12 2a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V5a3 3 0 0 1 3-3z|M19 11a7 7 0 0 1-14 0|M12 18v4|M8 22h8',

@@ -282,7 +282,8 @@ test('无持久化的运行中任务刷新后只重查，过期编号移除，�
   await page.goto(url)
   await page.locator('#audio-input').setInputFiles(audio)
   await page.locator('#submit-file').click()
-  await expect(page.locator('.recent')).toContainText('处理中')
+  await expect(page.locator('.transfer-panel [role=status]')).toHaveText('处理中')
+  await expect(page.locator('.recent')).toHaveCount(0)
   ready = true
   await page.reload()
   await expect(page.locator('.recent')).toContainText('已过期')

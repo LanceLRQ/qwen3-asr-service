@@ -11,8 +11,21 @@ const defaultSettings = () => ({
   adv: { withWords: null, diarize: null, withPunc: null, maxSegment: null, idThreshold: null, idMargin: null },
 })
 
+const ReuseFile = {
+  props: ['job'],
+  emits: ['choose'],
+  setup: () => ({ tr }),
+  template: `
+    <div>
+      <button type="button" class="btn" id="reuse-file" @click="$emit('choose', job)">
+        {{ job.options ? tr('复制可用参数并选文件', 'Copy available options to new files') : tr('用当前设置新建', 'New task with current settings') }}
+      </button>
+      <p v-if="!job.options" class="note">{{ tr('没有原始参数快照，无法精确复跑。', 'Original options are unavailable. Exact replay is not possible.') }}</p>
+    </div>`,
+}
+
 mountApp({
-  components: { LanguagePicker, ParamHelp },
+  components: { LanguagePicker, ParamHelp, ReuseFile },
   setup() {
     const tasks = useTasks()
     const { current, submit, choose } = tasks
@@ -360,6 +373,20 @@ mountApp({
       if (result && !Reader.value) loadReader()
     })
     watch(locale, () => { document.title = tr('文件转写', 'Transcribe') + ' · Qwen3-ASR' }, { immediate: true })
+    const transfer = computed(() => current.value?.transfer)
+    const uploaded = computed(() => {
+      const t = transfer.value
+      if (t?.sent || current.value?.id) return 1
+      return t?.total ? t.loaded / t.total : null
+    })
+    const processing = computed(() => {
+      const job = current.value
+      return job?.status === 'processing' && Number.isFinite(job.progress) && job.progress >= 0 && job.progress <= 1
+        ? job.progress : null
+    })
+    const percent = ratio => ratio === 1 ? '100%' : Math.min(99.9, Math.round(ratio * 1000) / 10) + '%'
+    const peak = computed(() => Math.max(1, ...transfer.value.samples))
+    const size = n => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : fmtBytes(n)
     const statuses = ['pending', 'processing', 'completed', 'failed', 'cancelled']
     return { ...tasks, openJob, tr, service, ready, refreshService, active, statusText, taskNote, explain, statuses, openKey, syncStoredKey, uploading,
       configuring, sampleParts, sampleLength, sampleAudio, sampleTime, playingSample, listenFailed, listen,
@@ -367,30 +394,36 @@ mountApp({
       demoDialog, example, cancelExample, retry, exampleBusy, exampleFailed, sampleAvailable, license, dragging, home, duration, fmtTime,
       preset, applyPreset, purposes, language, unavailable, differences, deleteJob, policyText, loadPolicy,
       showQueue, pending, draftCount, reuseSource, useWithNewFile, batchReport, bundling, exportFormat, selected, selectCompleted, downloadBatch,
-      audioSrc, dirtyChange, Reader, loadReader, loadFailed }
+      transfer, uploaded, processing, percent, size, peak, audioSrc, dirtyChange, Reader, loadReader, loadFailed }
   },
   template: `
-    <main class="file-page stack">
+    <main class="file-page stack" :class="{ reviewing: current?.data?.result, 'task-page': !configuring }">
       <div v-if="service.keyPending" class="notice spread" role="status">
         {{ tr('其他页面已更改密钥。本页暂用原凭据，已暂停后续上传。切换前请下载校对稿。', 'Key changed elsewhere. This page keeps its original credentials and pauses new uploads. Download edits before switching.') }}
         <button class="btn" id="sync-key" :disabled="uploading" @click="syncStoredKey(false)">{{ tr('同步密钥', 'Apply key change') }}</button>
       </div>
       <input type="file" id="audio-input" multiple @cancel="reuseSource = null" accept="audio/*,.amr,.wma,.opus" hidden ref="picker" @change="pick($event.target.files)">
       <div class="spread page-title">
-        <div class="actions">
+        <div class="actions file-heading">
           <button v-if="current" class="iconbtn" :aria-label="tr('返回文件转写', 'Back to files')" @click="home"><a-icon name="back" size="20"></a-icon></button>
-          <h1>{{ current?.preview ? tr('示例稿', 'Example transcript') : configuring ? tr('新建转写', 'New transcription') :
-            current.path === 'audio/tag' ? tr('声音事件', 'Sound events') : tr('转写稿', 'Transcript') }}</h1>
+          <h1 v-if="configuring">{{ tr('新建转写', 'New transcription') }}</h1>
+          <template v-else>
+            <h1 :title="current.name || current.id">{{ current.name || current.id }}</h1>
+            <span v-if="current.preview" class="note">{{ tr('示例稿', 'Example') }}</span>
+            <span v-else-if="current.status === 'completed'" class="done-mark"><a-icon name="check"></a-icon>{{ statusText(current) }}</span>
+          </template>
         </div>
-        <div class="actions">
-          <button v-if="current" class="btn" type="button" @click="picker.click()"><a-icon name="upload"></a-icon>{{ tr('选择其他音频', 'Choose another file') }}</button>
+        <div class="actions file-controls">
+          <button v-if="current" class="btn" type="button" :aria-label="tr('选择其他音频', 'Choose another file')" @click="picker.click()">
+            <a-icon name="upload"></a-icon><span>{{ tr('选择其他音频', 'Choose another file') }}</span>
+          </button>
           <button v-if="configuring" class="btn jump-settings" :aria-label="tr('转到设置', 'Go to settings')"
             @click="$refs.options.scrollIntoView({ block: 'start' }); $refs.options.focus({ preventScroll: true })">
             <a-icon name="sliders"></a-icon><span>{{ tr('设置', 'Settings') }}</span>
           </button>
-          <button class="btn" :aria-expanded="history.open"
+          <button class="btn" :aria-label="tr('服务任务', 'Service tasks')" :aria-expanded="history.open"
             @click="history.open = !history.open; history.open && $nextTick(() => $refs.historyPanel?.scrollIntoView({ block: 'start' }))">
-            <a-icon name="history"></a-icon>{{ tr('服务任务', 'Service tasks') }}</button>
+            <a-icon name="history"></a-icon><span>{{ tr('服务任务', 'Service tasks') }}</span></button>
         </div>
       </div>
       <section v-if="history.open" ref="historyPanel" class="task-dock">
@@ -509,42 +542,95 @@ mountApp({
             </dialog>
           </section>
           <section v-else class="result-panel stack">
-            <div class="source-file stack">
+            <div v-if="configuring" class="source-file stack">
               <div class="spread">
                 <h2 class="panel-title"><a-icon name="offline" size="19"></a-icon>{{ current.name || current.id }}</h2>
                 <div v-if="current.file" class="file-meta">
                   {{ fmtBytes(current.file.size) }} <span v-if="duration != null">· {{ fmtTime(duration) }}</span>
                 </div>
               </div>
-              <p v-if="current.preview" class="note">{{ tr('固定示例稿，不代表当前服务能力。', 'Fixed example. Does not represent this service’s capabilities.') }}
-                <a :href="license" target="_blank" rel="noopener">{{ tr('示例来源与许可', 'Example and license') }}</a>
-              </p>
-              <audio v-if="audioSrc && !current.data?.result" :src="audioSrc" class="audio-box" controls preload="metadata"
+              <audio v-if="audioSrc" :src="audioSrc" class="audio-box" controls preload="metadata"
                 @loadedmetadata="duration = Number.isFinite($event.target.duration) ? $event.target.duration : null"></audio>
             </div>
             <template v-if="!configuring">
-              <div class="actions" v-if="!current.preview" role="status">
-                {{ statusText(current) }} {{ current.id }}
-                <progress v-if="active(current)" :value="current.progress" max="1"></progress>
-                <button type="button" class="btn" v-if="active(current)" :disabled="!canCancel || current.querying || current.cancelling"
-                  @click="cancel(current)">{{ tr('取消任务', 'Cancel task') }}</button>
-                <button type="button" class="btn" v-if="current.issue && current.id" @click="poll(current)">{{ tr('重新查询', 'Check again') }}</button>
-              </div>
+              <section v-if="!current.data?.result" class="transfer-panel">
+                <div class="spread transfer-heading">
+                  <h2 role="status">{{ statusText(current) }}</h2>
+                  <div v-if="current.file" class="file-meta">
+                    {{ size(current.file.size) }} <span v-if="duration != null">· {{ fmtTime(duration) }}</span>
+                  </div>
+                </div>
+                <div v-if="transfer" class="transfer-step" :class="{ sent: transfer.sent }">
+                  <div class="spread">
+                    <h3 class="panel-title"><a-icon name="upload" size="18"></a-icon>{{ tr('文件上传', 'File upload') }}</h3>
+                    <strong v-if="uploaded != null">{{ percent(uploaded) }}</strong>
+                    <span v-else class="note">—</span>
+                  </div>
+                  <progress max="1" :value="uploaded" :aria-label="tr('上传进度', 'Upload progress')"></progress>
+                  <div class="transfer-stats">
+                    <div>
+                      <span>{{ tr('已发送', 'Sent') }}</span>
+                      <b>{{ transfer.loaded == null ? '—' : size(transfer.loaded) }} / {{ transfer.total ? size(transfer.total) : '—' }}</b>
+                    </div>
+                    <div>
+                      <span>{{ transfer.sent ? tr('平均速度', 'Average speed') : tr('上传速度', 'Upload speed') }}</span>
+                      <b class="transfer-speed">{{ transfer.rate != null ? size(Math.round(transfer.rate)) + '/s' : '—' }}</b>
+                    </div>
+                    <div>
+                      <span>{{ tr('上传用时', 'Upload time') }}</span>
+                      <b>{{ transfer.seconds < 0.1 ? '< 0.1' : transfer.seconds.toFixed(1) }} s</b>
+                    </div>
+                    <div v-if="transfer.samples.length > 1" class="transfer-trend">
+                      <span>{{ tr('最近测速', 'Recent speeds') }}</span>
+                      <div class="rate-bars">
+                        <i v-for="(rate, i) in transfer.samples" :key="i" :style="{ height: rate / peak * 100 + '%' }"
+                          :title="size(Math.round(rate)) + '/s'"></i>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div v-if="active(current) || current.status === 'uploading' || current.status === 'waiting'" class="transfer-step"
+                  :class="{ standby: !active(current) && !transfer?.sent }">
+                  <div class="spread">
+                    <h3 class="panel-title"><a-icon name="logo" size="19"></a-icon>{{ tr('音频解析', 'Audio analysis') }}</h3>
+                    <strong v-if="processing != null">{{ percent(processing) }}</strong>
+                    <span v-else class="note">{{ current.status === 'processing' || (current.path === 'audio/tag' && transfer?.sent)
+                      ? tr('服务未提供百分比', 'Percentage unavailable')
+                      : current.status === 'pending' ? tr('等待调度', 'Waiting for a worker') : tr('尚未开始', 'Not started') }}</span>
+                  </div>
+                  <progress :aria-label="tr('解析进度', 'Processing progress')" max="1" :value="processing"></progress>
+                </div>
+                <div class="spread transfer-actions" v-if="current.id">
+                  <span class="note">{{ tr('任务编号', 'Task ID') }} · {{ current.id }}</span>
+                  <button type="button" class="btn" v-if="active(current)" :disabled="!canCancel || current.querying || current.cancelling"
+                    @click="cancel(current)">{{ tr('取消任务', 'Cancel task') }}</button>
+                  <button type="button" class="btn" v-if="current.issue && current.id" @click="poll(current)">{{ tr('重新查询', 'Check again') }}</button>
+                </div>
+                <details v-if="audioSrc" class="source-preview">
+                  <summary>{{ tr('试听原音频', 'Listen to source') }}</summary>
+                  <audio :src="audioSrc" class="audio-box" controls preload="metadata"
+                    @loadedmetadata="duration = Number.isFinite($event.target.duration) ? $event.target.duration : null"></audio>
+                </details>
+              </section>
               <p v-if="active(current) && !canCancel" class="note">
                 {{ tr('服务未声明可安全区分取消与删除，仅能查询进度。', 'This service cannot confirm safe cancellation. You can still check progress.') }}</p>
               <p v-if="taskNote(current)" role="alert">{{ taskNote(current) }}</p>
               <button type="button" class="btn" v-if="current.issue?.status === 401" @click="openKey">{{ tr('更新密钥', 'Update key') }}</button>
               <button type="button" class="btn" v-else-if="current.status === 'failed' && current.file"
                 @click="retry(current)">{{ tr('保留文件，重新设置', 'Retry with this file') }}</button>
-              <template v-if="current.id && !active(current) && current.status !== 'checking'">
-                <button type="button" class="btn" id="reuse-file" @click="useWithNewFile(current)">
-                  {{ current.options ? tr('复制可用参数并选文件', 'Copy available options to new files') : tr('用当前设置新建', 'New task with current settings') }}
-                </button>
-                <p v-if="!current.options" class="note">{{ tr('没有原始参数快照，无法精确复跑。', 'Original options are unavailable. Exact replay is not possible.') }}</p>
-              </template>
+              <reuse-file v-if="current.id && !current.data?.result && !active(current) && current.status !== 'checking'"
+                :job="current" @choose="useWithNewFile"></reuse-file>
               <template v-if="current.data?.result">
                 <component v-if="Reader" :is="Reader" :key="current.local" :job="current" :src="audioSrc"
-                  @associate="current.playbackFile = $event" @dirty="dirtyChange"></component>
+                  @associate="current.playbackFile = $event" @dirty="dirtyChange">
+                  <p v-if="transfer?.sent && transfer.rate != null" class="note">
+                    {{ tr('上传用时', 'Upload time') }} {{ transfer.seconds.toFixed(1) }} s · {{ tr('平均速度', 'Average speed') }} {{ size(Math.round(transfer.rate)) }}/s
+                  </p>
+                  <p v-if="current.preview" class="note">{{ tr('固定示例稿，不代表当前服务能力。', 'Fixed example. Does not represent this service’s capabilities.') }}
+                    <a :href="license" target="_blank" rel="noopener">{{ tr('示例来源与许可', 'Example and license') }}</a>
+                  </p>
+                  <reuse-file v-if="current.id" :job="current" @choose="useWithNewFile"></reuse-file>
+                </component>
                 <button v-else-if="loadFailed" class="btn" @click="loadReader">{{ tr('重试加载稿件', 'Reload reader') }}</button>
               </template>
             </template>
@@ -721,7 +807,7 @@ mountApp({
           </form>
         </aside>
       </div>
-      <div v-if="recent.length" class="recent">
+      <div v-if="recent.length && (recent.length > 1 || recent[0] !== current)" class="recent">
         <strong>{{ tr('本标签页', 'This tab') }}</strong>
         <button v-for="job in recent" :key="job.local" class="btn" :aria-pressed="job === current" @click="openJob(job)">
           {{ job.name || job.id }} · {{ statusText(job) }}</button>

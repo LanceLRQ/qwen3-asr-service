@@ -5,6 +5,8 @@ const { tr, apiKey, service, request, ready, loadPolicy, recordFailure } = windo
 
 export const active = job => ['pending', 'processing'].includes(job?.status)
 export function statusText(job) {
+  if (job.status === 'uploading' && job.transfer?.sent) return job.path === 'audio/tag'
+    ? tr('解析声音事件', 'Analyzing sound events') : tr('等待服务确认', 'Awaiting confirmation')
   if (job.cancelling) return tr('取消中', 'Cancelling')
   const labels = {
     waiting: tr('等待上传', 'Waiting'), draft: tr('待提交', 'Not sent'), uploading: tr('上传中', 'Uploading'),
@@ -172,8 +174,36 @@ export function useTasks() {
     for (const [key, value] of Object.entries(options)) body.set(key, String(value))
     job.status = 'uploading'
     if (path === 'asr') recent.unshift(job)
+    // 进度事件计量整个 multipart 请求体，包含表单字段，不能用文件大小作分母。
+    job.transfer = { loaded: null, total: null, rate: null, sent: false, seconds: 0, samples: [] }
+    const transfer = job.transfer
+    const start = performance.now()
+    let last = start, bytes = 0
+    const timer = setInterval(() => {
+      const now = performance.now()
+      transfer.seconds = (now - start) / 1000
+      if (now - last > 1500) transfer.rate = null
+    }, 500)
+    function report(event) {
+      transfer.loaded = event.loaded
+      if (event.lengthComputable && event.total > 0) transfer.total = event.total
+      const now = performance.now()
+      if (now - last >= 400) {
+        transfer.rate = (event.loaded - bytes) * 1000 / (now - last)
+        transfer.samples.push(transfer.rate)
+        if (transfer.samples.length > 32) transfer.samples.shift()
+        last = now
+        bytes = event.loaded
+      }
+      if (event.type === 'load') {
+        clearInterval(timer)
+        transfer.sent = true
+        transfer.seconds = (now - start) / 1000
+        transfer.rate = now - start >= 100 ? event.loaded / transfer.seconds : null
+      }
+    }
     try {
-      const data = await request(path, { method: 'POST', body })
+      const data = await request(path, { method: 'POST', body }, report)
       if (version !== generation) return
       if (path === 'audio/tag') {
         job.data = markRaw({ result: data, status: 'completed' })
@@ -201,6 +231,9 @@ export function useTasks() {
       if ([401, 403, 429, 503].includes(error.status)) pauseQueue()
       job.status = uncertain ? 'uncertain' : 'failed'
       job.issue = uncertain ? 'uncertain' : error
+    } finally {
+      clearInterval(timer)
+      if (!transfer.sent) transfer.rate = null
     }
   }
   const canCancel = computed(() => service.caps?.task_history?.intent === true)
