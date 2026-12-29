@@ -252,7 +252,7 @@ Client                                  Server
 | name | Display name to enroll, max 128 chars |
 | consent | Must be `true` (voiceprint is biometric data); otherwise returns `enroll_failed` |
 
-> Requires `capabilities.speaker_identification=true` and diarization enabled for this session. The server enrolls the label's current session centroid as a single template and replies with `enroll.ack` (carrying `speaker_id`); subsequent `final`s for that label then carry `speaker_name`/`speaker_id`.
+> Requires `capabilities.speaker_identification=true` and diarization enabled for this session. The server enrolls the label's current centroid as a single template and returns `speaker_id` in `enroll.ack`. When `identify_speakers` is off, duplicate checks use the server's default threshold and margin. Names and IDs in subsequent `final` events still depend on the identification and ID return settings.
 > Quality gate: the label's accumulated effective speech must be ≥ `speaker_enroll_min_sec` (default 3s, same as offline manual enrollment); otherwise it returns `enroll_failed` — let the speaker talk a bit more and retry.
 > Dedup: if the label's centroid already matches an existing speaker, the server **adds a template and reuses that `speaker_id`** (no duplicate row; a placeholder name `说话人_NN` is renamed to this `name`), and `enroll.ack.matched_existing=true`.
 > Any failure returns a non-fatal `error` (`code="enroll_failed"`, no disconnect). The server can also auto-enroll unmatched clusters via `stream_speaker_auto_enroll` (off by default).

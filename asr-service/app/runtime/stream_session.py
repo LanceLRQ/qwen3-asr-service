@@ -164,8 +164,6 @@ class StreamSession:
         self._spk_threshold = cfg.SPEAKER_THRESHOLD
         self._spk_min_seg_ms = cfg.SPEAKER_MIN_SEG_MS
         self._spk_max = cfg.SPEAKER_MAX
-        self._spk_id_threshold = cfg.SPEAKER_ID_THRESHOLD
-        self._spk_id_margin = cfg.SPEAKER_ID_MARGIN
         self._max_end_silence_ms = cfg.VAD_MAX_SILENCE   # 始终显式传 VAD，避免跨会话继承
         self._with_punc = True                   # 降级开关：仅能关（不能开启未加载模型）
         self._with_words = True
@@ -205,6 +203,7 @@ class StreamSession:
         self.buffer = AudioBuffer(sr=_TARGET_SR)
         self._frame_count = 0
         self._emit_vad_events = bool(cfg_msg.get("emit_vad_events", False))
+        self._identify = bool(cfg_msg.get("identify_speakers", False))
         self._apply_session_override(cfg_msg)
         self._apply_noise_override(cfg_msg)
         if self._svad is not None:
@@ -219,7 +218,6 @@ class StreamSession:
             )
         else:
             self._spk_cluster = None
-        self._identify = bool(cfg_msg.get("identify_speakers", False))
         self._return_speaker_id = bool(cfg_msg.get("return_speaker_id", False))
         self._spk_name_cache = {}
         self._spk_dur_ms = {}
@@ -275,11 +273,13 @@ class StreamSession:
             self._spk_max = coerce_num_in_range(sx, SPK_MAX_RANGE, "speaker_max", cast=int)
         it = cfg_msg.get("speaker_id_threshold")
         if it is not None:
-            self._spk_id_threshold = coerce_num_in_range(
-                it, SPK_ID_THRESHOLD_RANGE, "speaker_id_threshold")
+            it = coerce_num_in_range(it, SPK_ID_THRESHOLD_RANGE, "speaker_id_threshold")
         im = cfg_msg.get("speaker_id_margin")
         if im is not None:
-            self._spk_id_margin = coerce_num_in_range(im, SPK_ID_MARGIN_RANGE, "speaker_id_margin")
+            im = coerce_num_in_range(im, SPK_ID_MARGIN_RANGE, "speaker_id_margin")
+        # 显式登记也会查重。识别关闭时仍校验输入，但查重只使用服务端默认值。
+        self._spk_id_threshold = it if self._identify and it is not None else cfg.SPEAKER_ID_THRESHOLD
+        self._spk_id_margin = im if self._identify and im is not None else cfg.SPEAKER_ID_MARGIN
         es = cfg_msg.get("max_end_silence_ms")
         if es is not None:
             self._max_end_silence_ms = coerce_num_in_range(

@@ -12,6 +12,8 @@ import pytest
 
 from app.engines.asr_result import ASRResult, BackendCapabilities, WordTime
 from app.engines.vad_engine import VADEngine
+from app.runtime.speaker_service import SpeakerService
+from app.runtime.speaker_store import SpeakerStore
 from app.runtime.stream_session import StreamSession, VadOfflineBackend, AudioBuffer
 
 
@@ -720,6 +722,45 @@ async def test_stream_auto_enroll_off_by_default(monkeypatch):
         assert service.enrolled == []                        # 开关关 → 不自动登记
     finally:
         ex.shutdown(wait=False)
+
+
+@pytest.mark.parametrize("scores,override", [
+    ((0.30,), {"speaker_id_threshold": 0.0}),
+    ((0.75, 0.72), {"speaker_id_margin": 0.0}),
+])
+@pytest.mark.parametrize("identify", [None, False, True])
+async def test_enroll_respects_effective_identification_settings(monkeypatch, scores, override, identify):
+    """识别关闭时，已提示忽略的参数不能让手动登记把新模板并入旧档案。"""
+    monkeypatch.setattr("app.config.SPEAKER_ID_THRESHOLD", 0.45)
+    monkeypatch.setattr("app.config.SPEAKER_ID_MARGIN", 0.10)
+    monkeypatch.setattr("app.config.STREAM_SPEAKER_AUTO_ENROLL", True)
+    monkeypatch.setattr("app.config.SPEAKER_AUTO_ENROLL_MIN_SEC", 3)
+    store = SpeakerStore(":memory:", "test")
+    speaker = FakeSpeakerEngine()
+    s, _, ex = _make_session(_three_finals_svad(), speaker=speaker,
+                             speaker_service=SpeakerService(store, speaker, None))
+    try:
+        # 测试引擎输出第一个单位向量，库中各向量首项即为与它的余弦相似度。
+        ids = []
+        for i, score in enumerate(scores):
+            vector = np.zeros(192, dtype=np.float32)
+            vector[0], vector[i + 1] = score, np.sqrt(1 - score ** 2)
+            ids.append(store.enroll_speaker(f"原有{i}", None, [vector], [3.0], consent=True))
+        msg = dict(override)
+        if identify is not None:
+            msg["identify_speakers"] = identify
+        assert s.configure(msg) == ([] if identify else list(override))
+        final, = await _collect(s.feed_audio(_pcm_ms(3000)))
+        assert final.get("speaker_name") == ("原有0" if identify else None)
+        assert store.speaker_count == len(ids)
+        ack = await s.handle_enroll({"label": final["speaker"], "name": "新说话人", "consent": True})
+        assert ack["matched_existing"] is bool(identify)
+        assert (ack["speaker_id"] == ids[0]) is bool(identify)
+        assert store.speaker_count == len(ids) + (0 if identify else 1)
+        assert len(store.get_speaker(ids[0])["templates"]) == (2 if identify else 1)
+    finally:
+        ex.shutdown(wait=True)
+        store.close()
 
 
 async def test_handle_enroll_explicit():

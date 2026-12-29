@@ -20,8 +20,9 @@ def _make_session(*, speaker=None, speaker_service=None, punc=None, enable_words
 # ─── 覆盖字段生效 ───
 
 def test_override_speaker_and_segment_fields():
-    sess = _make_session(speaker=MagicMock())
+    sess = _make_session(speaker=MagicMock(), speaker_service=MagicMock())
     sess.configure({
+        "identify_speakers": True,
         "speaker_threshold": 0.6, "speaker_min_seg_ms": 800, "speaker_max": 5,
         "speaker_id_threshold": 0.5, "speaker_id_margin": 0.2,
         "max_end_silence_ms": 500, "max_segment_sec": 20,

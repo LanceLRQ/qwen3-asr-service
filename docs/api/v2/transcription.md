@@ -256,7 +256,7 @@ WS /v2/asr/stream
 | name | 登记显示名，最长 128 字符 |
 | consent | 必须为 `true`（声纹属生物识别信息）；否则回 `enroll_failed` |
 
-> 需 `capabilities.speaker_identification=true` 且本会话已开启说话人分离。服务端取该 label 的当前会话质心作单模板登记，成功回 `enroll.ack`（含 `speaker_id`）；该 label 后续 `final` 即带 `speaker_name`/`speaker_id`。
+> 需 `capabilities.speaker_identification=true` 且本会话已开启说话人分离。服务端取该 label 的当前会话质心作单模板登记，成功回 `enroll.ack`（含 `speaker_id`）。未开启 `identify_speakers` 时，登记查重使用服务端默认阈值和余量。后续 `final` 中的姓名及 ID 仍受识别和 ID 回传开关控制。
 > 质量门槛：该 label 已累计的有效语音须 ≥ `speaker_enroll_min_sec`（默认 3s，与离线手动登记一致），不足则回 `enroll_failed`，请让该说话人多说几句后再试。
 > 查重：若该 label 的质心已匹配库中既有说话人，则**追加模板复用其 `speaker_id`**（不重复建档；既有为占位名「说话人_NN」时自动改为本次 `name`），`enroll.ack.matched_existing=true`。
 > 登记失败一律回非致命 `error`（`code="enroll_failed"`，不断连）。也可由服务端开启 `stream_speaker_auto_enroll` 对未命中簇自动登记（默认关）。
