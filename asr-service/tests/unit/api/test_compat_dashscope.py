@@ -190,6 +190,64 @@ def test_partial_failure(ds_client):
     assert out["task_metrics"] == {"TOTAL": 2, "SUCCEEDED": 1, "FAILED": 1}
 
 
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_incomplete_transcription_fails_without_download_url(ds_client, method):
+    result = {**RESULT, "full_text": "你好", "warnings": ["with_words", "asr"]}
+    client = ds_client(task_manager=FakeTM(result=result))
+    tid = _submit(client, ["http://x/a.wav"]).json()["output"]["task_id"]
+    path = f"/compat/dashscope/api/v1/tasks/{tid}"
+    out = client.request(method, path).json()["output"]
+    assert out["task_status"] == "FAILED"
+    assert out["task_metrics"] == {"TOTAL": 1, "SUCCEEDED": 0, "FAILED": 1}
+    sub = out["results"][0]
+    assert sub["subtask_status"] == "FAILED" and sub["code"] == "InternalError"
+    assert sub["message"] and sub["transcription_url"] is None
+
+
+def test_incomplete_transcription_cannot_be_fetched_directly(ds_client):
+    client = ds_client(task_manager=FakeTM(result={**RESULT, "warnings": ["asr"]}))
+    tid = _submit(client, ["http://x/a.wav"]).json()["output"]["task_id"]
+    r = client.get(f"/compat/dashscope/api/v1/tasks/{tid}/transcription/0")
+    assert r.status_code == 500 and r.json()["code"] == "InternalError"
+    assert "transcripts" not in r.json() and "你好" not in r.text
+
+
+def test_incomplete_file_does_not_block_auxiliary_degradation(ds_client, tm_factory, make_wav):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from app.engines.asr_result import ASRResult, BackendCapabilities
+    from app.pipeline.asr_pipeline import ASRPipeline
+
+    async def fetch(url, **kwargs):
+        return make_wav(3, name=url.rsplit("/", 1)[-1])
+
+    def process(task):
+        # 让真实流水线生成缺段和辅助降级两类警告，下载顺序不影响故障注入。
+        second = RuntimeError("private-error") if task["wav_name"] == "bad.wav" else ASRResult("世界。")
+        engine = SimpleNamespace(capabilities=BackendCapabilities(),
+                                 transcribe=Mock(side_effect=[ASRResult("你好。"), second]))
+        vad = SimpleNamespace(detect=lambda _: [(0, 1000), (2000, 3000)])
+        return ASRPipeline(engine, vad).run(task["file_path"], options={"max_segment": 1, "diarize": True})
+
+    tm = tm_factory(start=True, processor=process)
+    client = ds_client(task_manager=tm, fetch=fetch)
+    tid = _submit(client, ["http://x/bad.wav", "http://x/good.wav"]).json()["output"]["task_id"]
+    for task in tm.list_tasks():
+        done = tm.wait_done(task["task_id"], timeout=5)
+        assert done["status"] == "completed"
+        warnings = done["result"]["warnings"]
+        assert "diarize" in warnings
+        assert ("asr" in warnings) == (task["wav_name"] == "bad.wav")
+    out = client.get(f"/compat/dashscope/api/v1/tasks/{tid}").json()["output"]
+    assert out["task_status"] == "SUCCEEDED"
+    assert out["task_metrics"] == {"TOTAL": 2, "SUCCEEDED": 1, "FAILED": 1}
+    bad, good = out["results"]
+    assert bad["code"] == "InternalError" and bad["transcription_url"] is None
+    assert "private-error" not in bad["message"]
+    assert client.get(good["transcription_url"]).json()["transcripts"][0]["text"] == "你好。世界。"
+
+
 def test_queue_full_throttling(ds_client):
     tm = FakeTM(full=True)
     client = ds_client(task_manager=tm)
@@ -235,6 +293,52 @@ def test_x_forwarded_host(ds_client, monkeypatch):
 
 
 # ─── 未知任务 / 鉴权 ───
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_expired_result_never_returns_to_pending(ds_client, tm_factory, tmp_path, mixed):
+    async def fetch(url, **kwargs):
+        return str(tmp_path / url.rsplit("/", 1)[-1])
+
+    tm = tm_factory(start=True, processor=lambda task: RESULT)
+    client = ds_client(task_manager=tm, fetch=fetch)
+    urls = ["http://x/old.wav"] + (["http://x/new.wav"] if mixed else [])
+    tid = _submit(client, urls).json()["output"]["task_id"]
+    path = f"/compat/dashscope/api/v1/tasks/{tid}"
+    tasks = {t["wav_name"]: tm.wait_done(t["task_id"], timeout=3) for t in tm.list_tasks()}
+    old_url = client.get(path).json()["output"]["results"][0]["transcription_url"]
+    assert client.get(old_url).status_code == 200
+
+    # 父记录仍在活跃轮询，只有第一个文件超过结果保留期。
+    tasks["old.wav"]["finished_at"] = "2000-01-01T00:00:00"
+    tm._cleanup_expired_tasks()
+    for poll in (client.get, client.post):
+        out = poll(path).json()["output"]
+        assert out["task_status"] == ("SUCCEEDED" if mixed else "FAILED")
+        assert out["task_metrics"] == {"TOTAL": len(urls), "SUCCEEDED": int(mixed), "FAILED": 1}
+        sub = out["results"][0]
+        assert sub["subtask_status"] == "FAILED" and sub["code"] == "UNKNOWN_TASK"
+        assert sub["transcription_url"] is None
+        if mixed:
+            assert client.get(out["results"][1]["transcription_url"]).status_code == 200
+    r = client.get(old_url)
+    assert r.status_code == 404 and r.json()["code"] == "UNKNOWN_TASK"
+
+
+def test_waiting_for_download_or_processing_stays_pending(ds_client, monkeypatch):
+    from app.api.compat import dashscope_routes
+
+    async def downloading(rec):
+        pass
+
+    client = ds_client(task_manager=FakeTM(status="pending"))
+    for waiting_for_download in (False, True):
+        if waiting_for_download:
+            monkeypatch.setattr(dashscope_routes, "_process_parent", downloading)
+        tid = _submit(client, ["http://x/a.wav"]).json()["output"]["task_id"]
+        out = client.get(f"/compat/dashscope/api/v1/tasks/{tid}").json()["output"]
+        assert out["task_status"] == out["results"][0]["subtask_status"] == "PENDING"
+        assert out["results"][0]["code"] is None
+
 
 def test_poll_unknown_task_404(ds_client):
     client = ds_client(task_manager=FakeTM())

@@ -51,10 +51,13 @@ Paraformer 提供异步文件识别和 `WS /inference`，Qwen 实时转写使用
                 "subtask_status":"SUCCEEDED"}],
     "task_metrics":{"TOTAL":1,"SUCCEEDED":1,"FAILED":0}} }
 ```
-`task_status`：`PENDING`/`RUNNING`/`SUCCEEDED`/`FAILED`（多 file_urls 时聚合）。结果在 `transcription_url`（二跳）。
+可通过 GET 或 POST 轮询。下载及排队中的文件为 `PENDING`，处理中的文件为 `RUNNING`。全部结束后，只要有一个文件成功，父任务就返回 `SUCCEEDED`，全部失败才返回 `FAILED`。请逐项检查 `results[].subtask_status`，仅从成功项的 `transcription_url` 下载结果。
+
+- 主转写缺段时，该文件返回 `FAILED` 和 `InternalError`，下载地址为 `null`。直接访问该文件的二跳地址返回 HTTP 500。仅缺少词时间、说话人等辅助结果时仍可下载正文。
+- 轮询会刷新父记录的保留时间。已完成的子任务可能先被清理，此时该文件返回 `FAILED` 和 `UNKNOWN_TASK`，旧下载地址返回 HTTP 404。其他文件仍可单独下载。
 
 > 反代/容器部署时用 `--compat-external-base-url` 指定 `transcription_url` 外部基址；未配置时按 `X-Forwarded-Proto/Host` 或请求地址推导。
-> 任务注册表仅内存保存（带 TTL）：服务重启后未取结果的 task_id 将查询不到（404），需重新提交。
+> 父任务注册表仅保存在内存中。父记录过期或服务重启后，查询返回 HTTP 404 和 `UNKNOWN_TASK`，需重新提交。
 
 ## 二跳转写结果
 

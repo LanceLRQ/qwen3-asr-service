@@ -51,10 +51,13 @@ Response: `{"output":{"task_status":"PENDING","task_id":"<id>"},"request_id":"<r
                 "subtask_status":"SUCCEEDED"}],
     "task_metrics":{"TOTAL":1,"SUCCEEDED":1,"FAILED":0}} }
 ```
-`task_status`: `PENDING`/`RUNNING`/`SUCCEEDED`/`FAILED` (aggregated across multiple file_urls). The result lives at `transcription_url` (second hop).
+Poll with GET or POST. Files being downloaded or queued are `PENDING`. Files being processed are `RUNNING`. Once all files finish, the parent reports `SUCCEEDED` if any file succeeded and `FAILED` if all files failed. Check each `results[].subtask_status` and follow `transcription_url` only for successful files.
+
+- If transcription fails for part of a file, that file reports `FAILED` with `InternalError` and a `null` URL. Accessing its transcript directly returns HTTP 500. Missing auxiliary results such as word times or speaker labels still allow the text to be downloaded.
+- Polling refreshes the parent record. A completed file may expire sooner. It then reports `FAILED` with `UNKNOWN_TASK` and its previous URL returns HTTP 404. Other successful files remain available.
 
 > Behind a reverse proxy / in containers, set `--compat-external-base-url` for the `transcription_url` external base; otherwise it is derived from `X-Forwarded-Proto/Host` or the request address.
-> The task registry is in-memory only (with TTL): after a restart, task_ids whose results were not yet fetched return 404 and must be resubmitted.
+> The parent registry lives in memory. After the parent expires or the service restarts, polling returns HTTP 404 with `UNKNOWN_TASK`. Resubmit the task.
 
 ## Second-hop transcript
 

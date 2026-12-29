@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 MAX_FILE_URLS = 16          # 单请求 file_urls 数量上限（防滥用）
 _FETCH_CONCURRENCY = 4      # 父任务内子任务下载并发上限
 _REGISTRY_TTL = 3600        # 父任务注册表保留秒数（惰性清理）
+_PARTIAL_ASR_ERROR = "部分音频片段转写失败"
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -197,23 +198,33 @@ def _aggregate(statuses: list[str]) -> str:
     return "FAILED"
 
 
+def _incomplete_transcription(task: dict) -> bool:
+    # 原生结果可以携带成功片段和 warnings，DashScope 文档无法表达主识别缺段。
+    return task["status"] == "completed" and "asr" in (task.get("result") or {}).get("warnings", [])
+
+
 async def query_task(task_id: str, request: Request):
-    """轮询（GET/POST）：返回各子任务状态与二跳 transcription_url（completed 时）。"""
+    """轮询（GET/POST）：只有转写完整的子任务才提供二跳 transcription_url。"""
     rec = _get_rec(task_id)
     results = []
     for sub in rec.subtasks:
         code, message = sub.code, sub.message
+        url = None
         if sub.status == "FAILED":        # 下载失败/队列满（固定终态）
-            st, url = "FAILED", None
+            st = "FAILED"
         elif sub.inner_id is None:        # 尚未入队（后台进行中）
-            st, url = "PENDING", None
+            st = "PENDING"
+        elif (t := _task_manager.get_task(sub.inner_id)) is None:
+            # 轮询只续期父记录，已入队的子任务可能先被 TaskManager 清理。
+            st, code, message = "FAILED", "UNKNOWN_TASK", "子任务结果已过期"
+        elif _incomplete_transcription(t):
+            st, code, message = "FAILED", "InternalError", _PARTIAL_ASR_ERROR
         else:
-            t = _task_manager.get_task(sub.inner_id) or {}
-            st = v2status_to_dashscope(t.get("status", "pending"))
+            st = v2status_to_dashscope(t["status"])
             if st == "FAILED":
                 code, message = "InternalError", t.get("error")
-            url = (_transcription_url(request, task_id, sub.idx)
-                   if t.get("status") == "completed" else None)
+            elif st == "SUCCEEDED":
+                url = _transcription_url(request, task_id, sub.idx)
         results.append({
             "file_url": sub.file_url,
             "transcription_url": url,
@@ -240,8 +251,12 @@ async def get_transcription(task_id: str, idx: int):
     if sub is None or sub.inner_id is None:
         raise DashScopeCompatError(404, "子任务不存在或未就绪", code="UNKNOWN_TASK")
     t = _task_manager.get_task(sub.inner_id)
-    if not t or t.get("status") != "completed":
+    if t is None:
+        raise DashScopeCompatError(404, "子任务结果已过期", code="UNKNOWN_TASK")
+    if t["status"] != "completed":
         raise DashScopeCompatError(404, "转写结果尚未就绪", code="UNKNOWN_TASK")
+    if _incomplete_transcription(t):
+        raise DashScopeCompatError(500, _PARTIAL_ASR_ERROR, code="InternalError")
     return result_to_dashscope_transcript(t.get("result") or {}, sub.file_url)
 
 
