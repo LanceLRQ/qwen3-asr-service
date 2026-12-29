@@ -675,6 +675,26 @@ async def test_consecutive_segments_keep_absolute_boundaries(mode, force_split):
         s._executor.shutdown(wait=False)
 
 
+@pytest.mark.parametrize("end_ms", [960, 1000, 1080, 1200, None])
+async def test_forced_split_does_not_reopen_on_silent_tail(end_ms):
+    s, ex = _stream_session({"emit_vad_events": True})
+    s._max_segment_sec = 1
+    events = {0: [{"type": "start", "start": 0}]}
+    if end_ms is not None:
+        events[2] = [{"type": "end", "end": end_ms}]
+    s._svad = FakeSVAD(events)
+    try:
+        first = await _collect(s.feed_audio(_pcm_ms(800) + bytes(200 * 32)))
+        assert [f["type"] for f in first] == ["vad_start", "vad_end", "final"]
+        assert first[-1]["end"] == 1000
+        assert await _collect(s.feed_audio(bytes(200 * 32))) == []
+        assert await _collect(s.feed_audio(bytes(200 * 32))) == []
+        assert await _collect(s.flush()) == []
+        s._asr.transcribe_array.assert_called_once()
+    finally:
+        ex.shutdown()
+
+
 def test_failed_session_creation_releases_slot(ws_client):
     from fastapi import WebSocketDisconnect
 

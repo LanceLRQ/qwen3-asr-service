@@ -329,11 +329,6 @@ class StreamSession:
             arr = await self._in_thread(resample_to_16k, arr, self.audio_fs)
         self.buffer.append(arr)
 
-        # 上一帧恰好被长句上限切断时，只有收到后续音频才开启下一段。
-        if self._emit_vad_events and self.seg_start_ms is not None and not self._vad_open:
-            self._vad_open = True
-            yield {"type": "vad_start", "start": self.seg_start_ms}
-
         self._frame_count += 1
         events = await self._in_thread(
             self._svad.process_chunk, arr, self.vad_cache, False, self._max_end_silence_ms)
@@ -346,6 +341,11 @@ class StreamSession:
         for ev in events:
             async for msg in self._on_event(ev):
                 yield msg
+
+        # 强切后先处理可能迟到的上一句 end。仅有静音时不宣布续句开始。
+        if self._emit_vad_events and self.seg_start_ms is not None and not self._vad_open and np.any(arr):
+            self._vad_open = True
+            yield {"type": "vad_start", "start": self.seg_start_ms}
 
         # 场景标注（独立于 VAD 断句的连续状态信号；buffer 会被 final/idle 裁剪故单独累积）
         if self._scene_smoother is not None:
@@ -424,7 +424,8 @@ class StreamSession:
         if self._emit_vad_events:
             # complete 可能没有单独的 start。强制切分、flush 也从这里成对收尾。
             if not self._vad_open:
-                if empty:
+                # 强切保留的续句起点没有对应的语音，跳过回溯到切点附近的静音尾段。
+                if empty or (self.seg_start_ms is not None and not np.any(seg)):
                     return
                 yield {"type": "vad_start", "start": start_ms}
             self._vad_open = False
