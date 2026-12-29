@@ -42,7 +42,7 @@ Synchronous transcription: upload audio, **the response returns the result** (in
 
 - `json`: `{"text": "full transcript"}`
 - `text`: plain text (`text/plain`)
-- `verbose_json`: includes `segments[]` (`start`/`end`/`text` are real) and optional `words[]`
+- `verbose_json` includes `segments[]` with actual `start`, `end` and `text` values and optional `words[]`. When a remote backend ignores a Cantonese hint, `language` contains the detected language or `null` if unavailable.
   > ⚠️ `tokens`/`avg_logprob`/`compression_ratio`/`no_speech_prob`/`seek` are **placeholders** (no corresponding data); do not treat them as real confidence.
 - `srt`/`vtt`: standard subtitle text (`text/plain`)
 

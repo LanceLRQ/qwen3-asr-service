@@ -97,9 +97,11 @@ curl -X POST http://127.0.0.1:8765/v2/asr \
 
 `language` 接受三种写法，服务端在送入引擎前统一归一为引擎语种名：
 
-- **ISO-639-1 码**：`zh` / `en` / `yue` / `ja` …
+- **语言代码**：`zh` / `en` / `yue` / `ja` …
 - **规范英文名**（大小写不敏感）：`Chinese` / `English` / …
 - **带地区子标签**：`zh-CN` / `en_US`（按主标签解析）
+
+远端离线和整句实时使用的 multipart 接口无法传递 `yue` 或 `Cantonese` 提示。服务改用自动检测，离线结果在 `warnings` 中列出 `language`，只保留上游实际识别出的语种。实时会话通过非致命的 `params_ignored` 提示。远端增量始终自动检测。
 
 `zh`、`Zh`、`zh-CN` 和 `Chinese` 均归一为 `Chinese`。无法识别的取值按未指定语种处理，自动检测取决于后端。原生离线表单与 [Python 调用](../../development.md#在-python-中调用离线流程)使用同一规则。
 

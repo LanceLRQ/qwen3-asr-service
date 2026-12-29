@@ -31,6 +31,8 @@ def _recognize(samples, language, with_words):
 
 def _upstream(method, path, *, data, files):
     assert (method, path) == ("POST", "/audio/transcriptions")
+    if data == {"model": "asr"}:
+        return {"text": "早安。"}
     assert data == {"model": "asr", "language": "zh"}
     samples, _ = sf.read(files["file"][1])
     return {"text": _recognize(samples, "Chinese", False).text}
@@ -104,6 +106,18 @@ def test_offline_entries(backend, entry, case, tmp_path):
     if case == "unavailable":
         expected["warnings"] = ["diarize"]
     assert result == expected
+
+
+@pytest.mark.parametrize("backend", ["remote"], indirect=True)
+@pytest.mark.parametrize("entry", ["python", "python-task", "http", "http-task"])
+def test_ignored_remote_hint_across_entries(backend, entry, tmp_path):
+    _, service, client, work, uploads = backend
+    source = tmp_path / "audio.wav"
+    sf.write(source, np.full(16000, 0.25), 16000)
+    result = _submit(entry, service, client, source, {"language": "yue", "with_words": False}, work, uploads)
+    assert result["full_text"] == "早安。"
+    assert result["language"] is None
+    assert result["warnings"] == ["language"]
 
 
 def _submit(entry, service, client, source, options, work, uploads):

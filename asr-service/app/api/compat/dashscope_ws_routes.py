@@ -254,7 +254,7 @@ class QwenASRRealtimeAdapter(RealtimeTranscriptionAdapter):
     async def on_configured(self, ws: WebSocket, warnings):
         if warnings:
             if "language" in warnings:
-                self._language = None  # 远端增量仅支持自动识别，不回显未生效的语言提示。
+                self._language = None  # 不向客户端回显后端未采用的提示。
             logger.info(f"[compat-ws/qwen] 忽略未启用参数: {', '.join(warnings)}")
         await ws.send_json({
             "event_id": self._event_id(), "type": "session.updated", "session": self._session_payload(),

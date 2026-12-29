@@ -11,6 +11,7 @@ from app.pipeline.audio_preprocessor import convert_to_wav, get_audio_duration
 from app.pipeline.sentence_segmenter import (
     has_recognized_punctuation, restore_punctuation, segment_sentences, split_speaker_turns,
 )
+from app.utils.language import to_iso_language
 from app.utils.result_parser import extract_words
 import app.config as cfg
 
@@ -74,6 +75,10 @@ class ASRPipeline:
         max_segment = opts.get("max_segment")            # None → cfg
         align_enabled = self.asr.capabilities.word_timestamps or self.aligner is not None
         warnings = []
+        if self._remote and language and not to_iso_language(language):
+            # 无法通过 multipart 发送的提示不能作为检测结果或对齐回退语种。
+            language = None
+            warnings.append("language")
         spk_id_ready = self.speaker_service is not None and self.speaker is not None and diarize
         if opts.get("scene_preset") and (self.tagger is None or not self.settings.SCENE_ENABLE):
             warnings.append("scene_preset")

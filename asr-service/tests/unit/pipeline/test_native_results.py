@@ -19,6 +19,18 @@ def pipe(monkeypatch):
     return pipeline.ASRPipeline(engine, vad)
 
 
+@pytest.mark.parametrize("hint,detected,expected", [
+    ("yue", None, None), ("Cantonese", "en", "English"),
+])
+def test_remote_unforwardable_language_warns_once(pipe, make_wav, hint, detected, expected):
+    pipe.asr._request.return_value = {"text": "hello", "language": detected}
+    result = pipe.run(make_wav(4), language=hint, options={"with_words": False})
+    assert len(pipe.asr._request.call_args_list) == 2
+    assert all("language" not in call.kwargs["data"] for call in pipe.asr._request.call_args_list)
+    assert result["warnings"] == ["language"]
+    assert result["language"] == expected
+
+
 def word(text, start=0.1, end=0.4):
     return {"word": text, "start": start, "end": end}
 

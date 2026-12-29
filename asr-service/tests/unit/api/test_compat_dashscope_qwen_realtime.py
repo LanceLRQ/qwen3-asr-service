@@ -221,6 +221,27 @@ def test_session_update_defaults_to_16k_without_fabricated_metadata():
     assert "language" not in event and "emotion" not in event
 
 
+async def test_sentence_session_echoes_only_effective_language():
+    from app.engines.remote_asr_engine import RemoteASREngine
+    from app.runtime.stream_session import StreamSession
+
+    engine = RemoteASREngine("http://upstream", "model", None, 1)
+    session = StreamSession("sid", MagicMock(), engine, None, None, None)
+    adapter, ws = QwenASRRealtimeAdapter(), FakeWS()
+    for hint, expected, language, ignored in [
+        ("zh", "zh", "Chinese", []), (None, "zh", "Chinese", []),
+        ("yue", None, None, ["language"]), (None, None, None, []),
+        ("en", "en", "English", []),
+    ]:
+        update = {"input_audio_transcription": {"language": hint}} if hint else {}
+        warnings = session.configure(adapter.prepare_config({"session": update}))
+        await adapter.on_configured(ws, warnings)
+        assert warnings == ignored
+        assert session.language == language
+        assert ws.sent[-1]["session"]["input_audio_transcription"].get("language") == expected
+        assert adapter.translate_finals(FINAL)[-1].get("language") == expected
+
+
 async def test_on_configured_echoes_session_updated():
     ws = FakeWS()
     adapter = QwenASRRealtimeAdapter()

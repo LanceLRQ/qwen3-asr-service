@@ -42,7 +42,7 @@ POST /audio/transcriptions
 
 - `json`：`{"text": "识别全文"}`
 - `text`：纯文本（`text/plain`）
-- `verbose_json`：含 `segments[]`（`start`/`end`/`text` 为真值）与可选 `words[]`
+- `verbose_json`：含 `segments[]`（`start`/`end`/`text` 为真值）与可选 `words[]`。远端忽略粤语提示时，`language` 返回上游检测结果，未检测到时为 `null`。
   > ⚠️ `tokens`/`avg_logprob`/`compression_ratio`/`no_speech_prob`/`seek` 为**占位值**（本服务无对应数据），勿当真实置信度使用。
 - `srt`/`vtt`：标准字幕文本（`text/plain`）
 

@@ -23,7 +23,7 @@ from app.engines.forced_alignment import resolve_words
 from app.pipeline.sentence_segmenter import restore_punctuation
 from app.runtime.capabilities import feature_sources
 from app.utils.audio_resampler import pcm_bytes_to_array, resample_to_16k
-from app.utils.language import to_engine_language
+from app.utils.language import to_engine_language, to_iso_language
 from app.utils.result_parser import extract_words
 from app.runtime.speaker_cluster import OnlineSpeakerClusterer
 from app.runtime.noise_gate import NoiseFloorTracker, rms_dbfs, should_gate
@@ -232,6 +232,9 @@ class StreamSession:
             SceneSmoother(self._scene_enter_sec, self._scene_exit_sec)
             if self._scene_enable else None)
         self._warnings = self._collect_ignored_params(cfg_msg)
+        if self.language and getattr(self._asr, "is_remote", False) is True and not to_iso_language(self.language):
+            self.language = None
+            self._warnings.append("language")
         logger.info(f"[stream] 会话配置 sid={self.sid[:8]} audio_fs={self.audio_fs} "
                     f"language={self.language} wav={self.wav_name} "
                     f"覆盖={'有' if self._warnings else '无'}忽略项")

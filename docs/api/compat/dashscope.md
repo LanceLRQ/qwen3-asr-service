@@ -122,7 +122,8 @@ ws://<host>:8765/compat/dashscope/api-ws/v1/realtime?model=qwen3-asr-flash-realt
 - 用 `item_id` 关联同一条消息，创建事件对应字段为 `item.id`，`previous_item_id` 指向上一条。发送 `session.finish` 后，剩余语音先完成转写，再收到 `session.finished` 并正常关闭。没有剩余语音时只返回 `session.finished`。已提交的识别任务失败时会收到 `…failed`，连接以 1011 关闭。
 - 自动断句后，即使客户端继续发送全零静音帧，也可以用 `session.update` 切换到手动模式。静音计入时间轴，不带入下一次提交。
 - 有待识别语音或手动模式尚未提交时，更新会返回 `invalid_config` 并保留原音频。为避免丢失短语音，整句模式会保留缓冲中的非零样本，麦克风底噪也可能使更新被拒绝。vLLM 在确认人声前会保留最多半秒的候选音频。远端增量在上游句子结束前也会拒绝更新，即使还没有中间结果。
-- 空闲时配置非法会以 1008 关闭。检测阈值和前置补偿由本地后端决定。仅回显后端接受的语言提示，不生成情绪标签。远端增量只支持自动识别，`session.updated` 中的 `input_audio_transcription` 为空对象。此时尾静音设置仍在网关生效。
+- 空闲时配置非法会以 1008 关闭。检测阈值和前置补偿由本地后端决定，不生成情绪标签。
+- 同一会话更新时省略语言会保留已生效的提示。远端整句收到 `yue` 或 `Cantonese` 时切回自动检测，远端增量始终自动检测。这两种情况下，`session.updated` 中的 `input_audio_transcription` 为空对象，转写事件省略 `language`，尾静音设置仍在网关生效。
 
 协议参考百炼的[客户端事件](https://help.aliyun.com/zh/model-studio/qwen-asr-realtime-client-events)和[服务端事件](https://help.aliyun.com/zh/model-studio/qwen-asr-realtime-server-events)，本地支持范围以上述说明为准。
 

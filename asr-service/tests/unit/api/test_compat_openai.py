@@ -105,6 +105,15 @@ def test_verbose_json_placeholders(openai_client):
     assert "words" not in body   # 未请求 word 粒度
 
 
+@pytest.mark.parametrize("detected", [None, "English"])
+def test_verbose_json_does_not_echo_ignored_language(openai_client, detected):
+    result = {**RESULT, "language": detected, "warnings": ["language"]}
+    client = openai_client(task_manager=FakeTM(result=result))
+    response = _post(client, data={"language": "yue"}, fmt="verbose_json")
+    assert response.status_code == 200
+    assert response.json()["language"] == detected
+
+
 def test_verbose_json_word_granularity_alias(openai_client):
     """timestamp_granularities[] 带 [] 的字段名经 FastAPI alias 正确解析（含多值）。"""
     client = openai_client(task_manager=FakeTM())

@@ -97,9 +97,11 @@ For a text-only upstream with `--remote-enable-align`, add `language=en` to the 
 
 `language` accepts three forms, normalized server-side to the engine's language name before inference:
 
-- **ISO-639-1 codes**: `zh` / `en` / `yue` / `ja` …
+- **Language codes**: `zh` / `en` / `yue` / `ja` …
 - **Canonical English names** (case-insensitive): `Chinese` / `English` / …
 - **With region subtags**: `zh-CN` / `en_US` (resolved by primary subtag)
+
+The multipart API for remote offline and whole-utterance streaming cannot forward `yue` or `Cantonese`. These requests use automatic detection. Offline results list `language` in `warnings` and report only the language detected upstream. Streaming sessions send a nonfatal `params_ignored` notice. Incremental remote sessions always use automatic detection.
 
 `zh`, `Zh`, `zh-CN` and `Chinese` all normalize to `Chinese`. Unknown values leave the language unspecified. Auto-detection depends on the backend. Native offline forms and [Python calls](../../development_EN.md#call-the-offline-pipeline-from-python) share this rule.
 
