@@ -223,3 +223,15 @@ def test_backlog_overflow_closes_session(monkeypatch):
         assert err["fatal"] is True
         assert ws.receive_json()["type"] == "session.closed"
     assert backend.released is True
+
+
+def test_native_start_cannot_enable_internal_vad_frames():
+    session = FakeSession()
+    backend = FakeBackend()
+    backend.create_session = lambda sid: session
+    with _make_client(backend).websocket_connect("/v2/asr/stream") as ws:
+        ws.receive_json()
+        ws.send_json({"type": "start", "audio_fs": 16000, "emit_vad_events": True})
+        ws.send_bytes(bytes(3200))
+        assert ws.receive_json()["type"] == "final"
+        assert session.configured == {"type": "start", "audio_fs": 16000}

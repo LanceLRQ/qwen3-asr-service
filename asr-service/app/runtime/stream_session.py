@@ -163,7 +163,7 @@ class StreamSession:
         self.seg_start_ms = None
         self.buffer = None
         self._frame_count = 0
-        # 兼容层可选：把 VAD start/end 作为额外帧上抛（OpenAI/DashScope 实时事件需要），
+        # 兼容层可选：把 VAD start/end 作为额外帧上抛（OpenAI Realtime），
         # 原生 /v2 协议保持关闭，行为不变。
         self._emit_vad_events = False
 
@@ -184,6 +184,8 @@ class StreamSession:
             self.language = to_engine_language(cfg_msg.get("language"))
         self.wav_name = cfg_msg.get("wav_name", self.sid)
         self.vad_cache = self._svad.new_cache()
+        self._vad_offset_ms = 0
+        self._vad_open = False
         self.seg_id = 0
         self.seg_start_ms = None
         self.buffer = AudioBuffer(sr=_TARGET_SR)
@@ -318,6 +320,11 @@ class StreamSession:
             arr = await self._in_thread(resample_to_16k, arr, self.audio_fs)
         self.buffer.append(arr)
 
+        # 上一帧恰好被长句上限切断时，只有收到后续音频才开启下一段。
+        if self._emit_vad_events and self.seg_start_ms is not None and not self._vad_open:
+            self._vad_open = True
+            yield {"type": "vad_start", "start": self.seg_start_ms}
+
         self._frame_count += 1
         events = await self._in_thread(
             self._svad.process_chunk, arr, self.vad_cache, False, self._max_end_silence_ms)
@@ -379,27 +386,44 @@ class StreamSession:
                 yield msg
             self.seg_start_ms = None
 
+        if self._emit_vad_events:
+            # OpenAI commit 后仍会在本连接继续推流。新 cache 的时间从 0 算起。
+            self.vad_cache = self._svad.new_cache()
+            self._vad_offset_ms = self.buffer.end_ms
+            self.buffer.drop_until_ms(self._vad_offset_ms)
+
     async def _on_event(self, ev):
         t = ev["type"]
         if t == "start":
-            self.seg_start_ms = ev["start"]
-            if self._emit_vad_events:
-                yield {"type": "vad_start", "start": ev["start"]}
+            self.seg_start_ms = self._vad_offset_ms + ev["start"]
+            if self._emit_vad_events and not self._vad_open:
+                self._vad_open = True
+                yield {"type": "vad_start", "start": self.seg_start_ms}
         elif t in ("end", "complete"):
-            start_ms = ev["start"] if t == "complete" else self.seg_start_ms
+            start_ms = self._vad_offset_ms + ev["start"] if t == "complete" else self.seg_start_ms
             if start_ms is None:
                 start_ms = self.buffer.base_ms
-            if self._emit_vad_events:
-                yield {"type": "vad_end", "start": start_ms, "end": ev["end"]}
-            async for msg in self._emit_final(start_ms, ev["end"]):
+            end_ms = self._vad_offset_ms + ev["end"]
+            async for msg in self._emit_final(start_ms, end_ms):
                 yield msg
             self.seg_start_ms = None
-            self.buffer.drop_until_ms(ev["end"])
+            self.buffer.drop_until_ms(end_ms)
 
     async def _emit_final(self, start_ms, end_ms):
         seg = self.buffer.slice_ms(start_ms, end_ms)
-        if seg is None or seg.size == 0:
+        empty = seg is None or seg.size == 0
+        if self._emit_vad_events:
+            # complete 可能没有单独的 start。强制切分、flush 也从这里成对收尾。
+            if not self._vad_open:
+                if empty:
+                    return
+                yield {"type": "vad_start", "start": start_ms}
+            self._vad_open = False
+            yield {"type": "vad_end", "start": start_ms, "end": max(start_ms, end_ms)}
+        if empty:
             logger.debug(f"[stream] 跳过空段 start={start_ms} end={end_ms}")
+            if self._emit_vad_events:
+                yield {"type": "final", "text": ""}
             return
         # 远场/环境音门控：响度过低或相对底噪不够突出的段，送 ASR 前丢弃（不静默——记日志）
         if self._noise_tracker is not None:
@@ -413,6 +437,8 @@ class StreamSession:
                     f"[stream] 远场/噪声丢弃 段[{int(start_ms)},{int(end_ms)}]"
                     f"={int(end_ms - start_ms)}ms dbfs={seg_dbfs:.1f} "
                     f"floor={'—' if floor is None else f'{floor:.1f}'} 门={reason}")
+                if self._emit_vad_events:
+                    yield {"type": "final", "text": ""}
                 return
         t0 = time.monotonic()
         async with self._asr_sem:                      # 串行化 GPU/ASR

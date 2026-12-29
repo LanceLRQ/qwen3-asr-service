@@ -10,11 +10,12 @@ funasr 仅在 app.runtime.stream_session 的 import 链上（VADEngine 顶层 im
 注入最小 stub，测试不调用真实推理。
 """
 import asyncio
+import base64
 import json
 import sys
 import types
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import numpy as np
 import pytest
@@ -64,6 +65,12 @@ def _item_id(ev):
     return ev.get("item_id")
 
 
+def _configure(adapter, update):
+    kind, payload = adapter.classify({"text": json.dumps(update)})
+    assert kind == "configure"
+    return adapter.prepare_config(payload)
+
+
 # ─── adapter：服务端 VAD / 手动 commit ───
 
 def test_server_vad_lifecycle_order_and_item_id():
@@ -92,7 +99,8 @@ def test_server_vad_lifecycle_order_and_item_id():
 async def test_manual_commit_immediate_receipt_then_completed():
     a = OpenAIRealtimeAdapter()
     ws = FakeWS()
-    await a.on_commit(ws, has_audio=True)
+    a.on_audio(3200)
+    await a.on_commit(ws)
     assert [e["type"] for e in ws.sent] == [
         "input_audio_buffer.committed",
         "conversation.item.created",
@@ -107,7 +115,7 @@ async def test_manual_commit_immediate_receipt_then_completed():
 async def test_empty_commit_returns_error_without_allocating_item():
     a = OpenAIRealtimeAdapter()
     ws = FakeWS()
-    await a.on_commit(ws, has_audio=False)
+    await a.on_commit(ws)
     assert ws.sent == [{
         "type": "error",
         "error": {
@@ -122,14 +130,16 @@ async def test_empty_commit_returns_error_without_allocating_item():
 
 async def test_null_turn_detection_suppresses_vad_but_commit_and_final_share_item():
     a = OpenAIRealtimeAdapter()
-    a.classify({"text": json.dumps({"type": "session.update", "session": {
-        "audio": {"input": {"turn_detection": None}}}})})
+    _configure(a, {"type": "session.update", "session": {
+        "audio": {"input": {"turn_detection": None}}}})
     assert a.translate_vad_start({"type": "vad_start", "start": 25}) == []
     assert a.translate_vad_end({"type": "vad_end", "start": 25, "end": 500}) == []
 
     ws = FakeWS()
-    await a.on_commit(ws, has_audio=True)
-    completed = a.translate_finals(dict(FINAL))
+    a.on_audio(3200)
+    await a.on_commit(ws)
+    assert a.translate_finals(dict(FINAL)) == []
+    completed = a.finish_commit()
     assert [e["type"] for e in ws.sent] == [
         "input_audio_buffer.committed", "conversation.item.created"]
     assert [e["type"] for e in completed] == [
@@ -140,6 +150,7 @@ async def test_null_turn_detection_suppresses_vad_but_commit_and_final_share_ite
 async def test_late_vad_end_after_commit_is_suppressed():
     a = OpenAIRealtimeAdapter()
     ws = FakeWS()
+    a.on_audio(3200)
     await a.on_commit(ws)                       # 客户端先手动 commit
     assert a.translate_vad_end({"type": "vad_end", "start": 0, "end": 1000}) == []
     events = a.translate_finals(dict(FINAL))
@@ -167,15 +178,14 @@ def test_duplicate_vad_end_commits_once_and_next_item_id_advances():
 def test_session_update_vad_flag_and_turn_detection_ga_beta():
     a = OpenAIRealtimeAdapter()
     # GA：session.audio.input.turn_detection
-    kind, cfg_msg = a.classify({"text": json.dumps({
+    cfg_msg = _configure(a, {
         "type": "session.update",
         "session": {"audio": {"input": {
             "format": {"rate": 16000},
             "transcription": {"language": "zh"},
             "turn_detection": {"type": "server_vad", "silence_duration_ms": 700},
         }}},
-    })})
-    assert kind == "configure"
+    })
     assert cfg_msg["emit_vad_events"] is True     # 兼容层按需开启后端 VAD 帧
     assert a._turn_detection == {"type": "server_vad", "silence_duration_ms": 700}
 
@@ -183,10 +193,10 @@ def test_session_update_vad_flag_and_turn_detection_ga_beta():
     assert a._turn_detection_path == "ga"
 
     # beta：session.turn_detection
-    a.classify({"text": json.dumps({
+    _configure(a, {
         "type": "session.update",
         "session": {"turn_detection": None},
-    })})
+    })
     assert a._turn_detection is None
     assert a._turn_detection_path == "beta"
 
@@ -202,10 +212,10 @@ async def test_session_updated_echoes_turn_detection():
 
     a = OpenAIRealtimeAdapter()
     ws = FakeWS()
-    a.classify({"text": json.dumps({
+    _configure(a, {
         "type": "session.update",
         "session": {"turn_detection": {"type": "server_vad"}},
-    })})
+    })
     a._audio_fs = 16000
     await a.on_configured(ws, [])
     assert ws.sent[0]["type"] == "session.updated"
@@ -216,8 +226,8 @@ async def test_session_updated_echoes_turn_detection():
     # GA 路径回显于 GA 位置，且显式 null 保持为 null。
     ga = OpenAIRealtimeAdapter()
     ga_ws = FakeWS()
-    ga.classify({"text": json.dumps({"type": "session.update", "session": {
-        "audio": {"input": {"turn_detection": None}}}})})
+    _configure(ga, {"type": "session.update", "session": {
+        "audio": {"input": {"turn_detection": None}}}})
     await ga.on_configured(ga_ws, [])
     assert ga_ws.sent[0]["session"]["audio"]["input"]["turn_detection"] is None
     assert "turn_detection" not in ga_ws.sent[0]["session"]
@@ -225,8 +235,8 @@ async def test_session_updated_echoes_turn_detection():
 
     # beta null 原样回显，且关闭 speech 事件。
     ws2 = FakeWS()
-    a.classify({"text": json.dumps({
-        "type": "session.update", "session": {"turn_detection": None}})})
+    _configure(a, {
+        "type": "session.update", "session": {"turn_detection": None}})
     await a.on_configured(ws2, [])
     assert ws2.sent[0]["session"]["turn_detection"] is None
     assert a.translate_vad_start({"type": "vad_start", "start": 0}) == []
@@ -440,3 +450,252 @@ async def test_vllm_session_vad_events_on():
     assert types_seq[-2:] == ["vad_end", "final"]
     assert msgs[0]["start"] == 0
     assert msgs[-2]["start"] == 0 and msgs[-2]["end"] == 1400
+
+
+# 同一连接上的多次提交，最后一条空 commit 作为队列处理完毕的标记。
+_APPEND = {"type": "input_audio_buffer.append", "audio": "AAA="}
+_COMMIT = {"type": "input_audio_buffer.commit"}
+
+
+def _until_empty(ws):
+    events = []
+    while True:
+        event = ws.receive_json()
+        if event["type"] == "error":
+            assert event["error"]["code"] == "input_audio_buffer_commit_empty"
+            return events
+        events.append(event)
+
+
+@pytest.mark.parametrize("session", [
+    {"turn_detection": None},
+    {"audio": {"input": {"turn_detection": None}}},
+])
+def test_manual_turn_combines_automatic_segments_and_flush(ws_client, session):
+    class SplitSession(FakeVadSession):
+        async def feed_audio(self, pcm):
+            for text in ("甲", "乙"):
+                yield {"type": "vad_start", "start": 0}
+                yield {"type": "partial", "text": text}
+                yield {"type": "vad_end", "end": 200}
+                yield dict(FINAL, text=text)
+
+        async def flush(self):
+            yield dict(FINAL, text="丙")
+
+    client = ws_client(FakeBackend(SplitSession))
+    with client.websocket_connect(OPENAI_WS) as ws:
+        ws.receive_json()
+        ws.send_json({"type": "session.update", "session": session})
+        ws.receive_json()
+        ws.send_json(_APPEND)
+        ws.send_json(_COMMIT)
+        ws.send_json(_COMMIT)
+        events = _until_empty(ws)
+        assert [e["type"] for e in events] == _TS[2:]
+        assert {_item_id(e) for e in events} == {"item_0"}
+        assert events[-1]["transcript"] == "甲乙丙"
+
+
+def test_silent_commit_completes_without_reusing_id_or_flushing_empty(ws_client):
+    class SilentFirst(FakeVadSession):
+        flush_count = 0
+
+        async def feed_audio(self, pcm):
+            self._fed += 1
+            if self._fed == 2:
+                yield {"type": "vad_start", "start": 100}
+                yield {"type": "vad_end", "end": 300}
+                yield dict(FINAL)
+
+        async def flush(self):
+            self.flush_count += 1
+            return
+            yield
+
+    session = SilentFirst()
+    client = ws_client(FakeBackend(lambda: session))
+    with client.websocket_connect(OPENAI_WS) as ws:
+        ws.receive_json()
+        for command in (_COMMIT, _APPEND, _COMMIT, _APPEND, _COMMIT):
+            ws.send_json(command)
+        assert _until_empty(ws) == []
+        events = _until_empty(ws)
+        assert [e["type"] for e in events] == _TS[2:] + _TS
+        assert events[2]["transcript"] == ""
+        assert [_item_id(e) for e in events] == ["item_0"] * 3 + ["item_1"] * 5
+        assert events[5]["previous_item_id"] == events[6]["previous_item_id"] == "item_0"
+    assert session.flush_count == 1
+
+
+def test_session_update_cannot_discard_pending_audio(ws_client):
+    client = ws_client(FakeBackend(FakeVadSession))
+    with client.websocket_connect(OPENAI_WS) as ws:
+        ws.receive_json()
+        ws.send_json({"type": "session.update", "session": {"turn_detection": None}})
+        ws.receive_json()
+        ws.send_json(_APPEND)
+        ws.send_json({"type": "session.update", "session": {"turn_detection": {"type": "server_vad"}}})
+        result = ws.receive_json()
+        assert result["type"] == "error" and result["error"]["code"] == "invalid_config"
+        ws.send_json(_COMMIT)
+        ws.send_json(_COMMIT)
+        assert _until_empty(ws)[-1]["transcript"] == FINAL["text"]
+
+
+def test_revision_does_not_change_delivered_delta_prefix():
+    adapter = OpenAIRealtimeAdapter()
+    deltas = [e["delta"] for text in ("北京", "北方", "北方人", "北京人")
+              for e in adapter.translate_partials({"text": text})]
+    assert deltas == ["北京", "人"]
+    assert adapter.translate_partials({"text": "北方人们"}) == []
+    assert adapter.translate_partials({"text": "北方人们好"}) == []
+
+
+@pytest.mark.parametrize("failure", ["feed", "flush"])
+async def test_inference_failure_terminates_item_and_releases_without_next_frame(monkeypatch, failure):
+    import app.config as cfg
+
+    class FailingSession(FakeVadSession):
+        async def feed_audio(self, pcm):
+            if failure == "feed":
+                yield {"type": "vad_start", "start": 0}
+                yield {"type": "vad_end", "end": 100}
+                raise RuntimeError("private detail")
+
+        async def flush(self):
+            raise RuntimeError("private detail")
+            yield
+
+    backend = FakeBackend(FailingSession)
+    monkeypatch.setattr(cfg, "API_KEY", "")
+    monkeypatch.setattr(ws_bridge, "_backend", backend)
+    ws = FakeWS()
+    incoming = asyncio.Queue()
+    for command in ([_APPEND] if failure == "feed" else [_APPEND, _COMMIT]):
+        incoming.put_nowait({"type": "websocket.receive", "text": json.dumps(command)})
+    ws.receive = incoming.get
+    ws.accept = AsyncMock()
+    ws.close = AsyncMock()
+    task = asyncio.create_task(ws_bridge.run_compat_ws(ws, OpenAIRealtimeAdapter()))
+    done, _ = await asyncio.wait([task], timeout=1)
+    if not done:
+        incoming.put_nowait({"type": "websocket.disconnect"})
+    await task
+    assert done, "处理失败后仍在等待下一帧"
+    assert backend.released == 1
+    assert ws.sent[-1]["type"] == "conversation.item.input_audio_transcription.failed"
+    assert ws.sent[-1]["item_id"] == "item_0"
+    assert "private detail" not in str(ws.sent)
+    ws.close.assert_awaited_once_with(code=1011)
+
+
+async def test_standard_complete_and_filtered_turns_both_terminate():
+    s, ex = _stream_session({"audio_fs": 16000, "emit_vad_events": True, "noise_filter": True})
+    try:
+        s._svad = FakeSVAD({i: [{"type": "complete", "start": 500*i, "end": 500*(i+1)}]
+                            for i in range(2)})
+        first = await _collect(s.feed_audio(bytes(16000)))
+        second = await _collect(s.feed_audio(_pcm_ms(500)))
+        assert [f["type"] for f in first] == ["vad_start", "vad_end", "final"]
+        assert first[-1]["text"] == ""
+        assert [f["type"] for f in second] == ["vad_start", "vad_end", "final"]
+        assert second[-1]["text"] == "hi"
+        s._asr.transcribe_array.assert_called_once()
+    finally:
+        ex.shutdown(wait=False)
+
+
+@pytest.mark.parametrize("mode", ["standard", "vllm"])
+@pytest.mark.parametrize("force_split", [False, True])
+async def test_consecutive_segments_keep_absolute_boundaries(mode, force_split):
+    config = {"audio_fs": 16000, "emit_vad_events": True}
+    if mode == "standard":
+        s, _ = _stream_session(config)
+        s._svad = FakeSVAD({i: [{"type": "start", "start": 0}] for i in range(2)})
+        if force_split:
+            s._max_segment_sec = 1
+            s._svad = FakeSVAD({0: [{"type": "start", "start": 0}]})
+    else:
+        s = _vllm_session(config)
+        if force_split:
+            s._max_utt_samples = 16000
+    try:
+        frames = []
+        for _ in range(2):
+            frames += await _collect(s.feed_audio(_pcm_ms(1000)))
+            if not force_split:
+                frames += await _collect(s.flush())
+        frames += await _collect(s.flush())
+        assert [f["type"] for f in frames if f["type"] != "partial"] == [
+            "vad_start", "vad_end", "final"] * 2
+        assert [f["start"] for f in frames if f["type"] == "vad_start"] == [0, 1000]
+        assert [f["end"] for f in frames if f["type"] == "vad_end"] == [1000, 2000]
+    finally:
+        s._executor.shutdown(wait=False)
+
+
+def test_failed_session_creation_releases_slot(ws_client):
+    from fastapi import WebSocketDisconnect
+
+    def fail():
+        raise RuntimeError("private detail")
+
+    backend = FakeBackend(fail)
+    with ws_client(backend).websocket_connect(OPENAI_WS) as ws:
+        message = ws.receive_json()
+        assert message["error"]["code"] == "internal"
+        assert "private detail" not in str(message)
+        with pytest.raises(WebSocketDisconnect) as exc:
+            ws.receive_json()
+        assert exc.value.code == 1011
+    assert backend.released == 1
+
+
+def test_inflight_manual_commit_precedes_next_configuration(ws_client):
+    class ActiveSession(FakeVadSession):
+        async def feed_audio(self, pcm):
+            yield {"type": "vad_start", "start": 0}
+
+        async def flush(self):
+            yield {"type": "vad_end", "start": 0, "end": 100}
+            yield dict(FINAL)
+
+    with ws_client(FakeBackend(ActiveSession)).websocket_connect(OPENAI_WS) as ws:
+        ws.receive_json()
+        ws.send_json({"type": "session.update", "session": {
+            "audio": {"input": {"format": {"rate": 16000}}}}})
+        ws.receive_json()
+        ws.send_json({"type": "input_audio_buffer.append",
+                      "audio": base64.b64encode(_pcm_ms(100)).decode()})
+        ws.send_json(_COMMIT)
+        ws.send_json({"type": "session.update", "session": {"turn_detection": None}})
+        events = [ws.receive_json() for _ in range(5)]
+        assert [e["type"] for e in events] == _TS
+        assert events[1]["audio_end_ms"] == 100
+        assert {_item_id(e) for e in events} == {"item_0"}
+        update = ws.receive_json()
+        assert update["session"]["turn_detection"] is None
+        assert update["session"]["audio"]["input"]["format"]["rate"] == 16000
+
+
+async def test_vllm_submillisecond_remainder_does_not_shift_the_next_turn():
+    s = _vllm_session({"audio_fs": 16000, "emit_vad_events": True})
+    try:
+        frame = _pcm_ms(100) + bytes(16)  # 100.5 ms
+        for _ in range(10):
+            await _collect(s.feed_audio(frame))
+        assert (await _collect(s.flush()))[0]["end"] == 1005
+        assert (await _collect(s.feed_audio(frame)))[0]["start"] == 1005
+    finally:
+        s._executor.shutdown(wait=False)
+
+
+async def test_native_vllm_keeps_original_per_frame_timestamps():
+    s = _vllm_session({"audio_fs": 16000})
+    try:
+        for _ in range(10):
+            await _collect(s.feed_audio(_pcm_ms(100) + bytes(16)))
+        assert (await _collect(s.flush()))[0]["end"] == 1000
+    finally:
+        s._executor.shutdown(wait=False)

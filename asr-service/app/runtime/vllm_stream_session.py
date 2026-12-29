@@ -99,6 +99,7 @@ class VllmStreamSession:
         self.seg_id = 0
         self._seg_start_ms = None
         self._total_ms = 0                     # 会话累计音频时长（ms）
+        self._time_remainder = 0
         self._utt_samples = 0                  # 当前句已喂样本数
         self._last_partial = ""
 
@@ -126,6 +127,7 @@ class VllmStreamSession:
         self.seg_id = 0
         self._seg_start_ms = None
         self._total_ms = 0
+        self._time_remainder = 0
         self._utt_samples = 0
         self._last_partial = ""
         warnings = [k for k in _UNSUPPORTED_KEYS if cfg_msg.get(k) is not None]
@@ -162,15 +164,17 @@ class VllmStreamSession:
             return
         if self.audio_fs != _TARGET_SR:
             arr = await self._in_thread(resample_to_16k, arr, self.audio_fs)
-        dur_ms = int(arr.size * 1000 / _TARGET_SR)
+        dur_ms, remainder = divmod(arr.size * 1000 + self._time_remainder, _TARGET_SR)
+        if self._emit_vad_events:
+            # OpenAI 的手动 commit 按累计 PCM 时长收尾，语音边界也需保留不足 1 ms 的余量。
+            self._time_remainder = remainder
         events = self._endpointer.process(arr, frame_ms=dur_ms)
 
         # 句开始：先建状态，使本帧即进入新句
-        start_ev = next((e for e in events if e["type"] == "start"), None)
-        if self.state is None and start_ev is not None:
+        if self.state is None and any(e["type"] == "start" for e in events):
             await self._begin_segment(self._total_ms)
             if self._emit_vad_events:
-                yield {"type": "vad_start", "start": int(start_ev["start"])}
+                yield {"type": "vad_start", "start": self._total_ms}
 
         # 句内：喂本帧，文本变化则发 partial
         if self.state is not None:
@@ -182,24 +186,23 @@ class VllmStreamSession:
                 yield {"type": "partial", "seg_id": self.seg_id, "text": text}
 
         self._total_ms += dur_ms
-
-        # 句尾：能量端点判停 → final（与 standard 一致，vad_end 先于 final）
-        end_ev = next((e for e in events if e["type"] == "end"), None)
-        if self.state is not None and end_ev is not None:
-            if self._emit_vad_events:
-                yield {"type": "vad_end", "start": int(self._seg_start_ms or 0),
-                       "end": int(end_ev["end"])}
-            yield await self._finish_segment(self._total_ms)
-        # 兜底：超长无停顿句强制切分（上下文/显存边界，非性能必需——O(n²) 已被前缀缓存中和）
-        elif self.state is not None and self._utt_samples >= self._max_utt_samples:
-            logger.info(f"[vllm-stream] 超长句兜底切分 sid={self.sid[:8]} end={self._total_ms}ms")
-            yield await self._finish_segment(self._total_ms)
-            if self._endpointer.in_speech:          # 语音仍持续 → 立即开新句
+        ended = any(e["type"] == "end" for e in events)
+        # 长无停顿句也要送出成对的边界。兼容模式在下一帧有声时再开新句。
+        if self.state is not None and (ended or self._utt_samples >= self._max_utt_samples):
+            if not ended:
+                logger.info(f"[vllm-stream] 超长句兜底切分 sid={self.sid[:8]} end={self._total_ms}ms")
+            async for msg in self.flush():
+                yield msg
+            if self._endpointer.in_speech:
                 await self._begin_segment(self._total_ms)
 
     async def flush(self):
-        """收到 stop：冲刷未闭合句出 final。"""
+        """收句后允许 OpenAI 在同一连接无停顿地继续提交，时间仍按会话累计。"""
+        if self._emit_vad_events:
+            self._endpointer.reset()
         if self.state is not None:
+            if self._emit_vad_events:
+                yield {"type": "vad_end", "start": self._seg_start_ms, "end": self._total_ms}
             yield await self._finish_segment(self._total_ms)
 
 
