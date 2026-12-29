@@ -13,6 +13,7 @@ Service probing, capability declaration, and authentication conventions. All end
 - [Service Status](#service-status)
   - [Health Check `GET /v2/health`](#health-check)
   - [Capabilities `GET /v2/capabilities`](#capabilities)
+  - [Deployment policy `GET /v2/policy`](#deployment-policy)
 
 ---
 
@@ -27,7 +28,7 @@ curl -H "Authorization: Bearer sk-your-key-here" http://127.0.0.1:8765/v2/tasks
 - `GET /health` and `GET /capabilities` do not require authentication (for probing).
 - WebSocket authentication is described in [Transcription · Authentication](transcription_EN.md#authentication).
 - Speaker management `/v2/speakers*` endpoints **all enforce Bearer authentication** (the voiceprint database is entirely unavailable when the server has no `api_key`), see [Speaker Management](speakers_EN.md#voiceprint-database-endpoints).
-- Without an API key, all endpoints are open.
+- `GET /v2/policy` follows task authentication. With no key configured, tasks and policy are open and the voiceprint database is unavailable.
 
 ## Service Entry
 
@@ -35,7 +36,7 @@ curl -H "Authorization: Bearer sk-your-key-here" http://127.0.0.1:8765/v2/tasks
 GET /
 ```
 
-When the Web UI is enabled (`--web`), `307`-redirects to `/web-ui`; otherwise returns a service index JSON (pointing to `health` / `capabilities`) — never blank or 404.
+With `--web` and a working file page, the main service returns a `307` redirect to `/web-ui`. With the UI disabled or its entry files missing, it returns a JSON service index. The [standalone web host](../../webui_EN.md#deployment) serves only the UI. A same-origin proxy forwards API requests.
 
 ```json
 {
@@ -73,6 +74,7 @@ GET /v2/health
   "capabilities": {
     "mode": "standard",
     "offline_api": true,
+    "task_history": {"paged": true, "intent": true, "policy": true},
     "word_timestamps": true,
     "speaker_labels": false,
     "speaker_identification": false,
@@ -134,6 +136,7 @@ The following excerpt shows a standard deployment with both compatibility APIs a
   },
   "compat": {"openai": true, "dashscope": true, "realtime": true, "realtime_partial": false,
              "realtime_protocols": ["openai", "paraformer", "qwen"]},
+  "task_history": {"paged": true, "intent": true, "policy": true},
   "word_timestamps": true,
   "speaker_labels": true,
   "speaker_identification": false,
@@ -172,6 +175,7 @@ The following excerpt shows a standard deployment with both compatibility APIs a
 | stream.language_hint | Whether the session accepts a language hint. The incremental remote backend detects the language automatically. A hint does not guarantee the detected language. |
 | stream.chunk_size_tunable | Whether `start.chunk_size_sec` can override the decoding chunk duration. Only `vllm-native` supports this, from 0.5 to 5 seconds inclusive. |
 | stream.scene_preset_tunable | Whether `start.scene_preset` can override the scene preset. Requires the whole-utterance backend with scene detection active. See `scene_presets` for the available names. |
+| task_history | `paged` enables [pagination and search](tasks_EN.md#pagination-and-search), `intent` separates [cancellation from deletion](tasks_EN.md#cancel--delete-task), and `policy` enables [deployment policy](#deployment-policy). Use each extension only when its flag is explicitly `true`. |
 | stream.backend | `vad-offline` / `remote-qwen-streaming` / `vllm-native` |
 | stream.max_sessions | Concurrent session limit (0 when disabled, 1 for the remote streaming demo) |
 | stream.partial_results | Whether intermediate `partial` results are produced (false for vad-offline) |
@@ -207,3 +211,22 @@ The following excerpt shows a standard deployment with both compatibility APIs a
 - `can_disable` indicates whether the caller can guarantee that an output or step is off. Use `with_words=false` and `diarize=false` to omit word times and speaker labels. The latter skips vLLM offline speaker VAD while keeping speech detection active. `with_punc=false` skips restoration and preserves native punctuation. Deployment selects streaming endpoints and partial results.
 
 One missing result leaves these declarations unchanged. Check each segment and compare [the request options](transcription_EN.md#submit-asr-task) with [result warnings](tasks_EN.md#result-structure).
+
+### Deployment policy
+
+Check `task_history.policy` first. Treat retention and automatic enrollment as unknown on v1 and older v2 services without this flag. The endpoint works with persistence disabled. Omit the header when authentication is off.
+
+```bash
+curl -fsS -H "Authorization: Bearer $ASR_API_KEY" http://127.0.0.1:8765/v2/policy
+```
+
+| Field | Meaning |
+| --- | --- |
+| `task_persistence` | Whether the service has a persistent task store |
+| `task_retention_days` | `null` without persistence, `0` for no automatic cleanup. A positive value removes terminal records older than this many days at startup, measured from completion |
+| `task_result_ttl_seconds`, `task_cleanup_interval_seconds` | In-memory retention for terminal results and the cleanup scan interval, both in seconds |
+| `max_upload_bytes` | Maximum bytes per file. A proxy may also limit the whole request body |
+| `speaker_auto_enroll`, `stream_speaker_auto_enroll` | Automatic voiceprint enrollment for offline and realtime identification, respectively |
+| `speaker_store_audio` | Whether manual enrollment and sample additions retain the audio |
+
+Voiceprint flags are `null` when their corresponding capability is unavailable. The endpoint returns `503` if the task service is unready. It is read-only and returns only the fields above.

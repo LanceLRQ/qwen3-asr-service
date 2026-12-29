@@ -15,6 +15,7 @@ curl -fsS "$base/tasks/$task_id"  # 重复查询，completed 后读取 result
 ## 目录
 
 - [获取任务列表 `GET /v2/tasks`](#获取任务列表)
+  - [分页与搜索](#分页与搜索)
 - [查询任务详情 `GET /v2/tasks/{task_id}`](#查询任务详情)
   - [结果结构](#结果结构)
   - [音频标注增量字段](#音频标注增量字段)
@@ -44,7 +45,7 @@ curl "http://127.0.0.1:8765/v2/tasks?history=true&limit=20"
 |------|------|--------|------|
 | status | string | null | 筛选状态：`pending` / `processing` / `completed` / `failed` / `cancelled` |
 | history | bool | false | 合并持久化库中的历史任务（未开启 `enable_task_store` 时无效果） |
-| limit | int | 50 | `history=true` 时返回的最大条数 |
+| limit | int | 50 | 普通查询仅在 `history=true` 且开启持久化时截断。分页查询始终按此值截断 |
 
 响应（按创建时间倒序，不含识别结果）：
 
@@ -75,6 +76,27 @@ curl "http://127.0.0.1:8765/v2/tasks?history=true&limit=20"
   ]
 }
 ```
+
+### 分页与搜索
+
+先确认[能力查询](basics.md#能力查询)返回 `task_history.paged=true`。`paged=true` 或提供 `cursor`、`filename` 任一参数即可启用分页。未启用时沿用上面的响应和 `limit` 行为。
+
+```bash
+base=http://127.0.0.1:8765/v2
+page=$(curl -fsSG "$base/tasks" -d history=true -d paged=true -d limit=50 \
+  -d status=completed --data-urlencode 'filename=meeting')
+printf '%s\n' "$page"
+cursor=$(printf '%s' "$page" | jq -r '.next_cursor // empty')
+if [ -n "$cursor" ]; then
+  curl -fsSG "$base/tasks" -d history=true -d paged=true -d limit=50 \
+    -d status=completed --data-urlencode 'filename=meeting' --data-urlencode "cursor=$cursor"
+fi
+```
+
+- `history=true` 合并内存与持久化记录，同一编号以内存为准。关闭持久化时仍可对内存任务分页。先按状态和文件名筛选，再按 `created_at`、`task_id` 双键倒序取页。`filename` 匹配 `wav_name` 的字面子串，按 Unicode 大小写折叠，`%` 和 `_` 没有通配含义。
+- `total` 为本页条数。把返回的 `next_cursor` 当作不透明字符串，按查询参数编码，原样传给下一页的 `cursor`。`null` 表示末页，切换筛选条件时从首页重新查。
+- 每条任务新增 `can_delete`。仅当任务只存在于持久化库、已进入终态且有完成时间时为 `true`。执行删除时服务还会复核。
+- **仅分页查询**要求 `limit` 在 1 到 500 之间。超出范围或游标无效返回 `422`。读取持久化历史失败返回 `503`，请稍后重试。
 
 ## 查询任务详情
 
@@ -115,6 +137,7 @@ GET /v2/tasks/{task_id}
 
 - 任务状态流转：`pending` → `processing` → `completed` / `failed` / `cancelled`。
 - 任务不存在时返回 200，`status` 为 `not_found`。
+- 内存未命中且历史库暂时无法读取时返回 `503`。请保留任务号，稍后用原编号重新查询，避免重复提交音频。
 - 开启任务持久化后，内存中已过期/重启前的历史任务会从持久化库兜底返回（含 `result`）。
 
 ### 结果结构
@@ -164,18 +187,26 @@ standard 识别部分失败时，`warnings` 包含 `asr`，失败段保留 `[识
 DELETE /v2/tasks/{task_id}
 ```
 
-仅在要取消上面示例中仍在排队或处理的任务时执行。若任务已从内存过期，仅存于持久化库，DELETE 会删除历史记录。
+先确认 `GET /v2/capabilities` 返回 `task_history.intent=true`。**旧版服务可能忽略 `intent`，按旧语义删除已归档的任务**。未声明此能力时，只需查看进度的客户端应继续用 GET 查询。
 
 ```bash
-curl -fsS -X DELETE "$base/tasks/$task_id"
+if curl -fsS "$base/capabilities" | jq -e '.task_history.intent == true' >/dev/null; then
+  curl -fsS -X DELETE "$base/tasks/$task_id?intent=cancel"
+fi
 curl -fsS "$base/tasks/$task_id"
 ```
 
-响应：
+- `intent=cancel` 只请求取消，保留历史。已归档任务返回对应的 `already_*`，仅存库中却仍为 `pending` 或 `processing` 时返回 `409`。收到 `cancelled` 后仍需查询终态。
+- `intent=delete` 永久删除共享历史和结果。用户确认后仅对 `can_delete=true` 的任务发送。成功返回 `deleted`，任务仍在内存或尚未归档时返回 `409`。
+- 两种意图对不存在的编号都返回 `not_found`。无效意图返回 `422`，显式操作访问历史库失败返回 `503`，请先重新查询状态。
+
+取消响应示例：
 
 ```json
 {"task_id": "550e8400-...", "status": "cancelled", "message": "任务已取消"}
 ```
+
+**省略 `intent` 或使用 v1 时**保留以下旧行为。
 
 | 任务状态 | 行为 | 返回 `status` |
 |---------|------|--------------|

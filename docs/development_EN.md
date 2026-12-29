@@ -98,12 +98,13 @@ venv/bin/python -m pip install -r requirements-test.txt   # tests
 
 | File | Purpose | In runtime image |
 |------|------|----------------|
-| `requirements.txt` | Runtime (torch/funasr/qwen_asr/fastapi/httpx …) | ✅ |
-| `requirements-cpu.txt` | CPU/OpenVINO variant | ✅ (per deployment) |
+| `requirements-api.txt`, `requirements-api-cpu.txt`, `requirements-api-vllm.txt` | Standard, CPU and vLLM service dependencies without a Markdown requirement | Per engine |
+| `requirements.txt`, `requirements-cpu.txt`, `requirements-vllm.txt` | Include the corresponding API list and add Markdown | Default bundled images |
+| `requirements-web.txt` | Standalone UI with FastAPI, Uvicorn and Markdown only | Standalone UI image |
 | `requirements-test.txt` | Unit tests (pytest stack + httpx) | ❌ CI/dev only |
 | `scripts/e2e/requirements.txt` | E2E smoke isolated env (incl. official SDKs) | ❌ manual E2E only |
 
-Add **runtime** deps to `requirements.txt` (e.g. `httpx` for the compat DashScope download); test-only deps to `requirements-test.txt`.
+Add service dependencies to the corresponding API list and test-only dependencies to `requirements-test.txt`. The UI accesses business functions through public HTTP and WebSocket endpoints. The main service imports the UI mount only when enabled. See [UI deployment](webui_EN.md#deployment) for image targets and proxy setup.
 
 ## 3. Running tests
 
@@ -156,7 +157,7 @@ All startup params are defined **once** in `ARG_SPECS` (`app/utils/arg_schema.py
 ### 5.2 Documentation
 
 - Public docs live under `docs/`, **bilingual**: Chinese base name + English `_EN` suffix.
-- Docs shown in the Web UI doc center must be registered in `_NAV_ORDER`/`_NAV_TITLES` of `app/web/docs_site.py` (whitelisted dirs `docs`/`docs/api`/`docs/api/v2` are auto-scanned).
+- Help scans both READMEs and Markdown directly under `docs`, `docs/api`, `docs/api/v2` and `docs/api/compat`. Set navigation order and short titles in `_NAV_ORDER` and `_NAV_TITLES` in `app/web/docs_site.py`. Include bundled media in `docker/Dockerfile.web`.
 - `docs/plan/` is **local research material** (gitignored, never versioned, never indexed by `docs_site`); put public docs under whitelisted dirs like `docs/api/`.
 
 ### 5.3 Compatibility-layer extension
@@ -186,7 +187,7 @@ venv/bin/python -m app.main --web --enable-stream \
   --enable-openai-api --enable-dashscope-api --compat-fetch-allow-private --api-key sk-xxx
 ```
 
-- `--web` enables `/web-ui` (incl. `/web-ui/docs` doc center and the `stream.html` realtime test page).
+- `--web` mounts `/web-ui`, `/web-ui/stream`, `/web-ui/speakers` and `/web-ui/docs`.
 - Compat realtime WS needs `--enable-stream` in standard mode (under vLLM mode `--serve-mode vllm` it auto-mounts with the compat switches, no `--enable-stream`); DashScope offline needs `--compat-fetch-allow-private` (allow downloading local audio URLs).
 
 > ⚠️ **HTTP proxy gotcha**: if the environment sets `http_proxy`/`all_proxy`, clients reaching `127.0.0.1` get intercepted by the proxy (shows up as 503 / WebSocket handshake failure). When connecting to a local service, bypass it: `export NO_PROXY=127.0.0.1,localhost` (the E2E tool does this automatically).
@@ -198,6 +199,14 @@ venv/bin/python -m app.main --web --enable-stream \
 - Run relevant unit tests before committing; when changing a public contract, update `docs/api/` docs and the doc-center registration.
 
 ## 8. Release & image build
+
+UI versions live in `asr-service/app/web/version.py`. Update `WEB_UI_VERSION` for a UI release. After asset changes, refresh the 16-character `ASSET_VERSION` digest from the repository root and run static checks. Node.js is for development only. Browser and image verification are separate. See [UI checks](../asr-service/tests/webui/README.md) and [Upgrade and rollback](webui_EN.md#upgrade-and-rollback).
+
+```bash
+npm ci --ignore-scripts --prefix asr-service/tests/webui
+npm run stamp --prefix asr-service/tests/webui
+npm run check --prefix asr-service/tests/webui
+```
 
 Image publishing is automated via GitHub Actions: pushing a `vX.Y.Z` git tag triggers `.github/workflows/docker-publish.yml`, which builds and pushes three variants to Docker Hub in parallel.
 

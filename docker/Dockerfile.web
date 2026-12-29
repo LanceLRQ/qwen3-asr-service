@@ -1,0 +1,18 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+COPY asr-service/requirements-web.txt ./
+RUN python -m pip install --no-cache-dir -r requirements-web.txt
+
+# 仅网页宿主和随包资源。帮助中心从 /app 的上一级读取公开文档。
+COPY asr-service/app/__init__.py ./app/
+COPY asr-service/app/web/ ./app/web/
+COPY README.md README_zh.md LICENSE THIRD_PARTY_NOTICES.md /
+COPY docs/*.md /docs/
+COPY docs/api/*.md /docs/api/
+COPY docs/api/v2/*.md /docs/api/v2/
+COPY docs/api/compat/*.md /docs/api/compat/
+COPY docs/images/offline.webp docs/images/online.webp /docs/images/
+
+EXPOSE 8766
+ENTRYPOINT ["python", "-m", "uvicorn", "app.web.standalone:create_app", "--factory", "--host", "0.0.0.0", "--port", "8766"]

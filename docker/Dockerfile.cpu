@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.12-slim AS cpu-runtime
 
 ENV PYTHONUNBUFFERED=1
 ARG APT_MIRROR=""
@@ -11,15 +11,39 @@ RUN if [ -n "$APT_MIRROR" ]; then \
 WORKDIR /app
 
 # 仅从 CPU 索引安装 torch 系列，避免解析到 PyPI 的 CUDA 依赖。其余依赖使用默认索引。
-COPY asr-service/requirements-cpu.txt /app/
+COPY asr-service/requirements-api-cpu.txt /app/
 RUN --mount=type=cache,target=/root/.cache/pip \
-    grep -E '^(torch|torchaudio)==' requirements-cpu.txt > /tmp/torch-cpu.txt && \
+    grep -E '^(torch|torchaudio)==' requirements-api-cpu.txt > /tmp/torch-cpu.txt && \
     python -m pip install --no-deps --index-url https://download.pytorch.org/whl/cpu -r /tmp/torch-cpu.txt && \
-    python -m pip install -r requirements-cpu.txt && \
+    python -m pip install -r requirements-api-cpu.txt && \
     python -m pip check && \
     python -c "import torch, httpx, openvino, torchaudio, sklearn; from qwen_asr import Qwen3ForcedAligner; assert torch.version.cuda is None"
 
-# 镜像版本号（CI 按 git tag 注入，本地构建默认 dev）；置于依赖安装后，避免版本变更使 pip 层缓存失效
+RUN mkdir -p /app/models /app/logs /app/data
+EXPOSE 8765
+ENTRYPOINT ["python", "-m", "app.main", "--host", "0.0.0.0", "--device", "cpu"]
+
+# --target api 只复制服务端，任何镜像层都不包含网页或文档。
+FROM cpu-runtime AS api
+ARG APP_VERSION=dev
+ENV APP_VERSION=$APP_VERSION
+COPY asr-service/config.example.yaml asr-service/config.remote.example.yaml asr-service/mel_filters.npy ./
+COPY asr-service/app/*.py ./app/
+COPY asr-service/app/api/ ./app/api/
+COPY asr-service/app/data/ ./app/data/
+COPY asr-service/app/engines/ ./app/engines/
+COPY asr-service/app/pipeline/ ./app/pipeline/
+COPY asr-service/app/runtime/ ./app/runtime/
+COPY asr-service/app/utils/ ./app/utils/
+RUN test ! -e app/web && python -c "from importlib.util import find_spec; assert find_spec('markdown') is None"
+CMD ["--no-web"]
+
+# 默认构建保留一体部署，独立安装文档中心所需的依赖。
+FROM cpu-runtime AS bundled
+COPY asr-service/requirements-cpu.txt /app/
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m pip install -r requirements-cpu.txt && python -m pip check
+
 ARG APP_VERSION=dev
 ENV APP_VERSION=$APP_VERSION
 
@@ -29,10 +53,3 @@ COPY asr-service/ /app
 # 复制文档（/web-ui/docs 文档中心；/app 的父目录即 /，与源码仓库布局一致）
 COPY docs/ /docs/
 COPY README.md README_zh.md /
-
-# 创建模型 / 日志 / 数据（SQLite 库）挂载目录
-RUN mkdir -p /app/models /app/logs /app/data
-
-EXPOSE 8765
-
-ENTRYPOINT ["python", "-m", "app.main", "--host", "0.0.0.0", "--device", "cpu"]

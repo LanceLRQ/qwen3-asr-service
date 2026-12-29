@@ -13,6 +13,7 @@
 - [服务状态](#服务状态)
   - [健康检查 `GET /v2/health`](#健康检查)
   - [能力查询 `GET /v2/capabilities`](#能力查询)
+  - [部署策略 `GET /v2/policy`](#部署策略)
 
 ---
 
@@ -27,7 +28,7 @@ curl -H "Authorization: Bearer sk-your-key-here" http://127.0.0.1:8765/v2/tasks
 - `GET /health`、`GET /capabilities` 不要求认证（探活用）。
 - 实时转写 WebSocket 的鉴权方式见[转写 · 鉴权](transcription.md#鉴权)。
 - 说话人管理 `/v2/speakers*` **全部端点强制 Bearer 认证**（服务端未配置 `api_key` 时声纹库整体不可用），见[说话人管理](speakers.md#声纹库接口)。
-- 未配置密钥时所有接口免认证。
+- `GET /v2/policy` 沿用任务接口的鉴权规则。未配置密钥时，任务和策略接口免认证，声纹库不可用。
 
 ## 服务入口
 
@@ -35,7 +36,7 @@ curl -H "Authorization: Bearer sk-your-key-here" http://127.0.0.1:8765/v2/tasks
 GET /
 ```
 
-启用 Web UI（`--web`）时 `307` 重定向到 `/web-ui`；否则返回服务索引 JSON（指向 `health` / `capabilities`），不会空白或 404。
+主服务启用 Web UI（`--web`）并成功挂载文件页后返回 `307`，跳转到 `/web-ui`。关闭网页或入口资源缺失时返回服务索引 JSON。[独立网页宿主](../../webui.md#部署方式)只有网页路由，业务接口由同源代理转发。
 
 ```json
 {
@@ -73,6 +74,7 @@ GET /v2/health
   "capabilities": {
     "mode": "standard",
     "offline_api": true,
+    "task_history": {"paged": true, "intent": true, "policy": true},
     "word_timestamps": true,
     "speaker_labels": false,
     "speaker_identification": false,
@@ -134,6 +136,7 @@ GET /v2/capabilities
   },
   "compat": {"openai": true, "dashscope": true, "realtime": true, "realtime_partial": false,
              "realtime_protocols": ["openai", "paraformer", "qwen"]},
+  "task_history": {"paged": true, "intent": true, "policy": true},
   "word_timestamps": true,
   "speaker_labels": true,
   "speaker_identification": false,
@@ -172,6 +175,7 @@ GET /v2/capabilities
 | stream.language_hint | 实时后端是否接受语言提示。远端增量仅自动识别。提示不保证最终语种。 |
 | stream.chunk_size_tunable | 能否通过 `start.chunk_size_sec` 调整解码块长。仅 `vllm-native` 支持，范围 0.5 至 5 秒，含两端。 |
 | stream.scene_preset_tunable | 能否通过 `start.scene_preset` 调整场景预设。需整句后端启用场景识别，可选名称见 `scene_presets`。 |
+| task_history | `paged` 支持[分页与搜索](tasks.md#分页与搜索)，`intent` 支持[区分取消与删除](tasks.md#取消--删除任务)，`policy` 支持[读取部署策略](#部署策略)。各项仅在明确为 `true` 时使用。 |
 | stream.backend | `vad-offline` / `remote-qwen-streaming` / `vllm-native` |
 | stream.max_sessions | 实时会话并发上限（关闭时为 0，远端增量 demo 固定为 1） |
 | stream.partial_results | 是否产生中间结果 `partial`（vad-offline 后端为 false） |
@@ -207,3 +211,22 @@ GET /v2/capabilities
 - `can_disable` 表示调用方能否保证关闭该项。词时间和说话人可通过 `with_words=false`、`diarize=false` 省略。后者跳过 vLLM 离线的说话人 VAD，仍检查是否有人声。`with_punc=false` 只停用本地恢复，保留模型原有标点。实时端点检测与增量模式由部署决定。
 
 装配信息不会因某个片段失败而改变。本次是否有词时间和标签看各段字段，缺失原因结合[请求选项](transcription.md#提交-asr-任务)和[结果提示](tasks.md#结果结构)判断。
+
+### 部署策略
+
+先检查 `task_history.policy`。v1 和旧版 v2 未声明此能力时，保留期和自动登记策略均未知。已支持的服务即使关闭持久化也可查询。启用鉴权时提供下列请求头，否则可省略。
+
+```bash
+curl -fsS -H "Authorization: Bearer $ASR_API_KEY" http://127.0.0.1:8765/v2/policy
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `task_persistence` | 当前服务是否接入任务持久化库 |
+| `task_retention_days` | 未持久化时为 `null`，`0` 表示不自动清理，正数表示启动时按终态完成时间清理超过该天数的记录 |
+| `task_result_ttl_seconds`、`task_cleanup_interval_seconds` | 终态结果在内存中的保留秒数和清理扫描间隔秒数 |
+| `max_upload_bytes` | 单个上传文件的字节上限。代理还可能限制整个请求体 |
+| `speaker_auto_enroll`、`stream_speaker_auto_enroll` | 离线、实时声纹识别各自的自动登记开关 |
+| `speaker_store_audio` | 手动登记或追加声纹样本时是否保存音频 |
+
+对应声纹能力未装配时，相应开关返回 `null`。任务服务未就绪时返回 `503`。该接口只读，仅返回表中字段。

@@ -41,7 +41,7 @@ def isolated_create_app(tmp_path, monkeypatch):
             "SPEAKER_MIN_SEG_MS", "SPEAKER_MAX_WINDOWS",
             "ENABLE_SPEAKER_DB", "SPEAKER_DB_PATH", "SPEAKER_ID_THRESHOLD", "SPEAKER_ID_MARGIN",
             "SPEAKER_ENROLL_MIN_SEC", "SPEAKER_AUTO_ENROLL", "SPEAKER_AUTO_ENROLL_MIN_SEC",
-            "SPEAKER_STORE_AUDIO")
+            "SPEAKER_STORE_AUDIO", "STREAM_SPEAKER_AUTO_ENROLL")
     snapshot = {k: getattr(cfg, k) for k in keys}
 
     yield
@@ -114,7 +114,12 @@ def test_vllm_mode_mounts_stream_and_common(isolated_create_app, monkeypatch):
 
     # capabilities 在 v1/v2 都可用
     assert client.get("/v1/capabilities").json()["mode"] == "vllm"
-    assert client.get("/v2/capabilities").json()["mode"] == "vllm"
+    caps = client.get("/v2/capabilities").json()
+    assert caps["mode"] == "vllm"
+    assert caps["task_history"] == {"paged": True, "intent": True, "policy": True}
+    assert "task_history" not in health["capabilities"]
+    assert client.get("/v2/health").json()["capabilities"] == caps
+    assert client.get("/v2/policy").json()["stream_speaker_auto_enroll"] is None
 
     # vllm 模式现挂离线接口（与 standard 同一套契约）：/tasks 可达（非 404）
     assert client.get("/v1/tasks").status_code == 200
@@ -180,18 +185,13 @@ def test_invalid_chunk_size_rejected_by_schema_and_vllm(isolated_create_app, mon
 
 
 def test_vllm_mode_web_mounts_demo(isolated_create_app, monkeypatch):
-    """vllm + --web：挂载 Web UI，实时演示页（内置 partial 渲染）可达。"""
-    import app.config as cfg
+    """vllm + --web：根路径跳转且实时页可达。"""
     import app.main as main
     _mock_vllm_engine(monkeypatch)
-    saved_web = cfg.ENABLE_WEB
-    try:
-        app = main.create_app(_args(serve_mode="vllm", device="auto", web=True))
-        client = TestClient(app)
+    app = main.create_app(_args(serve_mode="vllm", device="auto", web=True))
+    with TestClient(app) as client:
+        assert client.get("/", follow_redirects=False).headers["location"] == "/web-ui"
         assert client.get("/web-ui/stream").status_code == 200
-        assert cfg.ENABLE_WEB is True
-    finally:
-        cfg.ENABLE_WEB = saved_web
 
 
 # ─── T09: 实时配置与启动参数 ───
@@ -627,8 +627,9 @@ def test_speaker_db_enabled_full_path(isolated_create_app, monkeypatch, tmp_path
     monkeypatch.setattr(
         "app.engines.speaker_embedding_engine.SpeakerEmbeddingEngine", _OkSpeaker)
 
-    app = main.create_app(_args(device="auto", enable_speaker=True, api_key="k",
-                                enable_speaker_db=True,
+    app = main.create_app(_args(device="auto", enable_speaker=True, api_key="k", enable_stream=True,
+                                enable_speaker_db=True, speaker_auto_enroll=False,
+                                stream_speaker_auto_enroll=True, speaker_store_audio=True,
                                 speaker_db_path=str(tmp_path / "spk.db")))
     client = TestClient(app)
     auth = {"Authorization": "Bearer k"}
@@ -636,6 +637,16 @@ def test_speaker_db_enabled_full_path(isolated_create_app, monkeypatch, tmp_path
     assert health["speaker_db_enabled"] is True
     caps = client.get("/v2/capabilities", headers=auth).json()
     assert caps["speaker_identification"] is True
+    assert caps["task_history"] == {"paged": True, "intent": True, "policy": True}
+    assert "task_history" not in client.get("/v1/capabilities").json()
+    assert client.get("/v2/policy").status_code == 401
+    policy = client.get("/v2/policy", headers=auth).json()
+    assert policy["speaker_auto_enroll"] is False
+    assert policy["stream_speaker_auto_enroll"] is True
+    assert policy["speaker_store_audio"] is True
+    for public in (health, caps):
+        assert all(key not in str(public) for key in policy)
+        assert str(tmp_path) not in str(public)
     body = client.get("/v2/speakers", headers=auth).json()
     assert body == {"total": 0, "speakers": []}          # 空库可列
 

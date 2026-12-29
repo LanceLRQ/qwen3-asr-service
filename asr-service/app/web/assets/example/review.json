@@ -1,0 +1,29 @@
+{
+  "language": "en",
+  "duration": 10.225,
+  "speakers": [
+    "A",
+    "B"
+  ],
+  "segments": [
+    {
+      "text": "Can we move the design review to Friday?",
+      "speaker": "A",
+      "start": 0.0,
+      "end": 2.72
+    },
+    {
+      "text": "Friday works. Let's meet at ten in the morning.",
+      "speaker": "B",
+      "start": 3.52,
+      "end": 6.74
+    },
+    {
+      "text": "Great. I'll send the new schedule today.",
+      "speaker": "A",
+      "start": 7.54,
+      "end": 10.225
+    }
+  ],
+  "full_text": "Can we move the design review to Friday? Friday works. Let's meet at ten in the morning. Great. I'll send the new schedule today."
+}

@@ -1,6 +1,6 @@
 """app/api/common_routes.py 测试（health / capabilities，mode-aware）。
 
-验证共性路由在 /v1、/v2 两前缀下一致，且 health 反映 service_info 的 mode/capabilities。
+验证共性路由在 /v1、/v2 两前缀下的原有字段一致，且仅 v2 声明历史扩展。
 """
 from unittest.mock import MagicMock
 
@@ -60,9 +60,11 @@ def test_health_reports_mode(make_client, prefix):
     assert body["capabilities"]["offline_api"] is True
 
 
-def test_health_v1_v2_identical(make_client):
+def test_health_v1_v2_original_fields_identical(make_client):
     client = make_client(service_info=SERVICE_INFO_STANDARD)
-    assert client.get("/v1/health").json() == client.get("/v2/health").json()
+    v2 = client.get("/v2/health").json()
+    assert v2["capabilities"].pop("task_history") == {"paged": True, "intent": True, "policy": True}
+    assert client.get("/v1/health").json() == v2
 
 
 def test_health_vllm_mode(make_client):
@@ -70,6 +72,7 @@ def test_health_vllm_mode(make_client):
     body = client.get("/v1/health").json()
     assert body["mode"] == "vllm"
     assert body["capabilities"]["offline_api"] is False
+    assert "task_history" not in client.get("/v2/capabilities").json()
     # vllm 占位：不适用字段为 null
     assert body["model_size"] is None
     assert body["asr_backend"] is None
@@ -93,9 +96,11 @@ def test_capabilities(make_client, prefix):
     assert body["stream"]["enabled"] is False
 
 
-def test_capabilities_v1_v2_identical(make_client):
+def test_capabilities_v1_v2_original_fields_identical(make_client):
     client = make_client(service_info=SERVICE_INFO_STANDARD)
-    assert client.get("/v1/capabilities").json() == client.get("/v2/capabilities").json()
+    v2 = client.get("/v2/capabilities").json()
+    assert v2.pop("task_history") == {"paged": True, "intent": True, "policy": True}
+    assert client.get("/v1/capabilities").json() == v2
 
 
 def test_capabilities_missing_returns_503(make_client):

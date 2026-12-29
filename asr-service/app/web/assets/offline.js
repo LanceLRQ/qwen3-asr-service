@@ -1,741 +1,702 @@
-/* 离线转写页（Vue 3 + Naive UI，无构建 UMD）。
- * 端点：POST /v2/asr、GET/DELETE /v2/tasks/{id}、GET /v2/tasks?history=true
- * 任务列表自适应轮询：有 pending/processing 任务 3s，全终态 30s；后台标签页暂停。
- */
-(function () {
-  'use strict';
-  const { ref, reactive, computed, watch, onMounted, onBeforeUnmount, h } = Vue;
-  const { fmtTime, fmtMs, fmtDate, fmtBytes, spkIdx, authHeaders, mountApp, makeT, locale } = window.AsrCommon;
+import './common.js'
+import { fileFeatures, fileOptions } from './capabilities.js'
+import { useTasks, active, statusText, taskNote, explain } from './tasks.js'
 
-  const M = {
-    zh: {
-      // 结果展示
-      'meta.language': '语言: {0}', 'meta.align': '对齐: {0}', 'meta.punc': '标点: {0}',
-      'meta.speakers': '说话人: {0}', 'meta.duration': '时长: {0}s',
-      'meta.on': '开启', 'meta.off': '关闭',
-      'result.segments': '分段结果', 'result.noSegments': '无分段数据',
-      'result.fullText': '完整文本', 'result.rawJson': '原始 JSON', 'result.downloadJson': '下载 JSON',
-      'spk.anonymous': '匿名说话人', 'spk.autoEnrolled': '自动登记（可在说话人管理页改名）',
-      'spk.similarity': '声纹相似度 {0}',
-      // 音频标注（派生场景 + 事件段）
-      'scene.silence': '静音', 'scene.speech': '语音', 'scene.singing': '歌唱',
-      'scene.music': '音乐', 'scene.other': '其它',
-      'result.audioEvents': '音频事件', 'result.sceneTimeline': '场景时间线',
-      'result.noEvents': '未检出音频事件',
-      // 上传
-      'upload.title': '上传音频', 'upload.hint': '点击或拖拽上传音频文件',
-      'upload.formats': 'wav / mp3 / flac / m4a / aac / ogg / wma / amr / opus',
-      'upload.identify': '声纹识别（标注真名，未知说话人自动登记）',
-      'upload.returnId': '返回声纹 ID（UUID，供客户端记忆）',
-      'upload.tagOnly': '仅标注（不转写）', 'upload.tagScene': '包含场景时间线',
-      'action.tagging': '标注中…', 'action.tag': '开始标注',
-      'scene.preset': '场景预设',
-      'preset.balanced': '均衡（人声优先）', 'preset.live': '直播（人声优先+清唱偏置）',
-      'preset.music': '音乐优先',
-      // 高级设置（可选按请求覆盖）
-      'adv.title': '高级设置（可选覆盖）',
-      'adv.hint': '留空＝用服务端默认；关闭开关＝本次不执行该步骤。',
-      'adv.output': '输出内容', 'adv.punc': '标点恢复', 'adv.words': '词级时间戳', 'adv.diarize': '说话人分离',
-      'adv.tuning': '分段与识别', 'adv.segment': '分段时长（秒）',
-      'adv.idThreshold': '识别阈值 (余弦 0–1)', 'adv.idMargin': '区分余量 (余弦 0–1)', 'adv.default': '默认',
-      'warn.ignored': '以下选项未生效或只完成了一部分：{0}',
-      // 识别动作
-      'action.recognizing': '识别中…', 'action.start': '开始识别',
-      'action.cancelling': '取消中…', 'action.cancel': '取消识别',
-      // 结果区
-      'result.title': '识别结果', 'result.failed': '识别失败',
-      'result.uploading': '上传中…', 'result.progress': '识别中 {0}%',
-      'result.empty': '上传音频并开始识别',
-      // 消息提示
-      'msg.uploadFailed': '上传失败', 'msg.recognizeFailed': '识别失败',
-      'msg.cancelled': '任务已取消', 'msg.cancelledPartial': '任务已取消，已显示部分结果',
-      'msg.taskNotFound': '任务不存在', 'msg.cancelledNoResult': '任务已取消，无结果',
-      'msg.unknownStatus': '未知任务状态: {0}', 'msg.statusEmpty': '(空)',
-      'msg.pollFailed': '轮询失败: {0}', 'msg.cancelSendFailed': '取消请求发送失败: {0}',
-      'msg.listLoadFailed': '任务列表加载失败: {0}',
-      'msg.taskExpired': '任务不存在或已过期', 'msg.loadFailed': '加载失败: {0}',
-      'msg.deleted': '已删除', 'msg.taskDeleted': '任务不存在或已被删除',
-      'msg.deleteFailed': '删除失败: {0}',
-      // 状态
-      'status.pending': '排队中', 'status.processing': '处理中', 'status.completed': '已完成',
-      'status.failed': '失败', 'status.cancelled': '已取消',
-      // 任务历史
-      'task.title': '任务历史', 'task.refresh': '刷新',
-      'filter.all': '全部',
-      'col.file': '文件 / 任务', 'col.status': '状态', 'col.progress': '进度',
-      'col.createdAt': '创建时间', 'col.actions': '操作',
-      'col.view': '查看', 'col.delete': '删除',
-      'task.deleteTitle': '删除任务记录',
-      'task.deleteConfirm': '确定删除任务 {0} 吗？进行中的任务将被取消，历史记录将被删除。',
-      'task.deletePositive': '删除', 'task.deleteNegative': '取消',
-      'task.pollNote': '列表自动刷新：进行中任务每 3 秒，空闲每 30 秒；含持久化历史记录',
-      // 任务详情弹窗
-      'viewer.title': '任务详情：{0}',
-      'viewer.taskId': '任务 ID', 'viewer.status': '状态', 'viewer.progress': '进度',
-    },
-    en: {
-      'meta.language': 'Language: {0}', 'meta.align': 'Align: {0}', 'meta.punc': 'Punctuation: {0}',
-      'meta.speakers': 'Speakers: {0}', 'meta.duration': 'Duration: {0}s',
-      'meta.on': 'on', 'meta.off': 'off',
-      'result.segments': 'Segments', 'result.noSegments': 'No segment data',
-      'result.fullText': 'Full text', 'result.rawJson': 'Raw JSON', 'result.downloadJson': 'Download JSON',
-      'spk.anonymous': 'Anonymous speaker', 'spk.autoEnrolled': 'Auto-enrolled (rename on the Speakers page)',
-      'spk.similarity': 'Voiceprint similarity {0}',
-      'scene.silence': 'Silence', 'scene.speech': 'Speech', 'scene.singing': 'Singing',
-      'scene.music': 'Music', 'scene.other': 'Other',
-      'result.audioEvents': 'Audio events', 'result.sceneTimeline': 'Scene timeline',
-      'result.noEvents': 'No audio events detected',
-      'upload.title': 'Upload audio', 'upload.hint': 'Click or drag to upload an audio file',
-      'upload.formats': 'wav / mp3 / flac / m4a / aac / ogg / wma / amr / opus',
-      'upload.identify': 'Speaker identification (label real names, auto-enroll unknowns)',
-      'upload.returnId': 'Return voiceprint ID (UUID, for the client to remember)',
-      'upload.tagOnly': 'Tag only (no transcription)', 'upload.tagScene': 'Include scene timeline',
-      'action.tagging': 'Tagging…', 'action.tag': 'Start tagging',
-      'scene.preset': 'Scene preset',
-      'preset.balanced': 'Balanced (vocal-priority)', 'preset.live': 'Live (vocal + a-cappella bias)',
-      'preset.music': 'Music-first',
-      'adv.title': 'Advanced (optional overrides)',
-      'adv.hint': 'Empty = server default; turning a switch off skips that step for this request.',
-      'adv.output': 'Output', 'adv.punc': 'Punctuation', 'adv.words': 'Word timestamps', 'adv.diarize': 'Speaker diarization',
-      'adv.tuning': 'Segment & identification', 'adv.segment': 'Segment length (s)',
-      'adv.idThreshold': 'ID threshold (cosine 0–1)', 'adv.idMargin': 'ID margin (cosine 0–1)', 'adv.default': 'default',
-      'warn.ignored': 'Unmet or partially fulfilled options: {0}',
-      'action.recognizing': 'Recognizing…', 'action.start': 'Start',
-      'action.cancelling': 'Cancelling…', 'action.cancel': 'Cancel',
-      'result.title': 'Result', 'result.failed': 'Recognition failed',
-      'result.uploading': 'Uploading…', 'result.progress': 'Recognizing {0}%',
-      'result.empty': 'Upload audio and start recognition',
-      'msg.uploadFailed': 'Upload failed', 'msg.recognizeFailed': 'Recognition failed',
-      'msg.cancelled': 'Task cancelled', 'msg.cancelledPartial': 'Task cancelled, partial result shown',
-      'msg.taskNotFound': 'Task not found', 'msg.cancelledNoResult': 'Task cancelled, no result',
-      'msg.unknownStatus': 'Unknown task status: {0}', 'msg.statusEmpty': '(empty)',
-      'msg.pollFailed': 'Polling failed: {0}', 'msg.cancelSendFailed': 'Failed to send cancel request: {0}',
-      'msg.listLoadFailed': 'Failed to load task list: {0}',
-      'msg.taskExpired': 'Task not found or expired', 'msg.loadFailed': 'Load failed: {0}',
-      'msg.deleted': 'Deleted', 'msg.taskDeleted': 'Task not found or already deleted',
-      'msg.deleteFailed': 'Delete failed: {0}',
-      'status.pending': 'Queued', 'status.processing': 'Processing', 'status.completed': 'Completed',
-      'status.failed': 'Failed', 'status.cancelled': 'Cancelled',
-      'task.title': 'Task history', 'task.refresh': 'Refresh',
-      'filter.all': 'All',
-      'col.file': 'File / Task', 'col.status': 'Status', 'col.progress': 'Progress',
-      'col.createdAt': 'Created', 'col.actions': 'Actions',
-      'col.view': 'View', 'col.delete': 'Delete',
-      'task.deleteTitle': 'Delete task record',
-      'task.deleteConfirm': 'Delete task {0}? Running tasks will be cancelled and history removed.',
-      'task.deletePositive': 'Delete', 'task.deleteNegative': 'Cancel',
-      'task.pollNote': 'Auto-refresh: 3s for running tasks, 30s when idle; includes persisted history',
-      'viewer.title': 'Task details: {0}',
-      'viewer.taskId': 'Task ID', 'viewer.status': 'Status', 'viewer.progress': 'Progress',
-    },
-  };
-  const t = makeT(M);
+const { computed, ref, reactive, watch, shallowRef, onBeforeUnmount } = Vue
+const { tr, service, ready, refreshService, loadPolicy, openKey, syncStoredKey, fmtBytes, fmtDate, fmtTime, mountApp, locale } = window.AsrCommon
 
-  // 派生场景：已知五桶给本地化标签 + 固定配色 class，未知值回退原文 + other 配色
-  const SCENE_KEYS = ['silence', 'speech', 'singing', 'music', 'other'];
-  function sceneLabel(s) { return SCENE_KEYS.includes(s) ? t('scene.' + s) : s; }
-  function sceneCls(s) { return 'scene-' + (SCENE_KEYS.includes(s) ? s : 'other'); }
-  // 各桶概率 → 多标签（降序，过滤 <10% 噪声，排除已作主标签的桶），渲染成「音乐 31% · 说话 10%」
-  function sceneTags(scores, exclude) {
-    if (!scores) return [];
-    return Object.entries(scores)
-      .filter(([k, v]) => v >= 0.10 && k !== exclude)
-      .sort((a, b) => b[1] - a[1])
-      .map(([k, v]) => ({ label: k, pct: Math.round(v * 100) }));
-  }
-  // 主场景桶的概率后缀（该桶有分即显示，含文本救回的低分歌声；非内容桶 silence/other 无分则只留标签）
-  function scenePct(scores, key) {
-    return (scores && scores[key] != null) ? ' ' + Math.round(scores[key] * 100) + '%' : '';
-  }
+const defaultSettings = () => ({
+  language: '', tagOnly: false, tagScene: true, scenePreset: '', identifySpeakers: false, returnSpeakerId: false,
+  adv: { withWords: null, diarize: null, withPunc: null, maxSegment: null, idThreshold: null, idMargin: null },
+})
 
-  const STATUS_TAG_TYPES = { pending: 'warning', processing: 'info', completed: 'success', failed: 'error', cancelled: 'default' };
-  function statusLabel(s) { const v = t('status.' + s); return v === 'status.' + s ? s : v; }
-  const POLL_ACTIVE_MS = 3000;   // 列表含进行中任务时的刷新间隔
-  const POLL_IDLE_MS = 30000;    // 全终态时的低频刷新（外部客户端新建任务也能感知）
-
-  /* 结果展示（分段时间轴 + 全文/JSON 折叠），当前任务与历史查看弹窗复用；onSeek 仅当前任务传入 */
-  const ResultView = {
-    props: { data: { type: Object, required: true }, onSeek: { type: Function, default: null } },
-    setup(props) {
-      const result = computed(() => props.data.result || {});
-      const segments = computed(() => result.value.segments || []);
-      const audioEvents = computed(() => result.value.audio_events || []);
-      const sceneTimeline = computed(() => result.value.scene_timeline || []);
-      // 转写结果至少有「分段」概念；仅当三者皆空才提示无分段（仅标注模式没有 segments 是正常的）
-      const isEmpty = computed(() => !segments.value.length && !audioEvents.value.length && !sceneTimeline.value.length);
-      const metaTags = computed(() => {
-        const r = result.value, tags = [];
-        if (r.language) tags.push(t('meta.language', r.language));
-        if (r.align_enabled != null) tags.push(t('meta.align', r.align_enabled ? t('meta.on') : t('meta.off')));
-        if (r.punc_enabled != null) tags.push(t('meta.punc', r.punc_enabled ? t('meta.on') : t('meta.off')));
-        if (r.speakers && r.speakers.length) tags.push(t('meta.speakers', r.speakers.length));
-        if (r.duration != null) tags.push(t('meta.duration', r.duration.toFixed(1)));
-        return tags;
-      });
-      const jsonText = computed(() => JSON.stringify(props.data, null, 2));
-      function downloadJson() {
-        const blob = new Blob([jsonText.value], { type: 'application/json' });
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = 'asr_result.json';
-        a.click();
-        URL.revokeObjectURL(a.href);
+mountApp({
+  setup() {
+    const tasks = useTasks()
+    const { current, submit, choose } = tasks
+    const settings = reactive(defaultSettings())
+    const srv = computed(() => fileFeatures(service.caps))
+    const options = computed(() => fileOptions(service.caps, settings))
+    const demoDialog = ref(null)
+    const exampleBusy = ref(false)
+    const exampleFailed = ref(false)
+    const license = new URL('./example/README.md', import.meta.url).href
+    const sampleAvailable = document.body.dataset.example === '1'
+    // review.wav 每 40 ms 的压缩振幅，按 review.json 三个原始片段排列。首屏无需请求音频或稿件。
+    const sampleParts = [
+      ['A', 0, 2.72, '011001crszzxzvuzsxutxvsldksisobgnnllptsnpolotsuj9l325lmmnonome211000'],
+      ['B', 3.52, 6.74, '000244ejjhhdgjjidike945dc4115bfjg54adachiid45bff8379iiifgjlkehkljkffhikllkh521100'],
+      ['A', 7.54, 10.225, '1110152enpqrpi51035looo98joosuphpttrssrd713eoh8npl37hokopppjl6211000'],
+    ].map(([speaker, start, end, peaks]) => ({
+      speaker, start, end,
+      path: Array.from(peaks, (digit, i) => {
+        const height = Math.max(1, parseInt(digit, 36))
+        return 'M' + (start * 25 + i + .5) + ',' + (36 - height) + 'v' + height * 2
+      }).join(''),
+    }))
+    const sampleLength = sampleParts.at(-1).end
+    const sampleAudio = ref(null)
+    const sampleTime = ref(0)
+    const playingSample = ref(false)
+    const listenFailed = ref(false)
+    function listen(seek) {
+      const audio = sampleAudio.value
+      if (!audio.src) {
+        audio.preload = 'metadata'
+        audio.src = new URL('./example/review.wav', import.meta.url).href
+        audio.load()
       }
-      function seek(seg) { if (props.onSeek && seg.start != null) props.onSeek(seg); }
-      function seekEvent(ev) { if (props.onSeek && ev.start_ms != null) props.onSeek({ start: ev.start_ms / 1000 }); }
-      // 声纹识别开启时 result.speakers 为映射表（含 score）；纯标签列表时为空映射
-      const spkMeta = computed(() => {
-        const map = {};
-        (result.value.speakers || []).forEach(s => { if (s && typeof s === 'object') map[s.label] = s; });
-        return map;
-      });
-      function spkTitle(seg) {
-        const m = spkMeta.value[seg.speaker];
-        const id = (m && m.speaker_id) || seg.speaker_id || null;   // 声纹库 uuid（命中/登记才有）
-        const idPart = id ? 'UUID: ' + id : '';
-        let base;
-        if (!m) base = seg.speaker_name ? '' : t('spk.anonymous');
-        else if (m.auto_enrolled) base = t('spk.autoEnrolled');
-        else base = m.score != null ? t('spk.similarity', m.score.toFixed(2)) : '';
-        return [base, idPart].filter(Boolean).join(' · ');
+      if (seek != null) {
+        audio.currentTime = sampleTime.value = seek
+        return
       }
-      return { result, segments, audioEvents, sceneTimeline, isEmpty, metaTags, jsonText, downloadJson,
-               seek, seekEvent, fmtTime, fmtMs, spkIdx, spkTitle, sceneLabel, sceneCls, sceneTags, scenePct, t };
-    },
-    template: `
-      <div>
-        <n-space v-if="metaTags.length" size="small" style="margin-bottom:14px;">
-          <n-tag v-for="t in metaTags" :key="t" size="small" :bordered="false">{{ t }}</n-tag>
-        </n-space>
-        <n-alert v-if="result.warnings && result.warnings.length" type="warning" size="small" :show-icon="true" :bordered="false" style="margin-bottom:14px;">
-          {{ t('warn.ignored', result.warnings.join(', ')) }}
-        </n-alert>
-        <template v-if="segments.length">
-          <div class="sec-title">{{ t('result.segments') }}</div>
-          <div>
-            <div v-for="(seg, i) in segments" :key="i" class="seg-row" :class="{ static: !onSeek }" @click="seek(seg)">
-              <span class="seg-time">{{ fmtTime(seg.start) }}</span>
-              <span class="seg-text"><span v-if="seg.scene" class="scene-badge" :class="sceneCls(seg.scene)" :title="sceneLabel(seg.scene)">{{ sceneLabel(seg.scene) }}{{ scenePct(seg.scene_scores, seg.scene) }}</span><span v-for="tag in sceneTags(seg.scene_scores, seg.scene)" :key="tag.label" class="scene-badge" :class="sceneCls(tag.label)" :title="sceneLabel(tag.label)">{{ sceneLabel(tag.label) }} {{ tag.pct }}%</span><span v-if="seg.speaker" class="speaker-badge" :class="'spk-' + spkIdx(seg.speaker)" :title="spkTitle(seg)">{{ seg.speaker_name || seg.speaker }}</span>{{ seg.text }}</span>
-              <span v-if="onSeek" class="seg-play"><a-icon name="play" size="14"></a-icon></span>
+      if (!audio.paused) return audio.pause()
+      listenFailed.value = false
+      audio.play().catch(error => {
+        if (error.name !== 'AbortError' && audio === sampleAudio.value) listenFailed.value = true
+      })
+    }
+    const dragging = ref(false)
+    const duration = ref(null)
+    const preset = ref('general')
+    const purposes = computed(() => [
+      ['general', tr('普通转写', 'Transcript')],
+      ['meeting', tr('会议访谈', 'Meeting or interview')],
+      ['subtitles', tr('制作字幕', 'Subtitles')],
+      ...(srv.value.tagging || settings.tagOnly ? [['events', tr('声音事件', 'Sound events')]] : []),
+    ])
+    function applyPreset(name) {
+      preset.value = name
+      Object.assign(settings, defaultSettings(), { language: settings.language })
+      settings.tagOnly = name === 'events'
+      if (name === 'meeting' && srv.value.speaker) settings.adv.diarize = true
+      if (name === 'subtitles' && srv.value.align) settings.adv.withWords = true
+    }
+    const unavailable = computed(() => preset.value === 'meeting' && !srv.value.speaker)
+    watch(() => service.caps, (_, before) => {
+      if (preset.value === 'meeting' && srv.value.speaker && !before?.speaker_labels) settings.adv.diarize = true
+      if (preset.value === 'subtitles' && srv.value.align && !before?.word_timestamps) settings.adv.withWords = true
+      if (!srv.value.align) settings.adv.withWords = null
+      if (!srv.value.speaker) settings.adv.diarize = null
+      if (!srv.value.punc) settings.adv.withPunc = null
+      if (!service.caps?.scene_presets?.includes(settings.scenePreset)) settings.scenePreset = ''
+    })
+    const language = computed(() => service.caps?.languages_auto ?
+      tr('自动检测', 'Detect automatically') : tr('服务默认', 'Service default'))
+    const differences = computed(() => Object.entries(options.value).filter(([key]) => key !== 'language').map(([key, value]) => {
+      const label = {
+        with_words: tr('词时间', 'Words'), with_punc: tr('额外标点恢复', 'Restore punctuation'),
+        diarize: tr('分人', 'Diarization'), identify_speakers: tr('声纹匹配', 'Identify'),
+        return_speaker_id: tr('声纹 ID', 'Speaker ID'), speaker_id_threshold: tr('识别阈值', 'Threshold'),
+        speaker_id_margin: tr('区分余量', 'Margin'), max_segment: tr('分段秒数', 'Segment (s)'),
+        with_scene: tr('场景时间线', 'Scenes'), scene_preset: tr('场景分类', 'Preset'),
+      }[key]
+      return label + ' ' + (typeof value !== 'boolean' ? value : value ? tr('开', 'on') : tr('关', 'off'))
+    }))
+    let sampleRequest
+    function cancelExample() {
+      sampleRequest?.abort()
+      sampleRequest = null
+      exampleBusy.value = false
+      demoDialog.value?.close()
+    }
+    async function example(preview) {
+      if (exampleBusy.value || !sampleAvailable || (!preview && (!tasks.canUpload.value || !service.caps?.offline_api))) return
+      sampleAudio.value?.pause()
+      const controller = sampleRequest = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), 15000)
+      exampleBusy.value = true
+      exampleFailed.value = false
+      try {
+        const get = async (extension, format) => {
+          const response = await fetch(new URL('./example/review.' + extension, import.meta.url), { signal: controller.signal })
+          if (!response.ok) throw new Error('Missing sample')
+          return response[format]()
+        }
+        const [blob, result] = await Promise.all([get('wav', 'blob'), preview ? get('json', 'json') : null])
+        if (controller !== sampleRequest) return
+        if (!blob.size) throw new Error('Empty sample')
+        if (!preview) demoDialog.value.close()
+        const job = choose(new File([blob], 'design-review.wav', { type: 'audio/wav' }))
+        applyPreset('general')
+        settings.language = ''
+        if (preview) {
+          job.preview = true
+          job.status = 'completed'
+          job.data = { status: 'completed', result }
+        } else {
+          submit(job, 'asr', {})
+        }
+      } catch {
+        if (controller === sampleRequest) exampleFailed.value = true
+      } finally {
+        clearTimeout(timeout)
+        if (controller === sampleRequest) {
+          sampleRequest = null
+          exampleBusy.value = false
+        }
+      }
+    }
+    const batchReport = ref(null)
+    const bundling = ref(false)
+    const exportFormat = ref('txt')
+    const selected = computed(() => tasks.batches.flatMap(batch => batch.rows.filter(job => job.selected)))
+    const pending = computed(() => tasks.batches.some(batch =>
+      batch.rows.some(job => ['draft', 'waiting', 'uploading', 'uncertain'].includes(job.status))))
+    const draftCount = computed(() => current.value?.batch?.rows.filter(job => job.status === 'draft').length || 0)
+    const showQueue = computed(() => tasks.batches.length > 1 || tasks.batches.some(batch =>
+      batch.rows.length > 1 || batch.rows.some(job => job.status === 'waiting' || job.status === 'draft' || job.path === 'audio/tag')))
+    function selectCompleted() {
+      for (const batch of tasks.batches) for (const job of batch.rows) job.selected = job.status === 'completed'
+    }
+    let bundleAttempt = 0
+    async function downloadBatch() {
+      if (bundling.value || !selected.value.length) return
+      bundling.value = true
+      batchReport.value = null
+      const version = service.credentialChange
+      const jobs = selected.value
+      const format = exportFormat.value
+      try {
+        const module = await (bundleAttempt ? import('./bundle.js?retry=' + bundleAttempt) : import('./bundle.js'))
+        if (version === service.credentialChange) batchReport.value = module.exportBatch(jobs, format, locale.value)
+      } catch {
+        bundleAttempt++
+        if (version === service.credentialChange) batchReport.value = { failed: true }
+      } finally {
+        bundling.value = false
+      }
+    }
+    const reuseSource = ref(null)
+    function reuse(job) {
+      const tag = job.path === 'audio/tag'
+      const purpose = tag ? 'events' : job.purpose || 'general'
+      settings.language = ''
+      applyPreset(purpose)
+      const opts = job.options
+      if (!opts) return
+      // 只复制当前可用的非敏感参数。阈值在重新选择匹配前不生效。
+      if (tag) settings.tagScene = opts.with_scene ?? true
+      if (!tag) {
+        settings.language = opts.language ?? ''
+        const adv = settings.adv
+        // 有快照时，字段省略代表“服务默认”，不能沿用用途预设的开启值。
+        adv.withWords = srv.value.align && (opts.with_words !== false || srv.value.omitWords) ? opts.with_words ?? null : null
+        adv.diarize = srv.value.speaker && (opts.diarize !== false || srv.value.omitSpeaker) ? opts.diarize ?? null : null
+        if (srv.value.punc) adv.withPunc = opts.with_punc ?? null
+        adv.maxSegment = opts.max_segment ?? null
+        if (srv.value.speakerDb && adv.diarize !== false) {
+          adv.idThreshold = opts.speaker_id_threshold ?? null
+          adv.idMargin = opts.speaker_id_margin ?? null
+        }
+      }
+      if ((tag ? settings.tagScene : srv.value.scene) && service.caps?.scene_presets?.includes(opts.scene_preset)) {
+        settings.scenePreset = opts.scene_preset
+      }
+    }
+    function draftOptions() {
+      const copy = { ...options.value }
+      delete copy.identify_speakers
+      delete copy.return_speaker_id
+      if (settings.adv.idThreshold != null) copy.speaker_id_threshold = settings.adv.idThreshold
+      if (settings.adv.idMargin != null) copy.speaker_id_margin = settings.adv.idMargin
+      return { purpose: preset.value, path: settings.tagOnly ? 'audio/tag' : 'asr', options: copy }
+    }
+    watch(current, (job, previous) => {
+      sampleAudio.value?.pause()
+      if (job?.batch === previous?.batch) return
+      if (previous?.batch && previous.status === 'draft') previous.batch.draft = draftOptions()
+      settings.identifySpeakers = false
+      if (job?.batch && job.status === 'draft') reuse(job.batch.draft || {})
+    }, { flush: 'sync' })
+    function retry(job) {
+      if (!canSwitch() || job.issue?.status === 401) return
+      tasks.chooseFiles([job.file])
+      reuse(job)
+    }
+    function useWithNewFile(job) {
+      reuseSource.value = job.options ? job : draftOptions()
+      picker.value.click()
+    }
+    const policyText = computed(() => {
+      const policy = service.policy
+      if (policy?.task_persistence === false) return tr('未启用持久化，重启后无法恢复。', 'In-memory only. Tasks cannot be restored after a restart.')
+      if (policy?.task_persistence !== true) return tr('当前服务的持久化和保留期未知。', 'Persistence and retention unknown.')
+      const days = policy.task_retention_days
+      return days === 0 ? tr('已持久化，启动时不自动清理。', 'Persisted. No automatic cleanup on startup.') :
+        days > 0 ? tr('已持久化，服务启动时清理超过 ' + days + ' 天的记录。', 'Persisted. Records older than ' + days + ' days are removed on startup.') :
+          tr('已持久化，保留期未知。', 'Persisted. Retention unknown.')
+    })
+
+    function home() {
+      if (!canSwitch()) return
+      current.value = null
+      dragging.value = false
+      reuse({})
+    }
+    const configuring = computed(() => !current.value || current.value.status === 'draft')
+    const canSubmit = computed(() => !unavailable.value && tasks.canUpload.value && current.value?.status === 'draft' &&
+      (settings.tagOnly ? srv.value.tagging : !!service.caps?.offline_api))
+    const toggles = computed(() => [
+      ['withWords', tr('词时间', 'Word timestamps'), srv.value.align, srv.value.omitWords],
+      ['diarize', tr('说话人分离', 'Separate speakers'), srv.value.speaker, srv.value.omitSpeaker],
+      ['withPunc', tr('额外标点恢复', 'Restore punctuation'), srv.value.punc, true],
+    ].filter(([, , available]) => available))
+    const identifyAllowed = computed(() => srv.value.speakerDb && !settings.tagOnly && settings.adv.diarize !== false)
+    watch(identifyAllowed, allowed => {
+      if (allowed) return
+      settings.identifySpeakers = false
+      settings.adv.idThreshold = settings.adv.idMargin = null
+    }, { flush: 'sync' })
+    watch(() => settings.identifySpeakers, enabled => {
+      if (enabled) return
+      settings.returnSpeakerId = false
+      settings.adv.idThreshold = settings.adv.idMargin = null
+    }, { flush: 'sync' })
+    function send() {
+      if (!canSubmit.value) return
+      tasks.enqueue(current.value, preset.value, settings.tagOnly ? 'audio/tag' : 'asr', options.value)
+      settings.identifySpeakers = false
+    }
+    const picker = ref(null)
+    const audioSrc = ref('')
+    function releaseAudio() {
+      if (audioSrc.value) URL.revokeObjectURL(audioSrc.value)
+      audioSrc.value = ''
+    }
+    function updateAudio() {
+      sampleTime.value = 0
+      playingSample.value = listenFailed.value = false
+      releaseAudio()
+      duration.value = null
+      const file = current.value?.playbackFile || current.value?.file
+      if (file) audioSrc.value = URL.createObjectURL(file)
+    }
+    watch([current, () => current.value?.playbackFile || current.value?.file], updateAudio)
+    function pick(files) {
+      dragging.value = false
+      if (exampleBusy.value) return
+      if (files?.length && canSwitch()) {
+        tasks.chooseFiles(files, !current.value ? draftOptions() : undefined)
+        if (reuseSource.value) reuse(reuseSource.value)
+      }
+      reuseSource.value = null
+      picker.value.value = ''
+    }
+    const editedJobs = new Set()
+    function dirtyChange(job, dirty) {
+      if (dirty) editedJobs.add(job.local)
+      else editedJobs.delete(job.local)
+    }
+    function canSwitch() {
+      const job = current.value
+      // 只有示例预览不进入本页文件列表。
+      if (!job?.preview || !editedJobs.has(job.local)) return true
+      if (!window.confirm(tr('离开会放弃当前示例稿的修改，仍要继续？', 'Leave and discard your example edits?'))) return false
+      editedJobs.delete(job.local)
+      return true
+    }
+    function openJob(job) {
+      if (canSwitch()) tasks.openJob(job)
+    }
+    async function deleteJob(job) {
+      await tasks.removeHistory(job, editedJobs.has(job.local))
+      if (job.status === 'not_found') editedJobs.delete(job.local)
+    }
+    const uploading = computed(() => tasks.batches.some(b => b.rows.some(j => j.status === 'uploading')) ||
+      tasks.recent.some(j => j.status === 'uploading'))
+    function confirmKeyChange(event) {
+      if (uploading.value) {
+        service.keyBlocked = !event.detail.external
+        event.preventDefault()
+        return
+      }
+      if (editedJobs.size && (event.detail.external ||
+          !window.confirm(tr('切换凭据会清除本页草稿，继续？', 'Changing credentials clears page drafts. Continue?')))) {
+        event.preventDefault()
+        return
+      }
+      if (demoDialog.value?.open) cancelExample()
+    }
+    function beforeLeave(event) {
+      if (!editedJobs.size && !pending.value) return
+      event.preventDefault()
+      event.returnValue = true
+    }
+    watch(() => service.credentialChange, () => {
+      editedJobs.clear()
+      batchReport.value = reuseSource.value = null
+      if (current.value?.status !== 'draft') reuse({})
+    })
+    window.addEventListener('asr-key-change', confirmKeyChange)
+    window.addEventListener('beforeunload', beforeLeave)
+    window.addEventListener('pagehide', cancelExample)
+    window.addEventListener('pagehide', releaseAudio)
+    window.addEventListener('pageshow', updateAudio)
+    onBeforeUnmount(() => {
+      window.removeEventListener('asr-key-change', confirmKeyChange)
+      window.removeEventListener('beforeunload', beforeLeave)
+      window.removeEventListener('pagehide', cancelExample)
+      cancelExample()
+      window.removeEventListener('pagehide', releaseAudio)
+      window.removeEventListener('pageshow', updateAudio)
+      releaseAudio()
+    })
+    const Reader = shallowRef(null)
+    const loadFailed = ref(false)
+    let readerAttempt = 0
+    async function loadReader() {
+      loadFailed.value = false
+      try {
+        const module = await (++readerAttempt === 1 ? import('./transcript.js') : import('./transcript.js?retry=' + readerAttempt))
+        Reader.value = module.default
+      } catch {
+        loadFailed.value = true
+      }
+    }
+    watch(() => current.value?.data?.result, result => {
+      if (result && !Reader.value) loadReader()
+    })
+    watch(locale, () => { document.title = tr('文件转写', 'Transcribe') + ' · Qwen3-ASR' }, { immediate: true })
+    const statuses = ['pending', 'processing', 'completed', 'failed', 'cancelled']
+    return { ...tasks, openJob, tr, service, ready, refreshService, active, statusText, taskNote, explain, statuses, openKey, syncStoredKey, uploading,
+      configuring, sampleParts, sampleLength, sampleAudio, sampleTime, playingSample, listenFailed, listen,
+      picker, pick, settings, srv, canSubmit, toggles, identifyAllowed, send, fmtBytes, fmtDate,
+      demoDialog, example, cancelExample, retry, exampleBusy, exampleFailed, sampleAvailable, license, dragging, home, duration, fmtTime,
+      preset, applyPreset, purposes, language, unavailable, differences, deleteJob, policyText, loadPolicy,
+      showQueue, pending, draftCount, reuseSource, useWithNewFile, batchReport, bundling, exportFormat, selected, selectCompleted, downloadBatch,
+      audioSrc, dirtyChange, Reader, loadReader, loadFailed }
+  },
+  template: `
+    <main class="file-page stack">
+      <div v-if="service.keyPending" class="notice spread" role="status">
+        {{ tr('其他页面已更改密钥。本页暂用原凭据，已暂停后续上传。切换前请下载校对稿。', 'Key changed elsewhere. This page keeps its original credentials and pauses new uploads. Download edits before switching.') }}
+        <button class="btn" id="sync-key" :disabled="uploading" @click="syncStoredKey(false)">{{ tr('同步密钥', 'Apply key change') }}</button>
+      </div>
+      <input type="file" id="audio-input" multiple @cancel="reuseSource = null" accept="audio/*,.amr,.wma,.opus" hidden ref="picker" @change="pick($event.target.files)">
+      <div class="spread page-title">
+        <div class="actions">
+          <button v-if="current" class="iconbtn" :aria-label="tr('返回文件转写', 'Back to files')" @click="home"><a-icon name="back" size="20"></a-icon></button>
+          <h1>{{ current?.preview ? tr('示例稿', 'Example transcript') : configuring ? tr('新建转写', 'New transcription') :
+            current.path === 'audio/tag' ? tr('声音事件', 'Sound events') : tr('转写稿', 'Transcript') }}</h1>
+        </div>
+        <div class="actions">
+          <button v-if="current" class="btn" type="button" @click="picker.click()"><a-icon name="upload"></a-icon>{{ tr('选择其他音频', 'Choose another file') }}</button>
+          <button class="btn" @click="history.open = !history.open" :aria-expanded="history.open">
+            <a-icon name="history"></a-icon>{{ tr('服务任务', 'Service tasks') }}</button>
+        </div>
+      </div>
+      <section v-if="history.open" class="task-dock">
+        <div class="stack history">
+          <form class="actions" @submit.prevent="searchHistory">
+            <select v-model="history.filter" :aria-label="tr('任务状态', 'Task status')">
+              <option value="">{{ tr('不限状态', 'All states') }}</option>
+              <option v-for="status in statuses" :value="status" :key="status">{{ statusText({ status }) }}</option>
+            </select>
+            <input id="history-query" type="search" class="field" v-model.trim="history.search" maxlength="255"
+              :aria-label="tr('文件名', 'File name')" :placeholder="paged ? tr('搜索服务历史', 'Search service history') : tr('搜索已加载文件', 'Search loaded names')">
+            <button class="btn" :disabled="history.loading">{{ tr('搜索', 'Search') }}</button>
+            <button class="btn quiet" type="button" :disabled="history.loading" @click="loadHistory">{{ tr('刷新', 'Refresh') }}</button>
+          </form>
+          <p class="note">{{ policyText }} {{ tr('这里显示当前凭据可见的共享任务。', 'Shared tasks accessible with your credentials.') }}</p>
+          <p v-if="service.policy?.task_result_ttl_seconds != null" class="note">
+            {{ tr('内存结果保留秒数', 'In-memory retention (s)') }} · {{ service.policy.task_result_ttl_seconds }}
+            {{ tr('清理间隔', 'Cleanup interval (s)') }} · {{ service.policy.task_cleanup_interval_seconds }}
+          </p>
+          <p v-if="history.issue" role="alert">{{ explain(history.issue) }}</p>
+          <p v-if="history.notice" role="status">{{ history.notice }}</p>
+          <p v-if="!history.issue && !history.loading && !rows.length">{{ tr('暂无任务', 'No tasks') }}</p>
+          <div class="spread">
+            <span v-if="!history.loading" class="note" id="history-count">{{ paged ?
+              tr('第 ' + (history.previous.length + 1) + ' 页 · ' + rows.length + ' 条', 'Page ' + (history.previous.length + 1) + ' · ' + rows.length + ' items') :
+              tr('已加载 ' + history.rows.length + ' 条，仅在已加载记录中搜索文件名', history.rows.length + ' loaded. File search covers loaded items only.') }}</span>
+            <span v-else role="status">{{ tr('正在读取…', 'Loading…') }}</span>
+            <div v-if="paged" class="actions">
+              <button id="history-prev" class="btn" :disabled="!history.previous.length || history.loading" @click="changePage(false)">{{ tr('上一页', 'Previous') }}</button>
+              <button id="history-next" class="btn" :disabled="!history.next || history.loading" @click="changePage(true)">{{ tr('下一页', 'Next') }}</button>
             </div>
           </div>
-        </template>
-        <n-empty v-else-if="isEmpty" :description="t('result.noSegments')" size="small" style="margin:12px 0;"></n-empty>
-
-        <template v-if="sceneTimeline.length">
-          <div class="sec-title" style="margin-top:18px;">{{ t('result.sceneTimeline') }}</div>
-          <div v-for="(ev, i) in sceneTimeline" :key="'sc' + i" class="event-row" :class="{ seekable: !!onSeek }" @click="seekEvent(ev)">
-            <span class="event-span">{{ fmtMs(ev.start_ms) }} – {{ fmtMs(ev.end_ms) }}</span>
-            <span class="scene-badge" :class="sceneCls(ev.label)">{{ sceneLabel(ev.label) }}</span>
-            <span v-for="tag in sceneTags(ev.scene_scores, ev.label)" :key="tag.label" class="event-conf" style="margin-left:0;">{{ sceneLabel(tag.label) }} {{ tag.pct }}%</span>
-          </div>
-        </template>
-
-        <template v-if="audioEvents.length">
-          <div class="sec-title" style="margin-top:18px;">{{ t('result.audioEvents') }}</div>
-          <div v-for="(ev, i) in audioEvents" :key="'ev' + i" class="event-row" :class="{ seekable: !!onSeek }" @click="seekEvent(ev)">
-            <span class="event-span">{{ fmtMs(ev.start_ms) }} – {{ fmtMs(ev.end_ms) }}</span>
-            <span class="seg-text">{{ ev.label }}</span>
-            <span class="event-conf">{{ ev.confidence != null ? ev.confidence.toFixed(2) : '' }}</span>
-          </div>
-        </template>
-
-        <n-collapse :default-expanded-names="['full']" style="margin-top:18px;">
-          <n-collapse-item v-if="result.full_text" :title="t('result.fullText')" name="full">
-            <div class="full-text">{{ result.full_text }}</div>
-          </n-collapse-item>
-          <n-collapse-item :title="t('result.rawJson')" name="json">
-            <template #header-extra>
-              <n-button size="tiny" tertiary @click.stop="downloadJson">{{ t('result.downloadJson') }}</n-button>
-            </template>
-            <pre class="json-pre">{{ jsonText }}</pre>
-          </n-collapse-item>
-        </n-collapse>
-      </div>`,
-  };
-
-  const AppBody = {
-    components: { 'result-view': ResultView },
-    setup() {
-      const message = naive.useMessage();
-      const dialog = naive.useDialog();
-
-      // —— 文件选择 ——
-      const audioRef = ref(null);
-      const selectedFile = ref(null);
-      const uploadFileList = ref([]);
-      const audioSrc = ref('');
-      let audioObjectURL = null;
-      function onUploadChange(payload) {
-        const list = payload.fileList;
-        const item = list.length ? list[list.length - 1] : null;
-        uploadFileList.value = item ? [item] : [];
-        if (item && item.file) {
-          selectedFile.value = item.file;
-          if (audioObjectURL) URL.revokeObjectURL(audioObjectURL);
-          audioObjectURL = URL.createObjectURL(item.file);
-          audioSrc.value = audioObjectURL;
-          resetCurrent();
-        } else {
-          selectedFile.value = null;
-          audioSrc.value = '';
-        }
-      }
-      const fileSize = computed(() => (selectedFile.value ? fmtBytes(selectedFile.value.size) : ''));
-
-      // —— 声纹识别（请求级 opt-in；capabilities 探测到 speaker_identification 才显示开关）——
-      const canIdentify = ref(false);
-      const identifySpeakers = ref(false);
-      const returnSpeakerId = ref(false);      // 段级回传声纹库 uuid（result.speakers[] 恒含 id）
-      watch(identifySpeakers, (on) => { if (!on) returnSpeakerId.value = false; });
-      // —— 高级设置门控标志（/v2/health）+ 按请求覆盖值（null=不下发，用服务端默认）——
-      const srv = reactive({ punc: false, align: false, speaker: false, speakerDb: false, tagging: false, defaults: {} });
-      // 仅标注（不转写）：勾选后改调 /v2/audio/tag 同步返回事件/场景；tagScene 控制是否带场景时间线
-      const tagOnly = ref(false);
-      const tagScene = ref(true);
-      // 场景预设（下拉）：默认随服务端生效预设，按请求下发覆盖；空列表=服务端未暴露则隐藏
-      const scenePresets = ref([]);
-      const scenePreset = ref('');
-      const scenePresetOptions = computed(() =>
-        scenePresets.value.map(p => ({ value: p, label: t('preset.' + p) === 'preset.' + p ? p : t('preset.' + p) })));
-      const adv = reactive({
-        withPunc: true, withWords: true, diarize: true,   // 降级开关：默认开，关闭才下发 false
-        maxSegment: null, idThreshold: null, idMargin: null,
-      });
-      // 关闭说话人分离时联动复位声纹识别——identify 依赖 diarize，否则会把 identify_speakers=true
-      // 与 diarize=false 一并下发，服务端静默丢弃，UI 却仍显示识别开启
-      watch(() => adv.diarize, (on) => { if (!on) identifySpeakers.value = false; });
-      // 数值框占位：有服务端默认值时直接显示该值（留空即用此值），否则显示「默认」
-      function ph(key) {
-        const d = srv.defaults[key];
-        return d != null ? String(d) : t('adv.default');
-      }
-      onMounted(async () => {
-        try {
-          const r = await fetch('/v2/capabilities');
-          if (r.ok) {
-            const c = await r.json();
-            canIdentify.value = !!c.speaker_identification;
-            srv.tagging = !!c.audio_tagging;
-            scenePresets.value = c.scene_presets || [];
-            scenePreset.value = c.scene_preset || (scenePresets.value[0] || '');
-            srv.defaults = c.defaults || {};
-          }
-        } catch (e) { /* 探测失败按不可用处理，开关保持隐藏 */ }
-        try {
-          const h = await fetch('/v2/health');
-          if (h.ok) {
-            const d = await h.json();
-            srv.punc = !!d.punc_enabled; srv.align = !!d.align_enabled;
-            srv.speaker = !!d.speaker_enabled; srv.speakerDb = !!d.speaker_db_enabled;
-          }
-        } catch (e) { /* 探测失败：高级开关保持隐藏，数值项仍可用 */ }
-      });
-
-      // —— 当前任务 ——
-      // phase: idle | submitting | running | done | error
-      const current = reactive({ taskId: null, phase: 'idle', progress: 0, error: '', data: null, cancelling: false });
-      let detailTimer = null;
-      function resetCurrent() {
-        clearTimeout(detailTimer); detailTimer = null;
-        Object.assign(current, { taskId: null, phase: 'idle', progress: 0, error: '', data: null, cancelling: false });
-      }
-      const progressPct = computed(() => Math.round((current.progress || 0) * 100));
-
-      async function submit() {
-        if (!selectedFile.value || current.phase === 'submitting' || current.phase === 'running') return;
-        resetCurrent();
-        current.phase = 'submitting';
-
-        // 仅标注：同步端点，直接拿事件/场景渲染（无任务、无轮询）
-        if (tagOnly.value) {
-          const tform = new FormData();
-          tform.append('file', selectedFile.value);
-          tform.append('with_scene', tagScene.value ? 'true' : 'false');
-          if (scenePreset.value) tform.append('scene_preset', scenePreset.value);
-          try {
-            const res = await fetch('/v2/audio/tag', { method: 'POST', body: tform, headers: authHeaders() });
-            if (!res.ok) {
-              const err = await res.json().catch(() => ({ detail: t('msg.recognizeFailed') }));
-              throw new Error(err.detail || t('msg.recognizeFailed'));
-            }
-            current.data = { result: await res.json() };
-            current.phase = 'done';
-          } catch (e) {
-            current.phase = 'error';
-            current.error = e.message;
-          }
-          return;
-        }
-
-        const form = new FormData();
-        form.append('file', selectedFile.value);
-        if (canIdentify.value && adv.diarize && identifySpeakers.value) {
-          form.append('identify_speakers', 'true');
-          if (returnSpeakerId.value) form.append('return_speaker_id', 'true');
-          if (adv.idThreshold != null) form.append('speaker_id_threshold', String(adv.idThreshold));
-          if (adv.idMargin != null) form.append('speaker_id_margin', String(adv.idMargin));
-        }
-        // 降级开关：仅在功能已加载且用户关闭时下发 false（不下发＝沿用服务端默认）
-        if (srv.punc && adv.withPunc === false) form.append('with_punc', 'false');
-        if (srv.align && adv.withWords === false) form.append('with_words', 'false');
-        if (srv.speaker && adv.diarize === false) form.append('diarize', 'false');
-        if (adv.maxSegment != null) form.append('max_segment', String(adv.maxSegment));
-        if (srv.tagging && scenePreset.value) form.append('scene_preset', scenePreset.value);
-        try {
-          const res = await fetch('/v2/asr', { method: 'POST', body: form, headers: authHeaders() });
-          if (!res.ok) {
-            const err = await res.json().catch(() => ({ detail: t('msg.uploadFailed') }));
-            throw new Error(err.detail || t('msg.uploadFailed'));
-          }
-          const data = await res.json();
-          current.taskId = data.task_id;
-          current.phase = 'running';
-          startDetailPoll(data.task_id);
-          pokeListPoll();   // 新任务入列，让列表立刻感知并切活动态轮询
-        } catch (e) {
-          current.phase = 'error';
-          current.error = e.message;
-        }
-      }
-
-      function finishPoll() { clearTimeout(detailTimer); detailTimer = null; }
-      function startDetailPoll(taskId) {
-        finishPoll();
-        // setTimeout 自重排（同列表轮询）：上次请求完成后再排下次，慢后端时不会请求堆叠
-        const tick = async () => {
-          try {
-            const res = await fetch('/v2/tasks/' + taskId, { headers: authHeaders() });
-            if (!res.ok) throw new Error('HTTP ' + res.status);
-            const data = await res.json();
-            if (data.status === 'processing' || data.status === 'pending' || data.status === 'queued') {
-              current.progress = data.progress || 0;
-              detailTimer = setTimeout(tick, 1000);
-              return;
-            }
-            if (data.status === 'completed') {
-              current.progress = 1;
-              current.phase = 'done';
-              current.data = data;
-            } else if (data.status === 'cancelled') {
-              if (data.result && data.result.segments && data.result.segments.length) {
-                current.phase = 'done';
-                current.data = data;
-                message.info(t('msg.cancelledPartial'));
-              } else {
-                current.phase = 'error';
-                current.error = data.error || t('msg.cancelled');
-              }
-            } else if (data.status === 'failed') {
-              current.phase = 'error';
-              current.error = data.error || t('msg.recognizeFailed');
-            } else if (data.status === 'not_found') {
-              current.phase = 'error';
-              current.error = t('msg.taskNotFound');
-            } else {
-              // 未知状态（如鉴权失效后的非任务响应体）也终止，避免静默无限轮询
-              current.phase = 'error';
-              current.error = t('msg.unknownStatus', data.status || t('msg.statusEmpty'));
-            }
-          } catch (e) {
-            current.phase = 'error';
-            current.error = t('msg.pollFailed', e.message);
-          }
-        };
-        detailTimer = setTimeout(tick, 1000);
-      }
-
-      async function cancelTask() {
-        if (!current.taskId || current.cancelling) return;
-        current.cancelling = true;
-        try {
-          await fetch('/v2/tasks/' + current.taskId, { method: 'DELETE', headers: authHeaders() });
-          // 取消结果（cancelled / 带部分结果）由详情轮询判定
-        } catch (e) {
-          current.cancelling = false;   // 请求没送达服务端，恢复按钮可重试
-          message.error(t('msg.cancelSendFailed', e.message));
-        }
-      }
-      function seekAudio(seg) {
-        const el = audioRef.value;
-        if (el) { el.currentTime = seg.start; el.play(); }
-      }
-
-      // —— 任务列表（历史 + 自适应自动刷新）——
-      const taskList = reactive({ open: false, rows: [], filter: '', loading: false, loaded: false });
-      let listTimer = null;
-      async function loadTaskList(notify) {
-        taskList.loading = true;
-        try {
-          const url = '/v2/tasks?history=true&limit=50' + (taskList.filter ? '&status=' + taskList.filter : '');
-          const res = await fetch(url, { headers: authHeaders() });
-          if (!res.ok) throw new Error('HTTP ' + res.status);
-          const data = await res.json();
-          taskList.rows = data.tasks || [];
-          taskList.loaded = true;
-        } catch (e) {
-          if (notify) message.error(t('msg.listLoadFailed', e.message));
-        } finally {
-          taskList.loading = false;
-        }
-      }
-      function scheduleListPoll() {
-        clearTimeout(listTimer);
-        if (!taskList.open || document.hidden) return;
-        const active = taskList.rows.some(r => r.status === 'pending' || r.status === 'processing');
-        listTimer = setTimeout(async () => {
-          await loadTaskList(false);
-          scheduleListPoll();
-        }, active ? POLL_ACTIVE_MS : POLL_IDLE_MS);
-      }
-      function pokeListPoll() {
-        if (!taskList.open) return;
-        loadTaskList(false).then(scheduleListPoll);
-      }
-      function toggleTaskList() {
-        taskList.open = !taskList.open;
-        if (taskList.open) pokeListPoll();
-        else clearTimeout(listTimer);
-      }
-      function manualRefresh() {
-        loadTaskList(true).then(scheduleListPoll);
-      }
-      watch(() => taskList.filter, () => { if (taskList.open) pokeListPoll(); });
-      function onVisibility() {
-        if (document.hidden) clearTimeout(listTimer);
-        else pokeListPoll();
-      }
-      onMounted(() => document.addEventListener('visibilitychange', onVisibility));
-      onBeforeUnmount(() => {
-        document.removeEventListener('visibilitychange', onVisibility);
-        clearTimeout(listTimer);
-        finishPoll();
-      });
-
-      const filterOptions = computed(() => [
-        { label: t('filter.all'), value: '' },
-        { label: t('status.pending'), value: 'pending' },
-        { label: t('status.processing'), value: 'processing' },
-        { label: t('status.completed'), value: 'completed' },
-        { label: t('status.failed'), value: 'failed' },
-        { label: t('status.cancelled'), value: 'cancelled' },
-      ]);
-
-      // —— 历史任务查看 / 删除 ——
-      const viewer = reactive({ show: false, loading: false, data: null, title: '' });
-      async function viewTask(row) {
-        viewer.title = row.wav_name || row.task_id;
-        viewer.data = null;
-        viewer.show = true;
-        viewer.loading = true;
-        try {
-          const res = await fetch('/v2/tasks/' + row.task_id, { headers: authHeaders() });
-          const data = await res.json();
-          if (data.status === 'not_found') {
-            viewer.show = false;
-            message.warning(t('msg.taskExpired'));
-            pokeListPoll();
-            return;
-          }
-          viewer.data = data;
-        } catch (e) {
-          viewer.show = false;
-          message.error(t('msg.loadFailed', e.message));
-        } finally {
-          viewer.loading = false;
-        }
-      }
-      function confirmDelete(row) {
-        dialog.warning({
-          title: t('task.deleteTitle'),
-          content: t('task.deleteConfirm', row.wav_name || row.task_id),
-          positiveText: t('task.deletePositive'),
-          negativeText: t('task.deleteNegative'),
-          onPositiveClick: async () => {
-            try {
-              const res = await fetch('/v2/tasks/' + row.task_id, { method: 'DELETE', headers: authHeaders() });
-              const data = await res.json();
-              if (data.status === 'deleted' || data.status === 'cancelled') {
-                message.success(data.message || t('msg.deleted'));
-              } else if (data.status === 'not_found') {
-                message.warning(t('msg.taskDeleted'));
-              } else {
-                message.info(data.message || data.status);
-              }
-            } catch (e) {
-              message.error(t('msg.deleteFailed', e.message));
-            }
-            pokeListPoll();
-          },
-        });
-      }
-
-      // 英文表头更长（Processing/Progress 等）：列宽随语言取值，避免折行
-      const wide = computed(() => locale.value === 'en');
-      const columns = computed(() => [
-        {
-          title: t('col.file'),
-          key: 'wav_name',
-          ellipsis: { tooltip: true },
-          render: row => row.wav_name || (row.task_id.substring(0, 8) + '...'),
-        },
-        {
-          title: t('col.status'), key: 'status', width: wide.value ? 116 : 100,
-          render: row => h(naive.NTag, { size: 'small', bordered: false, type: STATUS_TAG_TYPES[row.status] || 'default' },
-            { default: () => statusLabel(row.status) }),
-        },
-        {
-          title: t('col.progress'), key: 'progress', width: wide.value ? 96 : 80,
-          render: row => Math.round((row.progress || 0) * 100) + '%',
-        },
-        { title: t('col.createdAt'), key: 'created_at', width: 170, render: row => fmtDate(row.created_at) },
-        {
-          title: t('col.actions'), key: 'actions', width: 140,
-          render: row => h(naive.NSpace, { size: 'small' }, { default: () => [
-            h(naive.NButton, { size: 'tiny', tertiary: true, onClick: e => { e.stopPropagation(); viewTask(row); } }, { default: () => t('col.view') }),
-            h(naive.NButton, { size: 'tiny', tertiary: true, type: 'error', onClick: e => { e.stopPropagation(); confirmDelete(row); } }, { default: () => t('col.delete') }),
-          ] }),
-        },
-      ]);
-      const rowProps = row => ({ style: 'cursor: pointer;', onClick: () => viewTask(row) });
-
-      return {
-        uploadFileList, onUploadChange, fileSize, audioSrc, audioRef, selectedFile,
-        canIdentify, identifySpeakers, returnSpeakerId, srv, adv, ph, tagOnly, tagScene,
-        scenePreset, scenePresets, scenePresetOptions,
-        current, progressPct, submit, cancelTask, seekAudio,
-        taskList, toggleTaskList, manualRefresh, filterOptions, columns, rowProps,
-        viewer, t,
-      };
-    },
-    template: `
-      <div class="page-flex">
-        <div class="workspace">
-          <div class="side-col">
-            <n-card :bordered="false" class="panel" size="small">
-              <template #header><span class="panel-title"><a-icon name="upload" size="15"></a-icon>{{ t('upload.title') }}</span></template>
-              <!-- 不设 :max="1"：达到 max 后 n-upload 会禁用触发器导致无法换文件；
-                   替换语义由 onUploadChange 取末项实现（列表恒 ≤1） -->
-              <n-upload :file-list="uploadFileList" :default-upload="false" :show-file-list="false"
-                        accept=".wav,.mp3,.flac,.m4a,.aac,.ogg,.wma,.amr,.opus" @change="onUploadChange">
-                <n-upload-dragger>
-                  <div style="color:#14b8a6;margin-bottom:8px;"><a-icon name="upload" size="30"></a-icon></div>
-                  <n-text style="font-size:.92em;font-weight:600;">{{ t('upload.hint') }}</n-text>
-                  <n-p depth="3" style="font-size:.76em;margin:6px 0 0;">{{ t('upload.formats') }}</n-p>
-                </n-upload-dragger>
-              </n-upload>
-              <template v-if="selectedFile">
-                <div class="file-meta">
-                  <a-icon name="file" size="14"></a-icon>
-                  <span class="file-name" :title="selectedFile.name">{{ selectedFile.name }}</span>
-                  <n-tag size="tiny" :bordered="false">{{ fileSize }}</n-tag>
-                </div>
-                <audio ref="audioRef" class="audio-box" controls :src="audioSrc"></audio>
-                <n-checkbox v-if="srv.tagging" v-model:checked="tagOnly" size="small" style="margin-top:12px;">
-                  {{ t('upload.tagOnly') }}
-                </n-checkbox>
-                <n-checkbox v-if="srv.tagging && tagOnly" v-model:checked="tagScene" size="small" style="margin-top:8px;margin-left:22px;">
-                  {{ t('upload.tagScene') }}
-                </n-checkbox>
-                <div v-if="srv.tagging && scenePresetOptions.length" class="adv-field" style="margin-top:12px;">
-                  <span class="lbl">{{ t('scene.preset') }}</span>
-                  <n-select v-model:value="scenePreset" :options="scenePresetOptions" size="small" style="width:200px;"></n-select>
-                </div>
-                <n-checkbox v-if="canIdentify && !tagOnly" v-model:checked="identifySpeakers" size="small" :disabled="!adv.diarize" style="margin-top:12px;">
-                  {{ t('upload.identify') }}
-                </n-checkbox>
-                <n-checkbox v-if="canIdentify && !tagOnly && identifySpeakers" v-model:checked="returnSpeakerId" size="small" style="margin-top:8px;">
-                  {{ t('upload.returnId') }}
-                </n-checkbox>
-                <n-collapse v-if="!tagOnly" style="margin-top:12px;">
-                  <n-collapse-item :title="t('adv.title')" name="adv">
-                    <div class="adv-hint">{{ t('adv.hint') }}</div>
-                    <template v-if="srv.punc || srv.align || srv.speaker">
-                      <div class="sec-title">{{ t('adv.output') }}</div>
-                      <div v-if="srv.punc" class="adv-field"><span class="lbl">{{ t('adv.punc') }}</span><n-switch v-model:value="adv.withPunc" size="small"></n-switch></div>
-                      <div v-if="srv.align" class="adv-field"><span class="lbl">{{ t('adv.words') }}</span><n-switch v-model:value="adv.withWords" size="small"></n-switch></div>
-                      <div v-if="srv.speaker" class="adv-field"><span class="lbl">{{ t('adv.diarize') }}</span><n-switch v-model:value="adv.diarize" size="small"></n-switch></div>
-                    </template>
-                    <div class="sec-title">{{ t('adv.tuning') }}</div>
-                    <div class="adv-field"><span class="lbl">{{ t('adv.segment') }}</span><n-input-number v-model:value="adv.maxSegment" size="small" :min="1" :max="30" clearable :placeholder="ph('max_segment')" style="width:128px;"></n-input-number></div>
-                    <template v-if="srv.speakerDb">
-                      <div class="adv-field"><span class="lbl" :class="{ muted: !adv.diarize || !identifySpeakers }">{{ t('adv.idThreshold') }}</span><n-input-number v-model:value="adv.idThreshold" size="small" :min="0" :max="1" :step="0.05" clearable :disabled="!adv.diarize || !identifySpeakers" :placeholder="ph('speaker_id_threshold')" style="width:128px;"></n-input-number></div>
-                      <div class="adv-field"><span class="lbl" :class="{ muted: !adv.diarize || !identifySpeakers }">{{ t('adv.idMargin') }}</span><n-input-number v-model:value="adv.idMargin" size="small" :min="0" :max="1" :step="0.05" clearable :disabled="!adv.diarize || !identifySpeakers" :placeholder="ph('speaker_id_margin')" style="width:128px;"></n-input-number></div>
-                    </template>
-                  </n-collapse-item>
-                </n-collapse>
-                <n-button type="primary" size="large" block strong style="margin-top:14px;"
-                          :loading="current.phase === 'submitting'"
-                          :disabled="current.phase === 'submitting' || current.phase === 'running'" @click="submit">
-                  {{ current.phase === 'running' || current.phase === 'submitting'
-                       ? (tagOnly ? t('action.tagging') : t('action.recognizing'))
-                       : (tagOnly ? t('action.tag') : t('action.start')) }}
-                </n-button>
-              </template>
-            </n-card>
-          </div>
-
-          <div class="main-col">
-            <n-card :bordered="false" class="panel" content-class="panel-body" size="small">
-              <template #header><span class="panel-title"><a-icon name="doc" size="15"></a-icon>{{ t('result.title') }}</span></template>
-              <template #header-extra>
-                <n-button v-if="current.phase === 'running' || current.phase === 'submitting'" size="small" type="error" tertiary
-                          :disabled="current.cancelling || !current.taskId" @click="cancelTask">
-                  {{ current.cancelling ? t('action.cancelling') : t('action.cancel') }}
-                </n-button>
-              </template>
-              <template v-if="current.phase === 'submitting' || current.phase === 'running'">
-                <n-progress type="line" :percentage="progressPct" :height="8" :border-radius="4" :show-indicator="false" processing></n-progress>
-                <n-text depth="3" style="display:block;margin-top:8px;font-size:.84em;font-variant-numeric:tabular-nums;">
-                  {{ current.phase === 'submitting' ? t('result.uploading') : t('result.progress', progressPct) }}
-                </n-text>
-                <n-skeleton text :repeat="3" style="margin-top:18px;"></n-skeleton>
-              </template>
-              <n-alert v-else-if="current.phase === 'error'" type="error" :show-icon="true" :title="t('result.failed')">{{ current.error }}</n-alert>
-              <result-view v-else-if="current.phase === 'done' && current.data" :data="current.data" :on-seek="seekAudio"></result-view>
-              <n-empty v-else :description="t('result.empty')" style="margin:48px 0;"></n-empty>
-            </n-card>
+          <div class="history-list">
+            <div v-for="job in rows" :key="job.id" class="history-row">
+              <button class="btn task-row" :disabled="job.deleting" :aria-pressed="job === current" @click="openJob(job)">
+                <span>{{ job.name || job.id }}<small v-if="job.name">{{ job.id }}</small></span><span>{{ fmtDate(job.created) }} · {{ statusText(job) }}</span>
+              </button>
+              <button class="btn quiet delete-history" v-if="job.canDelete && !active(job)" :disabled="job.deleting" @click="deleteJob(job)">{{ tr('删除历史', 'Delete history') }}</button>
+            </div>
           </div>
         </div>
-
-        <n-card :bordered="false" class="panel dock-card" :class="{ open: taskList.open }" content-class="dock-content" size="small" style="margin-top:20px;">
-          <n-space justify="space-between" align="center">
-            <n-button text style="font-size:.95em;font-weight:600;" @click="toggleTaskList">
-              <a-icon name="list" size="15" style="margin-right:7px;color:#14b8a6;"></a-icon>{{ t('task.title') }}
-              <a-icon name="chev" size="13" :style="{ marginLeft: '7px', transition: 'transform .2s', transform: taskList.open ? 'rotate(180deg)' : 'none' }"></a-icon>
-            </n-button>
-            <n-space v-if="taskList.open" size="small" align="center">
-              <n-select v-model:value="taskList.filter" :options="filterOptions" size="small" style="width:110px;"></n-select>
-              <n-button size="small" tertiary :loading="taskList.loading" @click="manualRefresh">{{ t('task.refresh') }}</n-button>
-            </n-space>
-          </n-space>
-          <div v-if="taskList.open" class="dock-body" style="margin-top:12px;">
-            <n-data-table :columns="columns" :data="taskList.rows" :row-props="rowProps" :loading="taskList.loading && !taskList.loaded"
-                          :row-key="row => row.task_id" :scroll-x="680" size="small"></n-data-table>
-            <n-text v-if="taskList.loaded" depth="3" class="poll-note">
-              {{ t('task.pollNote') }}
-            </n-text>
-          </div>
-        </n-card>
-
-        <n-modal v-model:show="viewer.show" preset="card" :title="t('viewer.title', viewer.title)" style="max-width:760px;">
-          <n-spin :show="viewer.loading">
-            <template v-if="viewer.data">
-              <n-alert v-if="viewer.data.status === 'failed'" type="error" :show-icon="true" style="margin-bottom:10px;">{{ viewer.data.error || t('result.failed') }}</n-alert>
-              <n-alert v-else-if="viewer.data.status === 'cancelled' && !(viewer.data.result && viewer.data.result.segments && viewer.data.result.segments.length)"
-                       type="warning" :show-icon="true" style="margin-bottom:10px;">{{ viewer.data.error || t('msg.cancelledNoResult') }}</n-alert>
-              <result-view v-if="viewer.data.result" :data="viewer.data"></result-view>
-              <n-descriptions v-else :column="1" size="small" label-placement="left">
-                <n-descriptions-item :label="t('viewer.taskId')">{{ viewer.data.task_id }}</n-descriptions-item>
-                <n-descriptions-item :label="t('viewer.status')">{{ viewer.data.status }}</n-descriptions-item>
-                <n-descriptions-item :label="t('viewer.progress')">{{ Math.round((viewer.data.progress || 0) * 100) }}%</n-descriptions-item>
-              </n-descriptions>
+      </section>
+      <div class="workspace file-studio" @dragover.prevent @drop.prevent="pick($event.dataTransfer.files)">
+        <div class="main-col stack">
+          <section v-if="!current" class="welcome stack">
+            <button type="button" class="drop" :class="{ dragging }" :disabled="exampleBusy"
+              @dragover.prevent="dragging = true" @dragleave="dragging = false" @click="picker.click()">
+              <svg class="audio-mark" width="68" height="54" viewBox="0 0 68 54" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+                <rect x="8" y="9" width="32" height="40" rx="5" transform="rotate(-12 8 9)" fill="var(--paper)" stroke="var(--edge)"></rect>
+                <path d="M27 5h17l11 11v27a5 5 0 0 1-5 5H27a5 5 0 0 1-5-5V10a5 5 0 0 1 5-5Z" fill="var(--paper)"></path>
+                <path d="M44 5v9a2 2 0 0 0 2 2h9"></path>
+                <path d="M30 29v3m4-7v11m4-15v19m4-14v9m4-7v5" stroke-linecap="round" stroke-width="2.4" stroke="var(--accent)"></path>
+              </svg>
+              <strong class="drag-hint">{{ tr('把录音拖到这里', 'Drop audio files here') }}</strong>
+              <strong class="touch-hint">{{ tr('导入设备中的录音', 'Import recordings') }}</strong>
+              <span class="note">{{ tr('支持批量导入 WAV、MP3、FLAC、M4A 等格式', 'Import one or more WAV, MP3, FLAC or M4A files') }}</span>
+              <span class="btn primary"><a-icon name="upload" size="17"></a-icon>{{ tr('选择音频', 'Choose audio') }}</span>
+            </button>
+            <div class="sample-block stack">
+              <div class="spread">
+                <h2>{{ tr('示例录音', 'Sample recording') }}</h2>
+                <button id="try-example" class="btn quiet" :disabled="!sampleAvailable || exampleFailed || exampleBusy || !canUpload || !service.caps?.offline_api"
+                  @click="demoDialog.showModal()">{{ tr('用示例测试服务', 'Test with example') }}<a-icon name="arrow"></a-icon></button>
+              </div>
+              <div class="sample-row stack">
+                <div class="sample-header">
+                  <button v-if="sampleAvailable" class="iconbtn listen" :aria-label="playingSample ? tr('暂停示例', 'Pause example') : tr('试听示例', 'Play example')"
+                    :disabled="exampleBusy" @click="listen()"><a-icon :name="playingSample ? 'pause' : 'play'" size="18"></a-icon></button>
+                  <div class="sample-title">
+                    <strong>{{ tr('设计评审改期', 'Rescheduling a review') }}</strong>
+                    <p class="note">{{ tr('合成对话 · 英语 · 2 人', 'Synthetic · English · 2 voices') }}</p>
+                  </div>
+                  <span v-if="sampleAvailable" class="sample-clock">{{ fmtTime(sampleTime) }} <span>/ {{ fmtTime(sampleLength) }}</span></span>
+                </div>
+                <template v-if="sampleAvailable">
+                  <audio ref="sampleAudio" preload="none" @timeupdate="sampleTime = $event.target.currentTime"
+                    @playing="playingSample = true" @pause="playingSample = false" @error="listenFailed = true"></audio>
+                  <div class="sample-track" :style="{ '--position': sampleTime / sampleLength * 100 + '%' }">
+                    <div class="scale" aria-hidden="true">
+                      <span v-for="tick in [0,2,4,6,8,10]" :key="tick" :style="{ left: tick / sampleLength * 100 + '%' }">
+                        {{ fmtTime(tick).slice(0, 5) }}
+                      </span>
+                    </div>
+                    <svg aria-hidden="true" :viewBox="'0 0 ' + sampleLength * 25 + ' 72'" preserveAspectRatio="none">
+                      <path v-for="part in sampleParts" :key="part.start" :d="part.path" :class="'voice-' + part.speaker" stroke="currentColor" stroke-width=".66"></path>
+                    </svg>
+                    <div class="speaker-lane" aria-hidden="true">
+                      <span v-for="part in sampleParts" :key="part.start" :class="'voice-' + part.speaker"
+                        :style="{left: part.start / sampleLength * 100 + '%', width: (part.end - part.start) / sampleLength * 100 + '%'}">{{ part.speaker }}</span>
+                    </div>
+                    <input type="range" min="0" :max="sampleLength" step="0.01" :value="sampleTime" :aria-label="tr('示例播放位置', 'Example position')"
+                      :aria-valuetext="fmtTime(sampleTime)" @input="listen($event.target.valueAsNumber)">
+                  </div>
+                  <p v-if="listenFailed" role="alert" class="notice">{{ tr('无法试听，可以直接查看示例稿。', 'Playback unavailable. Open the example transcript instead.') }}</p>
+                </template>
+                <div class="spread sample-footer">
+                  <span class="note">{{ tr('本地预览，无需连接服务', 'Preview locally without a service') }}</span>
+                  <button id="preview-example" class="btn" :disabled="!sampleAvailable || exampleBusy" @click="example(true)">
+                    {{ tr('查看示例稿', 'Preview transcript') }}<a-icon name="arrow"></a-icon></button>
+                </div>
+              </div>
+              <p v-if="!sampleAvailable || exampleFailed" class="notice" role="alert">
+                {{ tr('示例暂不可用，可选择自己的文件。', 'Example unavailable. Choose your own file.') }}
+              </p>
+            </div>
+            <button v-if="exampleBusy && !demoDialog?.open" class="btn" @click="cancelExample">{{ tr('取消加载', 'Cancel loading') }}</button>
+            <dialog ref="demoDialog" @cancel="cancelExample" class="sheet" aria-labelledby="ask-title">
+              <h2 id="ask-title">{{ tr('提交示例录音？', 'Send the example?') }}</h2>
+              <p>{{ tr('合成录音将提交给本服务，可能转交上游。转写会生成一条服务任务，有访问权限的人可能看到结果。', 'This synthetic recording goes to this service and possibly its upstream. The task may be visible to others with access.') }}</p>
+              <p v-if="exampleFailed" class="notice">{{ tr('示例不可用，请选择本地文件。', 'Example unavailable. Choose a local file.') }}</p>
+              <div class="actions">
+                <button class="btn" @click="cancelExample">{{ tr('取消', 'Cancel') }}</button>
+                <button class="btn primary" :disabled="exampleBusy || exampleFailed || !canUpload || !service.caps?.offline_api" @click="example(false)">
+                  {{ tr('确认提交', 'Confirm submission') }}</button>
+              </div>
+            </dialog>
+          </section>
+          <section v-else class="result-panel stack">
+            <div class="source-file stack">
+              <div class="spread">
+                <h2 class="panel-title"><a-icon name="offline" size="19"></a-icon>{{ current.name || current.id }}</h2>
+                <div v-if="current.file" class="file-meta">
+                  {{ fmtBytes(current.file.size) }} <span v-if="duration != null">· {{ fmtTime(duration) }}</span>
+                </div>
+              </div>
+              <p v-if="current.preview" class="note">{{ tr('固定示例稿，不代表当前服务能力。', 'Fixed example. Does not represent this service’s capabilities.') }}
+                <a :href="license" target="_blank" rel="noopener">{{ tr('示例来源与许可', 'Example and license') }}</a>
+              </p>
+              <audio v-if="audioSrc && !current.data?.result" :src="audioSrc" class="audio-box" controls preload="metadata"
+                @loadedmetadata="duration = Number.isFinite($event.target.duration) ? $event.target.duration : null"></audio>
+            </div>
+            <template v-if="!configuring">
+              <div class="actions" v-if="!current.preview" role="status">
+                {{ statusText(current) }} {{ current.id }}
+                <progress v-if="active(current)" :value="current.progress" max="1"></progress>
+                <button type="button" class="btn" v-if="active(current)" :disabled="!canCancel || current.querying || current.cancelling"
+                  @click="cancel(current)">{{ tr('取消任务', 'Cancel task') }}</button>
+                <button type="button" class="btn" v-if="current.issue && current.id" @click="poll(current)">{{ tr('重新查询', 'Check again') }}</button>
+              </div>
+              <p v-if="active(current) && !canCancel" class="note">
+                {{ tr('服务未声明可安全区分取消与删除，仅能查询进度。', 'This service cannot confirm safe cancellation. You can still check progress.') }}</p>
+              <p v-if="taskNote(current)" role="alert">{{ taskNote(current) }}</p>
+              <button type="button" class="btn" v-if="current.issue?.status === 401" @click="openKey">{{ tr('更新密钥', 'Update key') }}</button>
+              <button type="button" class="btn" v-else-if="current.status === 'failed' && current.file"
+                @click="retry(current)">{{ tr('保留文件，重新设置', 'Retry with this file') }}</button>
+              <template v-if="current.id && !active(current) && current.status !== 'checking'">
+                <button type="button" class="btn" id="reuse-file" @click="useWithNewFile(current)">
+                  {{ current.options ? tr('复制可用参数并选文件', 'Copy available options to new files') : tr('用当前设置新建', 'New task with current settings') }}
+                </button>
+                <p v-if="!current.options" class="note">{{ tr('没有原始参数快照，无法精确复跑。', 'Original options are unavailable. Exact replay is not possible.') }}</p>
+              </template>
+              <template v-if="current.data?.result">
+                <component v-if="Reader" :is="Reader" :key="current.local" :job="current" :src="audioSrc"
+                  @associate="current.playbackFile = $event" @dirty="dirtyChange"></component>
+                <button v-else-if="loadFailed" class="btn" @click="loadReader">{{ tr('重试加载稿件', 'Reload reader') }}</button>
+              </template>
             </template>
-            <div v-else style="min-height:80px;"></div>
-          </n-spin>
-        </n-modal>
-      </div>`,
-  };
-
-  mountApp(AppBody);
-})();
+          </section>
+          <section v-if="showQueue" class="panel batch-panel stack">
+            <div class="spread">
+              <h2>{{ tr('本页文件', 'Files on this page') }}</h2>
+              <div v-if="batches.some(b => b.rows.some(j => j.status === 'completed'))" class="actions">
+                <button class="btn quiet" @click="selectCompleted">{{ tr('选中成功项', 'Select completed') }}</button>
+                <select class="field" v-model="exportFormat" :aria-label="tr('原稿格式', 'Original format')">
+                  <option v-for="format in ['txt','srt','vtt','json']" :key="format" :value="format">{{ format.toUpperCase() }}</option>
+                </select>
+                <button id="batch-export" class="btn" :disabled="bundling || !selected.length" @click="downloadBatch">
+                  {{ tr('打包原稿', 'Export originals') }} · {{ selected.length }}
+                </button>
+              </div>
+            </div>
+            <div v-for="batch in batches" :key="batch.rows[0].local" class="batch">
+              <div v-if="batch.rows.some(j => j.status === 'waiting')" class="spread">
+                <span class="note">{{ batch.reason === 'uncertain' ? tr('请先核对服务任务。', 'Check service tasks first.') :
+                  batch.paused ? tr('后续上传已暂停。', 'Remaining uploads paused.') : tr('正在逐项提交。', 'Sending one file at a time.') }}</span>
+                <button v-if="batch.paused" class="btn resume" :disabled="batch.running || !canUpload" @click="runBatch(batch)">
+                  {{ tr('继续后续上传', 'Resume remaining uploads') }}</button>
+                <button v-else class="btn pause" @click="batch.paused = true">{{ tr('暂停后续上传', 'Pause remaining uploads') }}</button>
+              </div>
+              <div class="batch-row" v-for="job in batch.rows" :key="job.local" :data-local="job.local">
+                <input v-if="job.status === 'completed'" type="checkbox" v-model="job.selected" :aria-label="tr('导出 ', 'Export ') + job.name + ' #' + job.local">
+                <button class="btn file-row" :aria-pressed="job === current" @click="openJob(job)">
+                  <span>#{{ job.local }} · {{ job.name }}<small v-if="job.id">{{ job.id }}</small></span><span>{{ statusText(job) }}</span>
+                </button>
+                <button v-if="['draft','waiting'].includes(job.status)" class="btn quiet remove" @click="remove(job)">{{ tr('移除', 'Remove') }}</button>
+                <button v-else-if="active(job)" class="btn quiet" :disabled="!canCancel || job.querying || job.cancelling" @click="cancel(job)">{{ tr('取消', 'Cancel') }}</button>
+                <button v-else-if="job.status === 'failed' && job.issue?.status !== 401" class="btn retry" @click="retry(job)">{{ tr('重新设置', 'Set up retry') }}</button>
+                <p v-if="job.issue && job !== current" class="note">{{ taskNote(job) }}</p>
+              </div>
+            </div>
+            <p v-if="pending" class="note">{{ tr('未上传文件只保留在本页，刷新后需要重新选择。', 'Unsubmitted files must be selected again after reloading.') }}</p>
+            <div v-if="batchReport" role="status" id="batch-report">
+              <p v-if="batchReport.failed">{{ tr('打包失败，请减少所选文件或重试。', 'Packaging failed. Select fewer files or try again.') }}</p>
+              <template v-else>
+                <p>{{ tr('已打包', 'Packed') }} {{ batchReport.count }} · {{ tr('未导出', 'Skipped') }} {{ batchReport.skipped.length }}</p>
+                <p v-for="[name, reason] in batchReport.skipped" :key="name">{{ name }} · {{ reason }}</p>
+              </template>
+            </div>
+          </section>
+        </div>
+        <aside v-if="configuring" class="side-col">
+          <form class="file-options" @submit.prevent="send" @invalid.capture="$event.target.closest('details')?.setAttribute('open', '')">
+            <div class="spread">
+              <h2 class="panel-title"><a-icon name="sliders" size="18"></a-icon>{{ tr('转写设置', 'Settings') }}</h2>
+              <button class="btn quiet" type="button" @click="settings.language = ''; applyPreset('general')">
+                <a-icon name="refresh" size="14"></a-icon>{{ tr('重置', 'Reset') }}
+              </button>
+            </div>
+            <label class="adv-field">{{ tr('用途', 'Purpose') }}
+              <select id="purpose" :value="preset" @change="applyPreset($event.target.value)">
+                <option v-for="[key, label] in purposes" :key="key" :value="key">{{ label }}</option>
+              </select>
+            </label>
+            <p v-if="settings.tagOnly && !srv.tagging" class="notice" role="alert">{{ tr('声音事件不可用，请选择其他用途。', 'Sound events are unavailable. Choose another purpose.') }}</p>
+            <div v-if="unavailable" class="notice">
+              {{ tr('当前服务未提供说话人分离。', 'Speaker separation is unavailable.') }}
+              <button type="button" class="btn quiet" @click="applyPreset('general')">{{ tr('改为普通转写', 'Use transcript') }}</button>
+            </div>
+            <p v-if="preset === 'subtitles' && !srv.align" class="note">{{ tr('当前可按句制作字幕。', 'Use sentence timing for subtitles.') }}</p>
+            <label v-if="!settings.tagOnly" class="adv-field">{{ tr('语种提示', 'Language') }}
+              <input v-model.trim="settings.language" list="languages" name="language" maxlength="64" :placeholder="language" autocomplete="off">
+              <datalist id="languages">
+                <option value="zh">{{ tr('中文', 'Chinese') }}</option><option value="en">{{ tr('英语', 'English') }}</option>
+                <option value="ja">{{ tr('日语', 'Japanese') }}</option><option value="ko">{{ tr('韩语', 'Korean') }}</option>
+                <option value="fr">{{ tr('法语', 'French') }}</option><option value="de">{{ tr('德语', 'German') }}</option>
+              </datalist>
+            </label>
+            <p v-if="ready && service.caps && !service.caps.offline_api && !settings.tagOnly" class="notice">
+              {{ tr('当前服务未提供文件转写。', 'File transcription is unavailable.') }}
+              <a v-if="service.caps.stream?.enabled" href="/web-ui/stream">{{ tr('转到实时转写', 'Try live transcription') }}</a>
+            </p>
+            <label v-if="settings.tagOnly"><input type="checkbox" v-model="settings.tagScene"> {{ tr('包含场景时间线', 'Include scene timeline') }}</label>
+            <div v-if="!settings.tagOnly" class="segment-control">
+              <label class="spread" for="segment-length">{{ tr('分段时长（秒）', 'Segment length (s)') }}
+                <input type="number" id="segment-length" name="max_segment" min="1" max="30" step="1"
+                  :placeholder="srv.defaults.max_segment ?? tr('默认', 'Default')" :value="settings.adv.maxSegment"
+                  @input="settings.adv.maxSegment = $event.target.value ? $event.target.valueAsNumber : null">
+              </label>
+              <input type="range" min="1" max="30" step="1" :aria-label="tr('调节分段时长', 'Set segment length')"
+                :aria-valuetext="settings.adv.maxSegment == null ? tr('服务默认', 'Service default') : settings.adv.maxSegment + ' s'"
+                :class="{ unset: settings.adv.maxSegment == null && srv.defaults.max_segment == null }"
+                :value="settings.adv.maxSegment ?? srv.defaults.max_segment ?? 1" @input="settings.adv.maxSegment = $event.target.valueAsNumber"
+                @click="settings.adv.maxSegment = $event.target.valueAsNumber">
+              <div class="spread note"><span>1 s</span><button type="button" @click="settings.adv.maxSegment = null">
+                {{ tr('服务默认', 'Service default') }}{{ srv.defaults.max_segment != null ? ' · ' + srv.defaults.max_segment + ' s' : '' }}
+              </button><span>30 s</span></div>
+            </div>
+            <details id="advanced" v-if="!settings.tagOnly || (settings.tagScene && service.caps?.scene_presets?.length)">
+              <summary>{{ tr('高级设置', 'Advanced settings') }}</summary>
+              <template v-if="!settings.tagOnly">
+                <label v-for="[key, label, , canDisable] in toggles" :key="key" class="adv-field">
+                  {{ label }}
+                  <select v-model="settings.adv[key]" :name="key">
+                    <option :value="null">{{ tr('服务默认', 'Default') }}</option>
+                    <option :value="true">{{ tr('开启', 'On') }}</option>
+                    <option v-if="canDisable" :value="false">{{ tr('关闭', 'Off') }}</option>
+                  </select>
+                </label>
+                <p v-if="!service.caps" class="note">{{ tr('连接后可按服务能力设置词时间、说话人分离和标点。', 'Connect to see available timestamps, speaker and punctuation settings.') }}</p>
+                <p v-else-if="!srv.canStrip" class="note">{{ srv.nativePunc === true ? tr('保留原生标点', 'Native punctuation stays') :
+                  srv.nativePunc == null ? tr('原生标点未确认', 'Native punctuation unknown') : tr('未提供标点恢复', 'No punctuation restoration') }}</p>
+                <label v-if="current && identifyAllowed"><input type="checkbox" id="identify-speakers" v-model="settings.identifySpeakers">
+                  {{ tr('匹配声纹库，可能自动登记', 'Match voiceprints. May auto-enroll.') }}</label>
+                <template v-if="settings.identifySpeakers">
+                  <p class="note">{{ service.policy?.speaker_auto_enroll === true ?
+                    tr('服务开启了自动登记。', 'Automatic enrollment is on.') : service.policy?.speaker_auto_enroll === false ?
+                    tr('服务已关闭自动登记。', 'Automatic enrollment is off.') :
+                    tr('策略未知，匹配可能生成持久声纹记录。', 'Policy unknown. Matching may create persistent voiceprints.') }}</p>
+                  <label><input type="checkbox" id="speaker-id" v-model="settings.returnSpeakerId"> {{ tr('返回声纹 ID', 'Return voiceprint IDs') }}</label>
+                  <label class="adv-field">{{ tr('识别阈值', 'ID threshold') }} (0–1)
+                    <input type="number" min="0" max="1" step="any" name="speaker_id_threshold" :placeholder="srv.defaults.speaker_id_threshold"
+                      :value="settings.adv.idThreshold" @input="settings.adv.idThreshold = $event.target.value ? $event.target.valueAsNumber : null">
+                  </label>
+                  <label class="adv-field">{{ tr('区分余量', 'ID margin') }} (0–1)
+                    <input type="number" min="0" max="1" step="any" name="speaker_id_margin" :placeholder="srv.defaults.speaker_id_margin"
+                      :value="settings.adv.idMargin" @input="settings.adv.idMargin = $event.target.value ? $event.target.valueAsNumber : null">
+                  </label>
+                </template>
+              </template>
+              <label v-if="(settings.tagOnly ? settings.tagScene : srv.scene) && service.caps?.scene_presets?.length" class="adv-field">
+                {{ tr('场景分类预设', 'Scene preset') }}
+                <select v-model="settings.scenePreset">
+                  <option value="">{{ tr('服务默认', 'Default') }}</option>
+                  <option v-for="preset in service.caps.scene_presets" :key="preset">{{ preset }}</option>
+                </select>
+              </label>
+            </details>
+            <p v-if="differences.length" class="note">{{ tr('本次指定', 'Overrides') }} · {{ differences.join(' · ') }}</p>
+            <p v-if="!current" class="note">{{ tr('选择文件后可先试听，点击开始才会上传。', 'Preview files locally. Upload starts only when you submit.') }}</p>
+            <p v-else-if="settings.tagOnly" class="note">{{ tr('发送至本服务，仅标注声音事件，不生成转写任务。', 'Sent to this service for sound events only. No transcript or task.') }}</p>
+            <p v-else class="note">{{ tr('提交后音频将发送给本服务，可能转交上游识别并在服务任务中留存结果。', 'This service may forward audio upstream and retain the task result.') }}</p>
+            <details v-if="service.caps?.task_history?.policy" @toggle="$event.target.open && loadPolicy()">
+              <summary>{{ tr('上传与留存策略', 'Upload and retention') }}</summary>
+              <p class="note">{{ policyText }}</p>
+              <p v-if="service.policy?.max_upload_bytes != null" class="note">
+                {{ tr('上传上限', 'Upload limit') }} · {{ fmtBytes(service.policy.max_upload_bytes) }}</p>
+              <button v-if="service.policyFailed" type="button" class="btn" @click="loadPolicy">{{ tr('重试读取', 'Retry') }}</button>
+            </details>
+            <p v-if="draftCount > 1" class="note">{{ tr('本批 ' + draftCount + ' 个文件共用以上设置，逐个上传。', 'These settings apply to all ' + draftCount + ' files. Uploads are sequential.') }}</p>
+            <div class="submit-bar">
+              <div v-if="!service.checking && (!ready || !service.caps)" class="spread reconnect" role="status">
+                <span>{{ tr('服务未连接', 'Service offline') }}</span>
+                <button class="btn quiet" type="button" @click="refreshService"><a-icon name="refresh" size="14"></a-icon>{{ tr('重新检查', 'Check again') }}</button>
+              </div>
+              <button class="btn primary" id="submit-file" :disabled="!canSubmit">{{ settings.tagOnly ? tr('开始标注', 'Tag audio') : tr('开始转写', 'Transcribe') }}{{ draftCount > 1 ? ' · ' + draftCount : '' }} <a-icon name="arrow"></a-icon></button>
+            </div>
+          </form>
+        </aside>
+      </div>
+      <div v-if="recent.length" class="recent">
+        <strong>{{ tr('本标签页', 'This tab') }}</strong>
+        <button v-for="job in recent" :key="job.local" class="btn" :aria-pressed="job === current" @click="openJob(job)">
+          {{ job.name || job.id }} · {{ statusText(job) }}</button>
+      </div>
+    </main>`,
+})

@@ -78,9 +78,9 @@ def make_client(tmp_path, monkeypatch):
         if include_common:
             common_routes.init_common(service_info)
             app.include_router(common_routes.build_common_router("/v1"))
-            app.include_router(common_routes.build_common_router("/v2"))
+            app.include_router(common_routes.build_common_router("/v2", task_history=include_offline))
         if include_offline:
-            routes.init_routes(task_manager, task_store)
+            routes.init_routes(task_manager, task_store, capabilities=(service_info or {}).get("capabilities"))
             app.include_router(routes.build_offline_router("/v1", include_deprecated=True))
             app.include_router(routes.build_offline_router("/v2"))
         return TestClient(app)

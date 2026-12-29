@@ -1,0 +1,33 @@
+import json
+import os
+from pathlib import Path
+import time
+from urllib.parse import quote
+
+import httpx
+
+base = os.getenv("ASR_URL", "http://127.0.0.1:8765").rstrip("/")
+key = os.getenv("ASR_API_KEY")
+headers = {"Authorization": "Bearer " + key} if key else {}
+path = Path(os.getenv("ASR_AUDIO", "audio.wav"))
+route = "asr"
+options = json.loads("{}")
+
+with httpx.Client(base_url=base, headers=headers, timeout=310, trust_env=False) as client:
+    with path.open("rb") as audio:
+        reply = client.post("/v2/" + route, files={"file": audio}, data=options)
+    if reply.status_code == 401:
+        raise SystemExit("Check ASR_API_KEY")
+    data = reply.raise_for_status().json()
+    # Poll task
+    task = quote(data["task_id"], safe="")
+    while True:
+        data = client.get("/v2/tasks/" + task).raise_for_status().json()
+        if data["status"] not in ("pending", "processing"):
+            break
+        time.sleep(1)
+    if data["status"] != "completed":
+        raise SystemExit(data["status"])
+    data = data["result"]
+    # Print result
+    print(json.dumps(data, ensure_ascii=False, indent=2))

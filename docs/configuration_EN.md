@@ -48,7 +48,7 @@ All parameters are passed through `bash start.sh <args>`. Config-file key = long
 |-----------|--------|---------|-------------|
 | `--host` | IP address | `127.0.0.1` | Listen address, `0.0.0.0` for LAN access |
 | `--port` | Port number | `8765` | Listen port |
-| `--web` / `--no-web` | - | Disabled | Web UI (`/web-ui` offline demo, `/web-ui/stream` real-time test page, `/web-ui/docs` documentation center) |
+| `--web` / `--no-web` | - | Disabled | Mount the [UI](webui_EN.md#deployment) on the main service. Standard example `web: true`, remote example `web: false`. CLI flags override these settings independently of realtime and the standalone host |
 | `--api-key` | String | None | API key; enables Bearer Token auth (overrides the `ASR_API_KEY` env var) |
 | `--max-segment` | Seconds | `5` | Max VAD segment merge duration |
 | `--asr-batch-size` | Number | `32` | Chunks per offline inference batch (Qwen3 `max_inference_batch_size`); also affects CPU/OpenVINO batching, must be a positive integer, lower it if VRAM is tight |
@@ -246,7 +246,7 @@ enable_task_store: true
 
 - **Queryable results, no resume**: tasks left unfinished (`pending` / `processing`) at the previous shutdown are marked `failed` (`error: "service restarted"`) on restart; they are not re-run automatically.
 - **Retention cleanup runs at startup only**: terminal records older than `task_retention_days` are deleted and space is reclaimed.
-- Query and deletion endpoints for historical tasks: see [API reference · How Task Persistence Affects the API](api/v2/tasks_EN.md#how-task-persistence-affects-the-api).
+- The UI reads effective retention from [deployment policy](api/v2/basics_EN.md#deployment-policy). For history, see [pagination and search](api/v2/tasks_EN.md#pagination-and-search) and [cancellation and deletion](api/v2/tasks_EN.md#cancel--delete-task).
 - Only text results and metadata are stored — **no original audio is retained**; persistence write failures are logged as warnings and never affect task execution.
 - Deleting `data/tasks.db` = clearing history without affecting functionality. For stricter content-retention requirements, lower `task_retention_days` or turn the switch off.
 
@@ -266,7 +266,7 @@ api_key: "sk-your-key"
 - **Diarization**: anonymous labels `A`/`B`/`C`… scoped to a single file/session; the same person is not guaranteed the same label across tasks; any failure along the way only drops the label, transcription is unaffected.
 - **Voiceprint-database degradation matrix**: if any of the following conditions is not met, the module automatically degrades and disables itself (ERROR log + `/v2/speakers*` returns 503, while the service still starts normally): ① `enable_speaker` is on and the engine loads successfully; ② `api_key` is non-empty; ③ the database is created successfully. When stored templates do not match the current engine's `model_tag`, only enrollment/identification is disabled while viewing and deletion are retained (right to be forgotten).
 - **Data is never auto-cleaned**: `speakers.db` has no TTL (unlike tasks.db's 7-day cleanup) — voiceprints are a long-term accumulating asset, and identification gets more accurate the more they are used; the only way to delete is `DELETE /v2/speakers/{id}` (hard delete + physical reclamation) or deleting the database file.
-- **Auto-enrollment**: during offline transcription with `identify_speakers` enabled, speakers that miss the database and have sufficient speech (default ≥10s) are auto-enrolled as `说话人_NN` (Chinese for "Speaker_NN"); after renaming via `/web-ui/speakers` or `PATCH /v2/speakers/{id}`, subsequent transcriptions display the real name directly; the real-time path does not auto-enroll (online clustering drift easily causes duplicate records); matched speakers never get templates auto-appended either (to prevent sample poisoning) — add samples manually via `POST /v2/speakers/{id}/templates`.
+- **Auto-enrollment**. With `identify_speakers` and `speaker_auto_enroll` enabled for files, an unmatched speaker with sufficient speech (default ≥10s) is registered as `说话人_NN`. Realtime uses a separate `stream_speaker_auto_enroll` switch, off by default. Check the [deployment policy](api/v2/basics_EN.md#deployment-policy) before matching. Renaming in `/web-ui/speakers` or via `PATCH /v2/speakers/{id}` affects future transcriptions. To add samples to a matched speaker, use the management page or `POST /v2/speakers/{id}/templates`.
 - **Compliance**: the enrollment endpoint enforces `consent=true` as double-insurance (endpoint + database constraint); enabling auto-enrollment means the deployer declares data-subject consent has been obtained; audio is not retained by default; the audit log is persisted alongside the database. **Backup = copy the single `data/speakers.db` file** (recommend including it in your regular backup plan); deleting the database completely erases all voiceprint data.
 
 ## vLLM Native Streaming Mode

@@ -264,8 +264,11 @@ INFO: Uvicorn running on http://<host>:<port>
 ```
 
 ```bash
-curl http://127.0.0.1:8765/v2/health   # 返回 {"status":"ready","mode":"vllm",...} 即就绪
+curl -fsS http://127.0.0.1:8766/v2/health   # 上述 vLLM Compose 的宿主端口
+# curl -fsS http://127.0.0.1:8765/v2/health   # 直接启动、使用默认端口时改用此命令
 ```
+
+同时确认 `status` 为 `ready`、`mode` 为 `vllm`。若 standard 也在运行，检查 8765 可能得到另一个服务的就绪响应。
 
 > 模型加载（torch.compile + 权重）约需数十秒，请等到上述 `Uvicorn running` 再判断，勿在加载途中误判失败。本地（非容器）`Ctrl+C` 退出后，若 `nvidia-smi` 显存未回落，说明 `EngineCore` 子进程残留，执行 `pkill -KILL -f EngineCore` 清理即可（容器部署由 PID 1 自动收割，无需手动处理）。
 
@@ -350,20 +353,13 @@ CPU 模式使用的 OpenVINO 模型：
 
 ## Web UI
 
-启动时开启 `--web`（example 生成的配置中默认开启）即可使用浏览器界面，访问 `http://<host>:<port>/web-ui`：
+| 部署方式 | 启动与访问 |
+| --- | --- |
+| [仅 API](webui.md#仅-api) | `--no-web` 关闭网页。CPU 镜像的 `--target api` 还可省去网页文件和 Markdown |
+| [一体部署](webui.md#一体部署) | `--web` 或 `web: true`。打开 `http://<host>:<port>/web-ui` |
+| [独立网页](webui.md#独立网页) | 用 `requirements-web.txt` 或 `docker/Dockerfile.web` 启动网页宿主，通过[同源代理](webui.md#同源代理)连接现有服务，支持[单独升级与回退](webui.md#升级与回退) |
 
-- 拖拽或点击上传音频文件
-- 实时显示识别进度，识别中可一键取消
-- 分段结果展示，点击片段可跳转播放对应音频位置
-- 完整文本展示、原始 JSON 数据查看和下载
-- **任务列表自动刷新**：进行中任务每 3 秒、空闲每 30 秒自动更新（后台标签页暂停）；含持久化历史任务的查看与删除
-- 暗色主题：跟随系统，支持手动切换
-
-界面基于 Vue 3 + Naive UI 构建（库文件随仓库分发，**无需 node/npm，无构建步骤**，clone 即用，离线可用）。
-
-配合 `--enable-stream` 启动时，`/web-ui/stream` 提供实时转写测试页（麦克风采集 / 音频文件模拟推流，可查看协议日志与诊断指标）。文件模拟推流的 ffmpeg-wasm 转码器需外网加载，失败时自动回退浏览器原生解码。
-
-`/web-ui/docs` 是内置文档中心，离线渲染本仓库全部使用文档（部署 / 配置 / API / 架构，中英双语），无外网也可查阅。
+Vue 3、Naive UI 和样例随包提供，运行时无需 Node.js。可在 `/web-ui` [预览、提交和校对](webui.md#第一次转写)，在 `/web-ui/stream` 录音或模拟推流，在 `/web-ui/speakers` 管理声纹，在 `/web-ui/docs` 离线查看中英文帮助。只有选用增强解码才从公网下载 ffmpeg-wasm。
 
 > 服务还自带 Swagger UI 交互式接口调试页，地址 `http://<host>:<port>/docs`（FastAPI 自动生成，不受 `--web` 开关控制）。注意：该链接仅在服务运行时有效（在 GitHub 上浏览本文档时无法跳转），且其页面静态资源从公网 CDN 加载，离线环境下无法显示。
 

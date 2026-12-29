@@ -40,6 +40,7 @@ def test_v2_offline_route_inventory_excludes_deprecated():
         ("POST", "/v2/asr"),
         ("POST", "/v2/asr/sync"),
         ("POST", "/v2/audio/tag"),
+        ("GET", "/v2/policy"),
         ("GET", "/v2/tasks"),
         ("GET", "/v2/tasks/{task_id}"),
         ("DELETE", "/v2/tasks/{task_id}"),

@@ -15,6 +15,7 @@ curl -fsS "$base/tasks/$task_id"  # Poll and read result once completed.
 ## Table of Contents
 
 - [List Tasks `GET /v2/tasks`](#list-tasks)
+  - [Pagination and search](#pagination-and-search)
 - [Get Task Detail `GET /v2/tasks/{task_id}`](#get-task-detail)
   - [Result Structure](#result-structure)
 - [Cancel / Delete Task `DELETE /v2/tasks/{task_id}`](#cancel--delete-task)
@@ -43,7 +44,7 @@ curl "http://127.0.0.1:8765/v2/tasks?history=true&limit=20"
 |-----------|------|---------|-------------|
 | status | string | null | Filter: `pending` / `processing` / `completed` / `failed` / `cancelled` |
 | history | bool | false | Merge historical tasks from the persistence store (no effect when `enable_task_store` is off) |
-| limit | int | 50 | Max items returned when `history=true` |
+| limit | int | 50 | Ordinary queries apply this only with `history=true` and persistence enabled. Paged queries always apply it |
 
 Response (sorted by creation time, descending; results not included):
 
@@ -74,6 +75,27 @@ Response (sorted by creation time, descending; results not included):
   ]
 }
 ```
+
+### Pagination and search
+
+Check for `task_history.paged=true` in [capabilities](basics_EN.md#capabilities). Requesting `paged=true` or supplying either `cursor` or `filename` enables pagination. Other requests retain the response and `limit` behavior above.
+
+```bash
+base=http://127.0.0.1:8765/v2
+page=$(curl -fsSG "$base/tasks" -d history=true -d paged=true -d limit=50 \
+  -d status=completed --data-urlencode 'filename=meeting')
+printf '%s\n' "$page"
+cursor=$(printf '%s' "$page" | jq -r '.next_cursor // empty')
+if [ -n "$cursor" ]; then
+  curl -fsSG "$base/tasks" -d history=true -d paged=true -d limit=50 \
+    -d status=completed --data-urlencode 'filename=meeting' --data-urlencode "cursor=$cursor"
+fi
+```
+
+- `history=true` merges memory and stored records. The in-memory version wins for duplicate IDs. With persistence disabled, pagination still covers in-memory tasks. The service filters by status and name before sorting by `created_at`, then `task_id`, both descending. `filename` matches a literal substring of `wav_name` with Unicode case folding. It treats `%` and `_` literally.
+- `total` counts items on this page. Pass the opaque `next_cursor` string unchanged as the URL-encoded `cursor` on the next request. A value of `null` marks the last page. Start over when changing filters.
+- Each task adds `can_delete`. It is `true` only for a terminal record with a completion time that exists solely in the persistent store. The service checks again at deletion.
+- **Only paged queries** require `limit` between 1 and 500 inclusive. An invalid limit or cursor returns `422`. A history store read failure returns `503`. Retry later.
 
 ## Get Task Detail
 
@@ -114,6 +136,7 @@ Response (completed):
 
 - Task status flow: `pending` → `processing` → `completed` / `failed` / `cancelled`.
 - For unknown tasks, the endpoint returns 200 with `status` set to `not_found`.
+- If the task is absent from memory and the history store is temporarily unavailable, the endpoint returns `503`. Keep the task ID and retry the same GET request later to avoid submitting the audio twice.
 - With task persistence enabled, historical tasks (expired from memory or from before a restart) are served from the persistence store (including `result`).
 
 ### Result Structure
@@ -160,18 +183,26 @@ With audio tagging enabled (`--enable-audio-tagging`), `result` gains the follow
 DELETE /v2/tasks/{task_id}
 ```
 
-Run this only to cancel the example task while pending or processing. If the task has expired from memory and exists only in the persistence store, DELETE removes its historical record.
+Check that `GET /v2/capabilities` reports `task_history.intent=true`. **Older services may ignore `intent` and delete an archived task.** If the flag is missing, clients tracking progress should continue with GET requests.
 
 ```bash
-curl -fsS -X DELETE "$base/tasks/$task_id"
+if curl -fsS "$base/capabilities" | jq -e '.task_history.intent == true' >/dev/null; then
+  curl -fsS -X DELETE "$base/tasks/$task_id?intent=cancel"
+fi
 curl -fsS "$base/tasks/$task_id"
 ```
 
-Response:
+- `intent=cancel` requests cancellation and preserves history. Archived tasks return the corresponding `already_*` status. A stored-only task still marked `pending` or `processing` returns `409`. Check the final status even after a `cancelled` response.
+- `intent=delete` permanently removes the shared record and result. Ask for confirmation and send it only when `can_delete=true`. Success returns `deleted`. Tasks still in memory or awaiting archival return `409`.
+- Both intents return `not_found` for an unknown ID. An invalid intent returns `422`. A history store error during an explicit operation returns `503`. Check the current state before retrying.
+
+Example cancellation response:
 
 ```json
 {"task_id": "550e8400-...", "status": "cancelled", "message": "任务已取消"}
 ```
+
+**Omitting `intent` or using v1** preserves the following legacy behavior.
 
 | Task State | Behavior | Returned `status` |
 |-----------|----------|-------------------|

@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_serializer
 
 
 class ASRResponse(BaseModel):
@@ -25,11 +25,34 @@ class TaskListItem(BaseModel):
     created_at: str
     finished_at: str | None = None
     error: str | None = None
+    can_delete: bool | None = None   # 仅分页查询返回
 
 
 class TaskListResponse(BaseModel):
     total: int
     tasks: list[TaskListItem]
+    next_cursor: str | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_page(self, handler):
+        # 未请求分页时保持原响应。显式传入 None 表示已到最后一页。
+        data = handler(self)
+        if "next_cursor" not in self.model_fields_set:
+            data.pop("next_cursor", None)
+            for task in data.get("tasks", []):
+                task.pop("can_delete", None)
+        return data
+
+
+class ServicePolicy(BaseModel):
+    task_persistence: bool
+    task_retention_days: int | None   # 持久化关闭时为 null，0 表示启动时不清理
+    task_result_ttl_seconds: int
+    task_cleanup_interval_seconds: int
+    max_upload_bytes: int
+    speaker_auto_enroll: bool | None
+    stream_speaker_auto_enroll: bool | None
+    speaker_store_audio: bool | None
 
 
 class CancelResponse(BaseModel):
@@ -135,6 +158,8 @@ class CapabilitiesResponse(BaseModel):
     stream: StreamCapabilities
     defaults: dict = {}                # 可覆盖参数的当前生效默认值（Web UI 占位提示，反映实际配置）
     compat: dict = {}                  # 兼容接口开关、实时协议列表及增量能力
+    task_history: dict[str, bool] = Field(
+        default_factory=lambda: {"paged": True, "intent": True, "policy": True})
 
 
 class HealthResponse(BaseModel):

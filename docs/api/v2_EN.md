@@ -14,14 +14,14 @@ API v2 is split into four sub-documents by function:
 
 | Sub-document | Contents |
 |--------------|----------|
-| [Basics](v2/basics_EN.md) | Authentication, service entry `GET /`, health check `GET /v2/health`, capabilities `GET /v2/capabilities` |
+| [Basics](v2/basics_EN.md) | Authentication, service entry `GET /`, health check `GET /v2/health`, capabilities `GET /v2/capabilities`, deployment policy `GET /v2/policy` |
 | [Transcription](v2/transcription_EN.md) | Synchronous transcription `POST /v2/asr/sync`, task submission `POST /v2/asr`, real-time transcription `WS /v2/asr/stream` |
-| [Task Management](v2/tasks_EN.md) | List / detail / cancel-delete tasks, transcription result structure, how task persistence affects the API |
+| [Task Management](v2/tasks_EN.md) | Pagination, search, task details, cancellation, deletion, transcript fields and persistence |
 | [Speaker Management](v2/speakers_EN.md) | Speaker diarization & voiceprint identification, voiceprint database endpoints `/v2/speakers*` |
 
 ## Authentication at a glance
 
-When an API key is configured, **offline transcription and task endpoints** require a Bearer Token, otherwise `401` is returned; `GET /health` and `GET /capabilities` are open; the real-time WebSocket and speaker-management endpoints have their own rules. See [Basics · Authentication](v2/basics_EN.md#authentication) for the full rules.
+When an API key is configured, **offline transcription, tasks and deployment policy** require a Bearer token. Missing or invalid credentials return `401`. The `GET /v2/health` and `GET /v2/capabilities` endpoints are public. See [Authentication](v2/basics_EN.md#authentication) for the separate WebSocket and speaker-management rules.
 
 ```bash
 curl -H "Authorization: Bearer sk-your-key-here" http://127.0.0.1:8765/v2/tasks

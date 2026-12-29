@@ -1,0 +1,16 @@
+{
+  "name": "qwen3-asr-webui-checks",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "node check.mjs",
+    "stamp": "node check.mjs --stamp",
+    "test": "playwright test --workers=1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.51.1",
+    "@vue/compiler-dom": "3.5.35",
+    "parse5": "^7.3.0",
+    "postcss": "^8.5.6"
+  }
+}

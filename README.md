@@ -26,7 +26,7 @@ A simple, fast and efficient speech recognition API service based on Qwen3-ASR. 
 - **Far-field Filtering / Tunable Params** - Real-time segment-level energy/SNR gating reduces far-field and ambient false triggers; speaker, endpointing and output params can be overridden per request/session
 - **OpenAI / DashScope Compatible APIs** - Point your base_url at this service to integrate the OpenAI / Alibaba Cloud DashScope ecosystem (offline + realtime) — no business-code changes
 - **Async Tasks + Persistence** - Submit and poll for results; task results queryable across restarts (tasks.db)
-- **Web UI** - Modern interface (Vue 3 + Naive UI, dark theme): offline transcription, real-time transcription, speaker management, auto-refreshing task history and offline documentation center
+- **Web UI** - Preview a sample, transcribe batches, replay and edit sentences, and export subtitles. Includes realtime transcription, voiceprint management and offline help. Run it with the service or independently
 - **Flexible Configuration** - Four priority layers: YAML config file / CLI arguments / environment variables
 - **Out-of-the-box** - One-click installation and deployment, automatic model download, config file auto-generated on first startup
 - **Long Audio Support** - Audio files from 1s to 4 hours with automatic VAD segmentation
@@ -61,7 +61,7 @@ curl http://127.0.0.1:8765/v2/health
 
 > ⚠️ **Upgrading from v1**: if you already have a v1 virtual environment, v2 adds new dependencies (speaker diarization, voiceprint database, documentation center, etc.) — update them before starting. Re-run `bash setup.sh` and answer `N` when asked to recreate the venv to keep your existing one; the script still installs/updates the new dependencies from `requirements.txt`.
 
-Open `http://127.0.0.1:8765/web-ui` in a browser to try it out (Web UI, real-time transcription and task persistence are enabled by default in the auto-generated config).
+Open `http://127.0.0.1:8765/web-ui` and click **Preview transcript** to try playback and editing without submitting a task. To run recognition, confirm **Test with example** or upload your own recording. With an existing ASR service, [deploy the UI separately](docs/webui_EN.md#standalone-ui). For API-only use, start with `--no-web`.
 
 With Docker:
 
@@ -85,6 +85,7 @@ docker run -d --gpus all -p 8765:8765 \
 | Document | Contents |
 |----------|----------|
 | [Deployment Guide](docs/deployment_EN.md) | System requirements, Linux / Windows / Docker deployment, operation modes, Web UI, graceful shutdown |
+| [Web UI guide](docs/webui_EN.md) | First transcription, editing, export, standalone setup, same-origin proxy, upgrade and rollback |
 | [Configuration Reference](docs/configuration_EN.md) | Full startup-parameter table, config.yaml, environment variables, task persistence, built-in constants |
 | [Tuning & Troubleshooting](docs/troubleshooting_EN.md) | Realtime vs offline differences, noise-gate & VAD threshold trade-offs, recommended config by content type, triage cheat sheet |
 | [vLLM vs Standard](docs/vllm-vs-standard_EN.md) | Feature differences of the vLLM engine vs the default standard mode (selection & upgrade guide) |

@@ -102,7 +102,7 @@ class TaskManager:
     def list_tasks(self, status: str | None = None) -> list[dict]:
         """列出任务，可按状态筛选，返回不含 result 的摘要（按创建时间倒序）"""
         with self._lock:
-            tasks = list(self._tasks.values())
+            tasks = [task.copy() for task in self._tasks.values()]
 
         if status:
             tasks = [t for t in tasks if t["status"] == status]
@@ -163,6 +163,17 @@ class TaskManager:
                 self._store.finalize_task(task)
             self._signal_done(task_id)
         return status
+
+    def delete_history(self, task_id: str) -> str:
+        """与提交串行，重查内存归属。库内状态由同一条 DELETE 校验。"""
+        with self._submit_lock:
+            if self.get_task(task_id) is not None:
+                return "conflict"
+            if self._store is None:
+                return "not_found"
+            if self._store.delete_task(task_id, terminal_only=True):
+                return "deleted"
+            return "conflict" if self._store.get_status(task_id) is not None else "not_found"
 
     def is_cancelled(self, task_id: str) -> bool:
         """检查指定任务是否已被请求取消（依赖 CPython GIL 保证 dict 读取安全）"""

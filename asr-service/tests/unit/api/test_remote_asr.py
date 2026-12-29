@@ -58,7 +58,6 @@ def test_remote_assembly_and_transcription(isolated_create_app, monkeypatch, tmp
                             "--remote-api-key", "outbound-secret", "--remote-timeout", "3",
                             "--enable-stream", "--web", "--no-punc", "--enable-openai-api", "--enable-dashscope-api"]
                            + (["--remote-enable-align"] if align else []))
-    monkeypatch.setattr(main.cfg, "ENABLE_WEB", False)
     monkeypatch.setattr(main, "setup_logger", lambda: None)
     monkeypatch.setattr(main.cfg, "ENABLE_OPENAI_API", False)
     with caplog.at_level(logging.INFO):
@@ -83,7 +82,10 @@ def test_remote_assembly_and_transcription(isolated_create_app, monkeypatch, tmp
     assert capabilities["languages_auto"] is False
     assert capabilities["stream"]["features"]["word_timestamps"]["auxiliary"] is None
     assert capabilities["stream"]["features"]["vad"]["auxiliary"] == "fsmn"
-    assert health["capabilities"] == capabilities
+    assert "task_history" not in capabilities
+    assert health["capabilities"] == {
+        **capabilities, "task_history": {"paged": True, "intent": True, "policy": True}}
+    assert client.get("/v2/capabilities").json() == health["capabilities"]
     assert capabilities["compat"]["openai"] and capabilities["compat"]["realtime"]
     assert client.get("/compat/openai/v1/models").json()["data"][0]["id"] == "qwen3-asr"
     paths = {route.path for route in app.routes}
@@ -190,7 +192,10 @@ def test_remote_stream_origin_assembly(isolated_create_app, monkeypatch, tmp_pat
                            + (["--enable-openai-api", "--enable-dashscope-api"] if compat else []))
     with TestClient(main.create_app(args)) as client:
         caps = client.get("/v2/capabilities").json()
-        assert client.get("/v1/health").json()["capabilities"] == caps
+        legacy = client.get("/v1/health").json()["capabilities"]
+        assert "task_history" not in legacy
+        assert caps == {**legacy, "task_history": {"paged": True, "intent": True, "policy": True}}
+        assert client.get("/v2/health").json()["capabilities"] == caps
         assert caps["mode"] == "remote" and caps["offline_api"]
         stream = caps["stream"]
         assert stream["enabled"] is enabled

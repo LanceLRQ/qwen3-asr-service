@@ -1,4 +1,4 @@
-/* Web UI 公共模块（无构建 UMD）：应用栏根组件工厂 + 共享 API Key + 内联图标 + 时间格式化。
+/* Web UI 公共模块（无构建 ES 模块）：应用栏根组件工厂 + 共享 API Key + 内联图标 + 时间格式化。
  * 依赖全局 Vue / naive（vendor 脚本先加载）。
  */
 window.AsrCommon = (function () {
@@ -8,8 +8,9 @@ window.AsrCommon = (function () {
   /* 秒 → mm:ss.ss（分段时间戳） */
   function fmtTime(s) {
     if (s == null) return '--:--.--';
-    const m = Math.floor(s / 60);
-    const sec = s - m * 60;
+    const ticks = Math.round(s * 100);
+    const m = Math.floor(ticks / 6000);
+    const sec = ticks % 6000 / 100;
     return String(m).padStart(2, '0') + ':' + sec.toFixed(2).padStart(5, '0');
   }
 
@@ -50,10 +51,10 @@ window.AsrCommon = (function () {
     };
   }
 
-  /* 应用栏共享文案（四页 in-DOM 模板使用 makeRoot 暴露的 t） */
+  /* 应用栏共享文案 */
   const COMMON_M = {
     zh: {
-      'nav.offline': '离线转写', 'nav.stream': '实时转写', 'nav.speakers': '说话人', 'nav.docs': '文档',
+      'nav.offline': '文件转写', 'nav.stream': '实时转写', 'nav.speakers': '说话人库', 'nav.api': 'API v2', 'nav.docs': '帮助与接入',
       'key.hint': 'API Key（留空表示无需认证）',
       'theme.auto': '主题：跟随系统', 'theme.light': '主题：浅色', 'theme.dark': '主题：深色',
       'lang.title': '切换语言 / Switch language',
@@ -65,7 +66,7 @@ window.AsrCommon = (function () {
       'model.unavailable': '服务信息暂不可用',
     },
     en: {
-      'nav.offline': 'Transcribe', 'nav.stream': 'Live', 'nav.speakers': 'Speakers', 'nav.docs': 'Docs',
+      'nav.offline': 'Transcribe', 'nav.stream': 'Live', 'nav.speakers': 'Speakers', 'nav.api': 'API v2', 'nav.docs': 'Help & API',
       'key.hint': 'API Key (leave empty if auth is disabled)',
       'theme.auto': 'Theme: system', 'theme.light': 'Theme: light', 'theme.dark': 'Theme: dark',
       'lang.title': '切换语言 / Switch language',
@@ -79,16 +80,206 @@ window.AsrCommon = (function () {
   };
   const ct = makeT(COMMON_M);
 
-  /* —— 共享 API Key（两页共用 localStorage 键 asr_api_key，应用栏 popover 中编辑）—— */
-  const apiKey = ref(localStorage.getItem('asr_api_key') || '');
-  watch(apiKey, v => localStorage.setItem('asr_api_key', v.trim()));
+  const tr = (zh, en) => locale.value === 'zh' ? zh : en;
+  function docLink(slug) {
+    const en = locale.value === 'en';
+    return '/web-ui/docs/' + (slug === 'readme' ? (en ? 'readme' : 'readme_zh') : slug + (en ? '_en' : ''));
+  }
+  const service = reactive({ checking: true, failures: [], health: null, caps: null, checkedAt: null, auth: 'unknown', credentialChange: 0 });
+  // 错误记录只存在于当前页面。未知字符串、错误正文与请求路径一律不记录。
+  const failureCodes = new Set(['NETWORK', 'UPSTREAM', 'MICROPHONE', 'CAPABILITIES', 'TASK_FAILED',
+    'speaker_db_disabled', 'model_tag_mismatch', 'invalid_config', 'enroll_failed', 'backlog_overflow',
+    'session_timeout', 'frame_too_large', 'feed_failed', 'params_ignored', 'auxiliary_failed', 'internal']);
+  function recordFailure(code) {
+    if (Number.isInteger(code) && code >= 400 && code <= 599) code = 'HTTP_' + code;
+    else if ([1006, 1008, 1011, 1013].includes(code)) code = 'WS_' + code;
+    else if (!failureCodes.has(code)) return;
+    if (service.failures[0] !== code) service.failures.unshift(code);
+    if (service.failures.length > 5) service.failures.pop();
+  }
+  const ready = computed(() => !service.checking && service.health?.status === 'ready');
+  const keyDialog = ref(null);
+  const legacy = ref(!!localStorage.getItem('asr_api_key'));
+  const remembered = 'asr_remembered_key';
+  const rememberedVersion = 'asr_remembered_version';
+  // 本页单独清除密钥时保留空串，避免刷新后接管另一标签页记住的身份。
+  const storedKey = () => sessionStorage.getItem('asr_api_key') ?? localStorage.getItem(remembered) ?? '';
+  const apiKey = ref(storedKey());
+  const isRemembered = () => !!apiKey.value && apiKey.value === localStorage.getItem(remembered);
+  const rememberKey = ref(isRemembered());
+  // 设备凭据只用随机版本关联本标签页的最近编号，不保存任何密钥派生值。
+  const storedVersion = () => sessionStorage.getItem('asr_api_key') !== null || !localStorage.getItem(remembered)
+    ? '' : localStorage.getItem(rememberedVersion) || 'legacy';
+  let keyVersion = storedVersion();
+  function bindRecent(version) {
+    keyVersion = version;
+    if (version) sessionStorage.setItem('asr_recent_version', version);
+    else sessionStorage.removeItem('asr_recent_version');
+  }
+  if (keyVersion !== (sessionStorage.getItem('asr_recent_version') || '')) {
+    sessionStorage.removeItem('asr_recent');
+    bindRecent(keyVersion);
+  }
+  function allowKeyChange(external) {
+    service.keyBlocked = false;
+    return window.dispatchEvent(new CustomEvent('asr-key-change', { cancelable: true, detail: { external } }));
+  }
+  function syncStoredKey(external) {
+    if (external && service.keyPending) return;
+    const key = storedKey();
+    const version = storedVersion();
+    if (key === apiKey.value && version === keyVersion) {
+      service.keyPending = false;
+      rememberKey.value = isRemembered();
+      return;
+    }
+    // 上传回执和未保存草稿仍属原身份。暂缓切换时不改编号绑定，也不回写已撤销的密钥。
+    if (!allowKeyChange(external)) {
+      service.keyPending = true;
+      rememberKey.value = isRemembered();
+      return;
+    }
+    service.keyPending = false;
+    sessionStorage.removeItem('asr_recent');
+    bindRecent(version);
+    resetPolicy();
+    service.auth = 'unknown';
+    apiKey.value = key;
+    service.credentialChange++;
+  }
+  // 后退缓存恢复时，先核对凭据，再让各页恢复任务和设备状态。
+  window.addEventListener('pageshow', event => { if (event.persisted) syncStoredKey(true); }, { capture: true });
+  window.addEventListener('storage', event => {
+    if (event.key === null || event.key === remembered || event.key === rememberedVersion) syncStoredKey(true);
+  });
   function authHeaders() {
-    const k = apiKey.value.trim();
-    return k ? { Authorization: 'Bearer ' + k } : {};
+    return apiKey.value ? { Authorization: 'Bearer ' + apiKey.value } : {};
+  }
+  function saveKey(value, remember) {
+    const next = value.trim();
+    const changed = !next || next !== apiKey.value || service.auth === 'denied';
+    if (changed && !allowKeyChange(false)) return;
+    localStorage.removeItem('asr_api_key');
+    legacy.value = false;
+    const deviceKey = localStorage.getItem(remembered);
+    if (next && remember) {
+      if (deviceKey !== next) {
+        localStorage.setItem(remembered, next);
+        localStorage.setItem(rememberedVersion, crypto.getRandomValues(new Uint32Array(2)).join('-'));
+      }
+    } else if (deviceKey && deviceKey === apiKey.value) {
+      localStorage.removeItem(remembered);
+      localStorage.removeItem(rememberedVersion);
+    }
+    if (!remember && (next || localStorage.getItem(remembered))) sessionStorage.setItem('asr_api_key', next);
+    else sessionStorage.removeItem('asr_api_key');
+    bindRecent(storedVersion());
+    if (service.keyPending) service.auth = 'unknown';
+    service.keyPending = service.keyBlocked = false;
+    if (changed) {
+      sessionStorage.removeItem('asr_recent');
+      apiKey.value = next;
+      resetPolicy();
+      service.credentialChange++;
+    }
+    service.auth = 'unknown';
+    keyDialog.value?.close();
+  }
+  function openKey() {
+    if (keyDialog.value && !keyDialog.value.open) keyDialog.value.showModal();
+  }
+  function reportAuth(status) {
+    if (status === 401) {
+      service.auth = 'denied';
+      openKey();
+    } else if (status >= 200 && status < 300) service.auth = 'ok';
+  }
+
+  // 只有业务请求可以更新授权状态。绝不将请求头、URL 或异常正文直接呈现给用户。
+  async function request(path, init = {}) {
+    const credential = apiKey.value;
+    const response = await fetch('/v2/' + path, {
+      ...init, headers: { ...authHeaders(), ...init.headers }, cache: 'no-store',
+    }).catch(error => {
+      if (credential === apiKey.value && error.name !== 'AbortError') recordFailure('NETWORK');
+      throw error;
+    });
+    if (apiKey.value !== credential) throw new DOMException('Credential changed', 'AbortError');
+    if (response.status === 401) reportAuth(401);
+    const data = await response.json().catch(() => null);
+    if (apiKey.value !== credential) throw new DOMException('Credential changed', 'AbortError');
+    if (!response.ok || !data) {
+      recordFailure(response.status);
+      if (typeof data?.detail === 'string') recordFailure(data.detail);
+      throw Object.assign(new Error('HTTP ' + response.status), { status: response.status, detail: data?.detail });
+    }
+    reportAuth(response.status);
+    return data;
+  }
+
+  let checking;
+  // 部署策略只在用户打开相关面板时读取，公共能力探测不带凭据。
+  let policyRequest;
+  async function loadPolicy() {
+    if (service.caps?.task_history?.policy !== true || service.policy || service.policyLoading) return;
+    const version = service.credentialChange;
+    const flight = policyRequest = new AbortController();
+    service.policyLoading = true;
+    service.policyFailed = false;
+    const timer = setTimeout(() => flight.abort(), 15000);
+    try {
+      const data = await request('policy', { signal: flight.signal });
+      if (version === service.credentialChange && flight === policyRequest) service.policy = data;
+    } catch {
+      if (flight === policyRequest) service.policyFailed = true;
+    } finally {
+      clearTimeout(timer);
+      if (flight === policyRequest) service.policyLoading = false;
+    }
+  }
+  function resetPolicy() {
+    policyRequest?.abort();
+    policyRequest = null;
+    service.policy = null;
+    service.policyLoading = service.policyFailed = false;
+  }
+
+  async function refreshService() {
+    if (checking) return checking;
+    resetPolicy();
+    service.checking = true;
+    const get = async name => {
+      const response = await fetch('/v2/' + name, { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+      if (!response.ok) recordFailure(response.status);
+      if (response.ok || (name === 'health' && response.status === 503)) return response.json();
+      return null;
+    };
+    checking = Promise.allSettled([get('health'), get('capabilities')]);
+    const [health, caps] = await checking;
+    service.health = health.value || null;
+    service.caps = caps.value || null;
+    if (!service.health) recordFailure('NETWORK');
+    else if (!service.caps) recordFailure('CAPABILITIES');
+    service.checkedAt = new Date().toISOString();
+    service.checking = false;
+    checking = null;
   }
 
   /* —— 内联 SVG 图标（feather 风格 stroke 路径，'|' 分隔多条 path）—— */
   const ICONS = {
+    panel: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z|M9 4v16',
+    offline: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z|M14 2v6h6|M8 14v1m3-4v7m3-5v3m3-2v1',
+    speakers: 'M15 21v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2|M12 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0z|M16 4a3 3 0 0 1 0 6m2 5a5 5 0 0 1 4 5v1',
+    docs: 'M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1z|M12 6v14',
+    api: 'M7 7l-5 5 5 5|M17 7l5 5-5 5|M14 3l-4 18',
+    sliders: 'M3 7h3m4 0h11M3 17h11m4 0h3|M10 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0z|M18 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0z',
+    history: 'M3 12a9 9 0 1 1 2.6 6.4|M3 5v7h6|M12 7v5l3 2',
+    pause: 'M8 5v14M16 5v14',
+    edit: 'M15 5l4 4|M4 20l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L5 15z',
+    menu: 'M3 6h18|M3 12h18|M3 18h18',
+    close: 'M6 6l12 12|M6 18L18 6',
+    arrow: 'M4 12h16|M14 6l6 6-6 6',
+    back: 'M20 12H4|M10 6l-6 6 6 6',
     logo: 'M3 10v4|M7 7v10|M11 3v18|M15 8v8|M19 6v12',
     upload: 'M12 16V4|M8 8l4-4 4 4|M4 20h16',
     download: 'M12 4v12|M8 12l4 4 4-4|M4 20h16',
@@ -112,114 +303,233 @@ window.AsrCommon = (function () {
     props: { name: { type: String, required: true }, size: { type: [Number, String], default: 16 } },
     setup(props) {
       return () => h('svg', {
-        viewBox: '0 0 24 24', width: props.size, height: props.size,
-        fill: 'none', stroke: 'currentColor', 'stroke-width': 2,
+        'aria-hidden': 'true', viewBox: '0 0 24 24', width: props.size, height: props.size,
+        fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7,
         'stroke-linecap': 'round', 'stroke-linejoin': 'round',
         style: 'flex-shrink:0;vertical-align:-2px;',
       }, (ICONS[props.name] || '').split('|').map(d => h('path', { d })));
     },
   };
 
-  /* 构造页面根组件：主题（默认亮色 + 手动循环，localStorage 记忆）+ 应用栏状态
-   * （服务状态点 / API Key popover / 主题按钮），in-DOM 根模板直接使用其返回值。
-   * AppBody 可省略（如文档页：正文为服务端渲染 HTML，全部内容都在 in-DOM 模板里）。 */
-  function makeRoot(AppBody) {
-    return {
+  const themeMode = ref(localStorage.getItem('asr_theme') || 'light');
+  // 接入和诊断都可单独失败或重试。展开之前不加载面板及其依赖。
+  const ToolPanel = {
+    props: { kind: String, source: String, options: Object },
+    setup(props) {
+      const Body = Vue.shallowRef(null);
+      const failed = ref(false), expanded = ref(false), loading = ref(false);
+      let attempt = 0;
+      async function load() {
+        if (Body.value || loading.value) return;
+        loading.value = true;
+        failed.value = false;
+        const suffix = attempt ? '?retry=' + attempt : '';
+        try {
+          const module = await (props.kind === 'diagnostics' ? import('./diagnostics.js' + suffix) : import('./examples.js' + suffix));
+          Body.value = module.default;
+        } catch {
+          attempt++;
+          failed.value = true;
+        } finally {
+          loading.value = false;
+        }
+      }
+      return { tr, Body, failed, loading, expanded, load };
+    },
+    template: `
+      <details class="tool-panel" :data-panel="kind" @toggle="expanded = $event.target.open; expanded && load()">
+        <summary>{{ kind === 'diagnostics' ? tr('诊断与最近失败', 'Diagnostics and recent failures') :
+          tr('接入示例', 'Integration examples') }}</summary>
+        <component v-if="expanded && Body" :is="Body" :source="source" :options="options"></component>
+        <button v-else-if="failed" class="btn" @click="load">{{ tr('加载失败，点击重试', 'Load failed. Try again') }}</button>
+        <p v-else-if="loading" role="status">{{ tr('载入中…', 'Loading…') }}</p>
+      </details>`,
+  };
+
+  const AppBar = {
+    setup() {
+      const draft = ref(apiKey.value);
+      const statusDialog = ref(null);
+      const themeIcon = computed(() => ({ auto: 'auto', light: 'sun', dark: 'moon' }[themeMode.value]));
+      const themeLabel = computed(() => ct('theme.' + themeMode.value));
+      function cycleTheme() {
+        const order = ['auto', 'light', 'dark'];
+        themeMode.value = order[(order.indexOf(themeMode.value) + 1) % order.length];
+        localStorage.setItem('asr_theme', themeMode.value);
+      }
+      function resetDraft() {
+        draft.value = apiKey.value;
+        rememberKey.value = isRemembered();
+      }
+      watch(() => service.credentialChange, () => {
+        service.failures.length = 0;
+        resetDraft();
+      }, { flush: 'sync' });
+      const compact = ref(false);
+      const version = document.documentElement.dataset.webVersion;
+      const menu = ref(false);
+      const menuButton = ref(null);
+      function collapse() {
+        if (!menu.value) return;
+        menu.value = false;
+        menuButton.value.focus();
+      }
+      const active = location.pathname.startsWith('/web-ui/docs/api/v2') ? 'api' :
+        location.pathname.split('/')[2] || 'offline';
+      const links = computed(() => ({
+        offline: '/web-ui', stream: '/web-ui/stream', speakers: '/web-ui/speakers',
+        docs: docLink('readme'), api: docLink('api/v2'),
+      }));
+      const svcClass = computed(() => service.checking ? '' : ready.value ? 'ok' : service.health ? 'warn' : 'off');
+      const status = computed(() => service.checking ? ct('svc.checking') : ready.value ? ct('svc.ready') :
+        service.health ? tr('服务未就绪', 'Service not ready') : ct('svc.unreachable'));
+      const auth = computed(() => service.auth === 'denied' ? tr('需要有效密钥', 'Valid key required') :
+        service.auth === 'ok' ? tr('业务请求已获准', 'Request accepted') :
+        apiKey.value ? tr('已填写，尚未验证', 'Key not verified') : tr('尚未验证', 'Not checked'));
+      const features = computed(() => {
+        const c = service.caps;
+        if (!c) return [];
+        const available = value => value === true ? tr('可用', 'Available') :
+          value === false ? tr('当前服务未提供', 'Not offered') : tr('未确认', 'Unknown');
+        return [
+          [tr('要求 API Key', 'Key required'), service.auth === 'denied' ? tr('是', 'Yes') :
+            service.auth === 'ok' && !apiKey.value ? tr('本次无需', 'No, for last request') : tr('未确认', 'Unknown')],
+          [ct('nav.offline'), available(c.offline_api)],
+          [tr('词时间', 'Word timestamps'), available(c.word_timestamps)],
+          [tr('区分说话人', 'Separate speakers'), available(c.speaker_labels)],
+          [tr('声音事件', 'Sound events'), available(c.audio_tagging)],
+          [ct('nav.stream'), c.stream?.enabled ?
+            (c.stream.partial_results ? tr('边说边出字', 'Partial results') : tr('停顿后出整句', 'After pauses')) : available(c.stream?.enabled)],
+        ];
+      });
+      const rows = computed(() => {
+        const health = service.health;
+        if (!health) return [];
+        return [['mode', 'mode'], ['device', 'device'], ['modelSize', 'model_size'], ['asrBackend', 'asr_backend'],
+          ['vadBackend', 'vad_backend'], ['puncBackend', 'punc_backend'], ['align', 'align_enabled'],
+          ['punc', 'punc_enabled'], ['speaker', 'speaker_enabled'], ['speakerDb', 'speaker_db_enabled']]
+          .filter(([, key]) => typeof health[key] === 'boolean' || (typeof health[key] === 'string' &&
+            /^(standard|remote|vllm|cuda(?::\d+)?|cpu|mps|npu|qwen_asr|openvino|onnx|pytorch|disabled|\d+(?:\.\d+)?b)$/i.test(health[key])))
+          .map(([label, key]) => [ct('model.' + label), typeof health[key] === 'boolean' ?
+            ct(health[key] ? 'model.on' : 'model.off') : health[key]]);
+      });
+      onMounted(() => {
+        refreshService();
+        if (legacy.value) openKey();
+      });
+      return { tr, t: ct, locale, features, compact, version, menu, menuButton, collapse, toggleLang, active, links, cycleTheme, themeIcon, themeLabel,
+        keyDialog, apiKey, openKey, draft, remember: rememberKey, resetDraft, legacy, saveKey,
+        migrate: () => saveKey(localStorage.getItem('asr_api_key') || '', false),
+        statusDialog, status, auth, svcClass, service, refreshService, rows };
+    },
+    template: `
+      <div class="appbar-inner" :class="{ compact }" @keydown.esc="collapse" @focusout="!$event.currentTarget.contains($event.relatedTarget) && (menu = false)">
+        <button ref="menuButton" class="iconbtn mobile-menu" aria-controls="main-nav" :aria-expanded="menu"
+                :aria-label="tr('导航菜单', 'Navigation menu')" @click="menu = !menu">
+          <a-icon :name="menu ? 'close' : 'menu'" size="21"></a-icon>
+        </button>
+        <a class="brand" href="/web-ui" aria-label="Qwen3-ASR">
+          <a-icon name="logo" size="26"></a-icon><span>Qwen3-ASR</span>
+        </a>
+        <nav id="main-nav" @click="menu = false" class="appnav" :class="{ expanded: menu }" :aria-label="tr('主导航', 'Main navigation')">
+          <span class="nav-caption">{{ tr('工作台', 'Workspace') }}</span>
+          <a v-for="(href, id) in links" :key="id" :href="href" :class="{ active: id === active }" :title="t('nav.' + id)"
+             :aria-label="t('nav.' + id)" :aria-current="id === active ? 'page' : null">
+            <a-icon :name="id === 'stream' ? 'mic' : id" size="18"></a-icon><span>{{ t('nav.' + id) }}</span>
+          </a>
+          <span class="nav-version">WebUI · {{ version }}</span>
+        </nav>
+        <div class="section-path">
+          <button class="iconbtn" :title="tr('切换侧栏', 'Toggle sidebar')" :aria-label="tr('切换侧栏', 'Toggle sidebar')"
+            aria-controls="main-nav" :aria-expanded="!compact" @click="compact = !compact"><a-icon name="panel" size="18"></a-icon></button>
+          <span>{{ t('nav.' + active) }}</span>
+        </div>
+        <div class="appbar-right">
+          <button class="iconbtn svc-host" :class="svcClass" :title="status" :aria-label="status"
+                  @click="statusDialog.showModal()">
+            <span class="svc-badge"></span><span class="status-label">{{ status }}</span><a-icon name="chev" size="14"></a-icon>
+          </button>
+          <button class="iconbtn" :class="{ 'has-key': apiKey }" title="API Key" aria-label="API Key" @click="openKey">
+            <a-icon name="key"></a-icon></button>
+          <button class="iconbtn lang-btn" :title="t('lang.title')" @click="toggleLang">{{ locale === 'zh' ? '中' : 'EN' }}</button>
+          <button class="iconbtn" :title="themeLabel" :aria-label="themeLabel" @click="cycleTheme"><a-icon :name="themeIcon"></a-icon></button>
+        </div>
+        <dialog ref="statusDialog" class="sheet" aria-labelledby="service-title">
+          <h2 id="service-title" aria-live="polite">{{ status }}</h2>
+          <p v-if="service.checkedAt">{{ tr('最近检查', 'Last checked') }} · {{ service.checkedAt }}</p>
+          <div class="model-row"><span>API Key</span><strong>{{ auth }}</strong></div>
+          <p v-if="!service.caps">{{ tr('暂时无法确认服务能力，请检查同源 API 连接。', 'Capabilities unknown. Check your API connection.') }}</p>
+          <div v-for="[name, value] in features" :key="name" class="model-row"><span>{{ name }}</span><strong>{{ value }}</strong></div>
+          <details v-if="rows.length">
+            <summary>{{ t('model.title') }}</summary>
+            <div v-for="[key, value] in rows" :key="key" class="model-row"><span class="k">{{ key }}</span><span class="v">{{ value }}</span></div>
+          </details>
+          <tool-panel kind="diagnostics"></tool-panel>
+          <div class="actions">
+            <button class="btn" :disabled="service.checking" @click="refreshService">{{ tr('重新检查', 'Check again') }}</button>
+            <button class="btn" @click="statusDialog.close()">{{ tr('关闭', 'Close') }}</button>
+          </div>
+        </dialog>
+        <dialog ref="keyDialog" class="sheet" aria-labelledby="key-title" @close="resetDraft">
+          <form @submit.prevent="saveKey(draft, remember)" autocomplete="off">
+            <h2 id="key-title">API Key</h2>
+            <p role="status">{{ auth }}</p>
+            <template v-if="legacy">
+              <p>{{ tr('发现旧版保存的密钥。可移入当前标签页，或清除旧值。', 'An older key is stored. Move it to this tab or clear it.') }}</p>
+              <button type="button" class="btn" @click="migrate">{{ tr('移到本标签页', 'Move to this tab') }}</button>
+            </template>
+            <label for="access-key">{{ t('key.hint') }}</label>
+            <input id="access-key" v-model="draft" type="password" autocomplete="off" autofocus>
+            <p class="note">{{ tr('任务按当前站点隔离。更换同域代理后端前，请清除密钥和本页任务记录。', 'Tasks belong to this site. Clear the key and tab history before switching a proxy to another service.') }}</p>
+            <p v-if="service.keyBlocked" role="alert">{{ tr('请等当前上传返回，再更新密钥。', 'Wait for the current upload before changing keys.') }}</p>
+            <label><input v-model="remember" type="checkbox"> {{ tr('在此设备记住密钥', 'Remember on this device') }}</label>
+            <p>{{ remember ? tr('密钥将以明文保存在浏览器，请勿在共享设备使用。', 'Stored in this browser as plain text. Avoid shared devices.') :
+              tr('默认仅本标签页有效。', 'Only used in this tab by default.') }}</p>
+            <div class="actions">
+              <button type="button" class="btn" @click="saveKey('', false)">{{ tr('清除', 'Clear') }}</button>
+              <button type="button" class="btn" @click="keyDialog.close()">{{ tr('关闭', 'Close') }}</button>
+              <button class="btn primary" type="submit">{{ tr('保存', 'Save') }}</button>
+            </div>
+          </form>
+        </dialog>
+      </div>`,
+  };
+
+  function mountApp(AppBody) {
+    const app = createApp({
       components: AppBody ? { 'app-body': AppBody } : {},
       setup() {
         const osTheme = naive.useOsTheme();
-        const themeMode = ref(localStorage.getItem('asr_theme') || 'light'); // light | dark | auto，默认亮色
         const isDark = computed(() => (themeMode.value === 'auto' ? osTheme.value === 'dark' : themeMode.value === 'dark'));
         const theme = computed(() => (isDark.value ? naive.darkTheme : null));
         watch(isDark, v => document.body.classList.toggle('dark', v), { immediate: true });
         const themeOverrides = computed(() => ({
           common: {
-            primaryColor: '#14b8a6', primaryColorHover: '#0d9488', primaryColorPressed: '#0f766e', primaryColorSuppl: '#14b8a6',
-            borderRadius: '8px',
-            bodyColor: isDark.value ? '#0e0f13' : '#f5f6f8',
+            primaryColor: isDark.value ? '#82d3df' : '#1b6c80',
+            primaryColorHover: isDark.value ? '#abe3ec' : '#134f61',
+            primaryColorPressed: isDark.value ? '#63bdcc' : '#123f50',
+            primaryColorSuppl: isDark.value ? '#82d3df' : '#1b6c80',
+            borderRadius: '6px', fontSize: '14px', fontSizeSmall: '14px', fontSizeTiny: '13px',
+            fontFamily: '"IBM Plex Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif',
+            textColorBase: isDark.value ? '#f2f3f3' : '#131416',
+            textColor1: isDark.value ? '#f2f3f3' : '#131416', textColor2: isDark.value ? '#f2f3f3' : '#131416',
+            textColor3: isDark.value ? '#b6babc' : '#5d5f60', cardColor: isDark.value ? '#1b1c1d' : '#fff',
+            bodyColor: isDark.value ? '#111213' : '#f2f5f6',
           },
         }));
-        function cycleTheme() {
-          const order = ['auto', 'light', 'dark'];
-          themeMode.value = order[(order.indexOf(themeMode.value) + 1) % order.length];
-          localStorage.setItem('asr_theme', themeMode.value);
-        }
-        const themeIcon = computed(() => ({ auto: 'auto', light: 'sun', dark: 'moon' }[themeMode.value]));
-        const themeLabel = computed(() => ct({ auto: 'theme.auto', light: 'theme.light', dark: 'theme.dark' }[themeMode.value]));
-        const hasKey = computed(() => !!apiKey.value.trim());
-
-        // Naive UI 组件内置文案（空表/分页/确认按钮等）跟随语言
         const naiveLocale = computed(() => (locale.value === 'zh' ? naive.zhCN : naive.enUS));
         const naiveDateLocale = computed(() => (locale.value === 'zh' ? naive.dateZhCN : naive.dateEnUS));
-        // 文档导航入口随当前语言直达对应 README（英文 readme / 中文 readme_zh）
-        const docsHref = computed(() => (locale.value === 'en' ? '/web-ui/docs/readme' : '/web-ui/docs/readme_zh'));
-
-        // 服务状态点：加载时查一次 /v2/health（无鉴权端点），不做持续轮询；
-        // 状态存 key+detail，title 经 computed 翻译（语言切换即时生效）
-        const svc = reactive({ cls: '', key: 'checking', detail: '' });
-        const svcTitle = computed(() => {
-          if (svc.key === 'ready') return ct('svc.ready') + (svc.detail ? ' · ' + svc.detail : '');
-          if (svc.key === 'notReady') return ct('svc.notReady') + svc.detail;
-          return ct('svc.' + svc.key);
-        });
-        // 状态短文案（不含设备/模型明细——明细已在下方模型行）：合入模型卡顶部状态行
-        const svcState = computed(() => (svc.key === 'ready' ? ct('svc.ready') : svcTitle.value));
-
-        // 模型信息卡片：/v2/health 全量字段（应用栏 chip 图标悬停展示，随语言重渲染）
-        const health = reactive({ loaded: false });
-        const modelRows = computed(() => {
-          if (!health.loaded) return [];
-          const rows = [];
-          const add = (label, value, cls) => rows.push({ label, value, cls: cls || '' });
-          const onoff = (b) => b ? ct('model.on') : ct('model.off');
-          add(ct('model.mode'), health.mode);
-          add(ct('model.device'), health.device);
-          if (health.model_size) add(ct('model.modelSize'), health.model_size);
-          if (health.asr_backend) add(ct('model.asrBackend'), health.asr_backend);
-          if (health.vad_backend) add(ct('model.vadBackend'), health.vad_backend);
-          if (health.punc_backend) add(ct('model.puncBackend'), health.punc_backend);
-          add(ct('model.align'), onoff(health.align_enabled), health.align_enabled ? 'on' : 'off');
-          add(ct('model.punc'), onoff(health.punc_enabled), health.punc_enabled ? 'on' : 'off');
-          add(ct('model.speaker'), onoff(health.speaker_enabled), health.speaker_enabled ? 'on' : 'off');
-          add(ct('model.speakerDb'), onoff(health.speaker_db_enabled), health.speaker_db_enabled ? 'on' : 'off');
-          add(ct('model.configFile'), health.config_file || ct('model.none'), health.config_file ? '' : 'off');
-          return rows;
-        });
-
-        onMounted(async () => {
-          try {
-            const r = await fetch('/v2/health');
-            const d = await r.json();
-            if (r.ok) { Object.assign(health, d); health.loaded = true; }
-            if (r.ok && d.status === 'ready') {
-              svc.cls = 'ok';
-              svc.key = 'ready';
-              svc.detail = [d.device, d.model_size, d.asr_backend].filter(Boolean).join(' · ');
-            } else {
-              svc.cls = 'warn';
-              svc.key = 'notReady';
-              svc.detail = d.status || ('HTTP ' + r.status);
-            }
-          } catch (e) {
-            svc.cls = 'off';
-            svc.key = 'unreachable';
-          }
-        });
-
-        return { theme, themeOverrides, themeMode, themeIcon, themeLabel, cycleTheme, hasKey, svc, svcTitle, svcState, apiKey,
-                 modelRows, t: ct, locale, toggleLang, docsHref, naiveLocale, naiveDateLocale };
+        return { theme, themeOverrides, naiveLocale, naiveDateLocale };
       },
-    };
-  }
-
-  /* 统一挂载入口：注册 naive 与全局图标组件 */
-  function mountApp(AppBody) {
-    const app = createApp(makeRoot(AppBody));
+    });
     app.use(naive);
     app.component('a-icon', AIcon);
+    app.component('app-bar', AppBar);
+    app.component('tool-panel', ToolPanel);
     app.mount('#app');
+    document.getElementById('web-boot')?.remove();
   }
 
-  return { fmtTime, fmtMs, fmtDate, fmtBytes, spkIdx, apiKey, authHeaders, mountApp,
-           locale, setLang, toggleLang, langChosen, makeT };
+  return { docLink, recordFailure, fmtTime, fmtMs, fmtDate, fmtBytes, spkIdx, apiKey, authHeaders, mountApp, tr,
+    service, ready, refreshService, openKey, syncStoredKey, reportAuth, request, loadPolicy, locale, setLang, toggleLang, langChosen, makeT };
 })();

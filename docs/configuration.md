@@ -48,7 +48,7 @@
 |------|------|--------|------|
 | `--host` | IP 地址 | `127.0.0.1` | 监听地址，`0.0.0.0` 可局域网访问 |
 | `--port` | 端口号 | `8765` | 监听端口 |
-| `--web` / `--no-web` | - | 关闭 | Web UI（`/web-ui` 离线演示页、`/web-ui/stream` 实时测试页、`/web-ui/docs` 文档中心） |
+| `--web` / `--no-web` | - | 关闭 | 控制主服务是否挂载[网页](webui.md#部署方式)。普通示例 `web: true`，远端示例 `web: false`。命令行可覆盖，不影响实时接口或独立网页宿主 |
 | `--api-key` | 字符串 | 无 | API 密钥，设置后启用 Bearer Token 认证（覆盖 `ASR_API_KEY` 环境变量） |
 | `--max-segment` | 秒数 | `5` | VAD 切片合并最大时长 |
 | `--asr-batch-size` | 数字 | `32` | 离线推理每批 chunk 数（Qwen3 `max_inference_batch_size`）；亦影响 CPU/OpenVINO 分批粒度，须为正整数，显存吃紧可调小 |
@@ -257,7 +257,7 @@ enable_task_store: true
 
 - **结果可查，不做断点续跑**：重启时上次未完成（`pending` / `processing`）的任务标记为 `failed`（`error: "service restarted"`），不会自动重跑。
 - **过期清理仅在服务启动时执行**：终态超过 `task_retention_days` 天的记录被删除并回收空间。
-- 历史任务的查询与删除接口见 [API 文档 · 任务持久化对 API 的影响](api/v2/tasks.md#任务持久化对-api-的影响)。
+- 网页通过[部署策略](api/v2/basics.md#部署策略)读取实际留存设置。历史任务见[分页与搜索](api/v2/tasks.md#分页与搜索)和[取消与删除](api/v2/tasks.md#取消--删除任务)。
 - 只保存文本结果与元数据，**不留存音频原件**；持久化写入失败只告警，不影响任务执行。
 - 删除 `data/tasks.db` = 清空历史记录，不影响服务功能。对内容留存有更严格要求时，调小 `task_retention_days` 或关闭开关。
 
@@ -277,7 +277,7 @@ api_key: "sk-your-key"
 - **分离**：单文件/单会话作用域的匿名标签 `A`/`B`/`C`…，跨任务不保证同人同标签；任何环节失败只丢标签，转写不受影响。
 - **声纹库降级矩阵**：以下任一条件不满足时模块自动降级关闭（ERROR 日志 + `/v2/speakers*` 返回 503，服务正常启动）：① `enable_speaker` 开启且引擎加载成功；② `api_key` 非空；③ 建库成功。库内模板与当前引擎 `model_tag` 不一致时仅禁用登记/识别，查看与删除保留（被遗忘权）。
 - **数据永不自动清理**：`speakers.db` 无 TTL（与 tasks.db 的 7 天清理不同）——声纹是长期积累资产，越用识别越准；唯一删除途径为 `DELETE /v2/speakers/{id}`（硬删除 + 物理回收）或删除库文件。
-- **自动登记**：开启 `identify_speakers` 的离线转写中，未命中库且语音足量（默认 ≥10s）的说话人自动登记为「说话人_NN」，在 `/web-ui/speakers` 或 `PATCH /v2/speakers/{id}` 改名后，后续转写直接显示真名；实时路径不自动登记（在线聚类漂移易重复建档）；已命中库的说话人也不会自动追加模板（防样本投毒），补充样本需手动调用 `POST /v2/speakers/{id}/templates`。
+- **自动登记**。离线转写同时开启 `identify_speakers` 和 `speaker_auto_enroll` 时，未命中库且语音足量（默认 ≥10s）的说话人自动登记为「说话人_NN」。实时由 `stream_speaker_auto_enroll` 单独控制，默认关闭。匹配前可查[部署策略](api/v2/basics.md#部署策略)。在 `/web-ui/speakers` 或通过 `PATCH /v2/speakers/{id}` 改名后，后续转写使用新名称。已命中的说话人需在管理页或通过 `POST /v2/speakers/{id}/templates` 手动补充样本。
 - **合规**：登记接口强制 `consent=true` 双保险（接口 + 库约束）；开启自动登记即部署方声明已获数据主体同意；默认不留存音频；审计日志随库落盘。**备份 = 拷贝 `data/speakers.db` 单文件**（建议随常规备份计划），删库即彻底清除全部声纹数据。
 
 ## vLLM 原生流式模式

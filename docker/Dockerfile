@@ -28,7 +28,7 @@ RUN apt-get update && \
 WORKDIR /app
 
 # 安装项目依赖（requirements.txt 变更时重建此层）
-COPY asr-service/requirements.txt /app/requirements.txt
+COPY asr-service/requirements.txt asr-service/requirements-api.txt /app/
 RUN pip install --no-cache-dir --ignore-installed -r requirements.txt \
         --extra-index-url https://download.pytorch.org/whl/cu121
 

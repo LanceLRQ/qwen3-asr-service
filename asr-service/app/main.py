@@ -2,10 +2,10 @@ from contextlib import ExitStack
 import logging
 import os
 import sys
+from pathlib import Path
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
 
 from app.utils.logger import setup_logger
@@ -123,7 +123,20 @@ def create_app(args=None) -> FastAPI:
             _assemble_vllm(app, args, service, models)
         else:
             _assemble_standard(app, args, service, models)
-        _mount_root(app)
+        web_requested = getattr(args, "web", False)
+        web_ready = False
+        if web_requested:
+            try:
+                from app.web.mount import mount_web
+            except ModuleNotFoundError as exc:
+                if exc.name != "app.web" and not exc.name.startswith("app.web."):
+                    raise
+                logger.warning("缺少 Web UI 包 %s，仅提供 API", exc.name)
+            else:
+                web_ready = mount_web(app, Path(cfg.BASE_DIR).parent)
+                if web_ready:
+                    logger.info("Web UI 已启用，访问 http://%s:%s/web-ui", cfg.HOST, cfg.PORT)
+        _mount_root(app, serve_mode, web_requested, web_ready)
         startup.pop_all()
 
     @app.on_event("shutdown")
@@ -136,20 +149,21 @@ def create_app(args=None) -> FastAPI:
     return app
 
 
-def _mount_root(app: FastAPI) -> None:
+def _mount_root(app: FastAPI, mode: str, web_requested: bool, web_ready: bool) -> None:
     """根路径：已启用 Web UI 则跳转，否则回服务索引（避免空白/404）。"""
 
     @app.get("/", include_in_schema=False)
     async def root():
-        if cfg.ENABLE_WEB:
+        if web_ready:
             return RedirectResponse(url="/web-ui")
         return {
             "service": "Qwen3-ASR Service",
             "version": app.version,
-            "mode": cfg.SERVE_MODE,
+            "mode": mode,
             "health": "/v2/health",
             "capabilities": "/v2/capabilities",
-            "web_ui": "未启用，启动加 --web 开启 / disabled, start with --web",
+            "web_ui": ("网页资源不完整，请检查安装 / incomplete Web UI installation"
+                       if web_requested else "未启用，启动加 --web 开启 / disabled, start with --web"),
         }
 
 
@@ -276,10 +290,11 @@ def _assemble_standard(app, args, service, models):
     # 共性路由（两模式都挂）
     init_common(service_info)
     app.include_router(build_common_router("/v1"))
-    app.include_router(build_common_router("/v2"))
+    app.include_router(build_common_router("/v2", task_history=True))
 
     # 离线路由：v1（含 deprecated 别名）+ v2（同名复用）
-    init_routes(task_manager, task_store, tagger=tagger, scene_map=scene_map, runner=service.runner)
+    init_routes(task_manager, task_store, tagger=tagger, scene_map=scene_map, runner=service.runner,
+                capabilities=capabilities)
     app.include_router(build_offline_router("/v1", include_deprecated=True))
     app.include_router(build_offline_router("/v2"))
 
@@ -328,16 +343,6 @@ def _assemble_standard(app, args, service, models):
                         "支持中间结果" if capabilities["compat"]["realtime_partial"] else "整句")
         elif stream_enabled is False:
             logger.info("DashScope 实时兼容未挂载：需 --enable-stream")
-
-    # 条件挂载 Web UI
-    if getattr(args, "web", False):
-        from app.web.views import web_router, ASSETS_DIR, DOCS_MEDIA_DIR
-        app.include_router(web_router)
-        app.mount("/web-ui/assets", StaticFiles(directory=ASSETS_DIR), name="web-assets")
-        if os.path.isdir(DOCS_MEDIA_DIR):
-            app.mount("/web-ui/docs-media", StaticFiles(directory=DOCS_MEDIA_DIR), name="docs-media")
-        cfg.ENABLE_WEB = True       # 根路径据此跳转 /web-ui（仅实际挂载时置位）
-        logger.info(f"Web UI 已启用，访问 http://{cfg.HOST}:{cfg.PORT}/web-ui")
 
     logger.info(f"运行模式: {service_info}")
 
@@ -401,10 +406,10 @@ def _assemble_vllm(app, args, service, models):
 
     init_common(service_info)
     app.include_router(build_common_router("/v1"))
-    app.include_router(build_common_router("/v2"))
+    app.include_router(build_common_router("/v2", task_history=True))
 
     # 离线路由：v1（含 deprecated 别名）+ v2（同名复用）——与 standard 同一套契约
-    init_routes(task_manager, task_store, runner=service.runner)
+    init_routes(task_manager, task_store, runner=service.runner, capabilities=capabilities)
     app.include_router(build_offline_router("/v1", include_deprecated=True))
     app.include_router(build_offline_router("/v2"))
 
@@ -440,16 +445,6 @@ def _assemble_vllm(app, args, service, models):
         app.include_router(build_dashscope_ws_router())
         logger.info("DashScope 兼容接口已启用：/compat/dashscope/api/v1/*"
                     "（含实时 WS /api-ws/v1/inference、/realtime，支持中间结果）")
-
-    # 条件挂载 Web UI（演示页已内置 partial→final 实时渲染）
-    if getattr(args, "web", False):
-        from app.web.views import web_router, ASSETS_DIR, DOCS_MEDIA_DIR
-        app.include_router(web_router)
-        app.mount("/web-ui/assets", StaticFiles(directory=ASSETS_DIR), name="web-assets")
-        if os.path.isdir(DOCS_MEDIA_DIR):
-            app.mount("/web-ui/docs-media", StaticFiles(directory=DOCS_MEDIA_DIR), name="docs-media")
-        cfg.ENABLE_WEB = True
-        logger.info(f"Web UI 已启用，访问 http://{cfg.HOST}:{cfg.PORT}/web-ui")
 
     logger.info(f"运行模式: {service_info}")
     logger.info("实时转写已启用：WS /v2/asr/stream（路线A / vllm-native，含 partial）")

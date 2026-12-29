@@ -1,30 +1,52 @@
-/* AudioWorklet 处理器（实时页麦克风采集）：在独立音频线程缓冲 Float32 帧，
- * 累积 2048 样本后 postMessage（transferable）回主线程，由主线程重采样到 16k 并经 WS 发送。
- * worklet 不写 output（输出静音），连接 destination 仅为驱动音频图。
+/* 麦克风采集。音频线程将单声道输入重采样到 16 kHz，输出端保持静音。
+ * 主线程确认收帧，避免页面卡顿时消息队列无限积压。
  */
 class PCMWorklet extends AudioWorkletProcessor {
   constructor() {
     super();
-    this._buf = [];
-    this._count = 0;
-    this._target = 2048;
+    this.frame = new Float32Array(2048);
+    this.used = this.pending = this.sum = this.weight = 0;
+    this.port.onmessage = ({ data }) => {
+      if (data === 'ack') this.pending--;
+      if (data !== 'flush' || this.stopped) return;
+      this.stopped = true;
+      if (this.weight) this.frame[this.used++] = this.sum / this.weight;
+      if (this.used) this.postFrame();
+      this.port.postMessage('flushed');
+    };
+  }
+
+  postFrame() {
+    const frame = this.frame.subarray(0, this.used);
+    this.port.postMessage(frame, [frame.buffer]);
+    this.pending++;
+    this.used = 0;
+    if (!this.stopped) this.frame = new Float32Array(2048);
   }
 
   process(inputs) {
-    const ch = inputs[0] && inputs[0][0];
-    if (ch && ch.length) {
-      this._buf.push(new Float32Array(ch));
-      this._count += ch.length;
-      if (this._count >= this._target) {
-        const merged = new Float32Array(this._count);
-        let offset = 0;
-        for (const b of this._buf) {
-          merged.set(b, offset);
-          offset += b.length;
+    if (this.stopped) return false;
+    const ch = inputs[0]?.[0];
+    if (!ch || this.overflow) return true;
+    // 以整数计量输入样本在目标采样周期内的占比，跨音频块保留余量。
+    for (let i = 0; i < ch.length; i++) {
+      let left = 16000;
+      while (left > 0) {
+        const n = Math.min(left, sampleRate - this.weight);
+        this.sum += ch[i] * n;
+        this.weight += n;
+        left -= n;
+        if (this.weight < sampleRate) continue;
+        this.frame[this.used++] = this.sum / this.weight;
+        this.sum = this.weight = 0;
+        if (this.used === this.frame.length) {
+          if (this.pending >= 8) {
+            this.overflow = true;
+            this.port.postMessage('overflow');
+            return true;
+          }
+          this.postFrame();
         }
-        this.port.postMessage(merged, [merged.buffer]);
-        this._buf = [];
-        this._count = 0;
       }
     }
     return true;

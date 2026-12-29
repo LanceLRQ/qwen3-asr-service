@@ -98,12 +98,13 @@ venv/bin/python -m pip install -r requirements-test.txt   # 测试
 
 | 文件 | 用途 | 是否进运行期镜像 |
 |------|------|----------------|
-| `requirements.txt` | 运行期（torch/funasr/qwen_asr/fastapi/httpx 等） | ✅ |
-| `requirements-cpu.txt` | CPU/OpenVINO 变体 | ✅（按部署选） |
+| `requirements-api.txt`、`requirements-api-cpu.txt`、`requirements-api-vllm.txt` | 普通、CPU、vLLM 的服务端依赖，未声明 Markdown | 按引擎选 |
+| `requirements.txt`、`requirements-cpu.txt`、`requirements-vllm.txt` | 引用对应 API 清单并安装 Markdown | 默认一体镜像 |
+| `requirements-web.txt` | 独立网页宿主，仅 FastAPI、Uvicorn、Markdown | 独立网页镜像 |
 | `requirements-test.txt` | 单元测试（pytest 系 + httpx） | ❌ 仅 CI/开发 |
 | `scripts/e2e/requirements.txt` | 端到端冒烟独立环境（含官方 SDK） | ❌ 仅手动 E2E |
 
-新增**运行期**依赖加到 `requirements.txt`（如兼容层 DashScope 下载用的 `httpx`）；仅测试用的加到 `requirements-test.txt`。
+服务运行依赖加到对应 API 清单，仅测试用的加到 `requirements-test.txt`。网页包只通过公开 HTTP 和 WebSocket 接口访问业务功能。主服务仅在启用网页时导入挂载函数。镜像目标及代理见[网页部署](webui.md#部署方式)。
 
 ## 3. 运行测试
 
@@ -156,7 +157,7 @@ cd asr-service/scripts/e2e
 ### 5.2 文档
 
 - 对外文档放 `docs/`，**双语**：中文基名 + 英文 `_EN` 后缀。
-- 进 Web UI 文档中心的文档需在 `app/web/docs_site.py` 的 `_NAV_ORDER`/`_NAV_TITLES` 注册（白名单目录 `docs`/`docs/api`/`docs/api/v2` 自动扫描）。
+- 网页帮助扫描两个 README 和 `docs`、`docs/api`、`docs/api/v2`、`docs/api/compat` 直接包含的 Markdown。在 `app/web/docs_site.py` 的 `_NAV_ORDER` 和 `_NAV_TITLES` 设置导航顺序和短标题，随包媒体同步到 `docker/Dockerfile.web`。
 - `docs/plan/` 是**本地调研稿**（已 gitignore，不进版本控制、`docs_site` 绝不收录）；正式对外文档放 `docs/api/` 等白名单目录。
 
 ### 5.3 兼容接口扩展
@@ -186,7 +187,7 @@ venv/bin/python -m app.main --web --enable-stream \
   --enable-openai-api --enable-dashscope-api --compat-fetch-allow-private --api-key sk-xxx
 ```
 
-- `--web` 开 `/web-ui`（含 `/web-ui/docs` 文档中心、`stream.html` 实时测试页）。
+- `--web` 挂载 `/web-ui`、`/web-ui/stream`、`/web-ui/speakers` 和 `/web-ui/docs`。
 - 兼容实时 WS 在 standard 模式需 `--enable-stream`（vLLM 模式 `--serve-mode vllm` 下随兼容开关自动挂载，无需 `--enable-stream`）；DashScope 离线需 `--compat-fetch-allow-private`（允许下载本地音频 URL）。
 
 > ⚠️ **HTTP 代理坑**：若环境设了 `http_proxy`/`all_proxy`，客户端访问 `127.0.0.1` 会被代理拦截（表现为 503 / WebSocket 握手失败）。本地连本地服务务必绕过：`export NO_PROXY=127.0.0.1,localhost`（E2E 工具已内置绕过）。
@@ -198,6 +199,14 @@ venv/bin/python -m app.main --web --enable-stream \
 - 改代码先跑相关单测；改了对外契约同步更新 `docs/api/` 文档与文档中心注册。
 
 ## 8. 发布与镜像构建
+
+Web UI 版本在 `asr-service/app/web/version.py`。发布网页时更新 `WEB_UI_VERSION`，前端资源改动后从仓库根目录刷新 `ASSET_VERSION` 的 16 位摘要，再做静态检查。Node.js 只用于开发。浏览器和镜像验收另行执行，见[网页检查说明](../asr-service/tests/webui/README.md)与[升级与回退](webui.md#升级与回退)。
+
+```bash
+npm ci --ignore-scripts --prefix asr-service/tests/webui
+npm run stamp --prefix asr-service/tests/webui
+npm run check --prefix asr-service/tests/webui
+```
 
 镜像发布由 GitHub Actions 自动完成：推送 `vX.Y.Z` 形式的 git tag 即触发 `.github/workflows/docker-publish.yml`，并行构建并推送三种变体到 Docker Hub。
 
