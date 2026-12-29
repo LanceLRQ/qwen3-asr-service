@@ -2,11 +2,9 @@
 
 [← Compatibility APIs Overview](../compat_EN.md) ｜ [中文](dashscope.md) | **English**
 
-Drop-in shim for clients already built against the **Alibaba Cloud DashScope (Paraformer)** speech ecosystem. DashScope Paraformer **recorded-file recognition** (async): submit → poll → fetch second-hop result. Client `dashscope.base_http_api_url = "http://<host>:8765/compat/dashscope/api/v1"`.
+Use Paraformer for async file recognition and `WS /inference`. Qwen realtime uses `WS /realtime`. Both protocols run on this service. Enable `--enable-dashscope-api`. Standard mode also needs `--enable-stream` for WebSockets. See [authentication and base URLs](../compat_EN.md#2-authentication).
 
-> Offline endpoints need `--enable-dashscope-api` at startup; realtime additionally needs `--enable-stream`. Authentication and client pointing: see the [Compatibility APIs Overview](../compat_EN.md#2-authentication).
-
-> ⚠️ The DashScope endpoint only accepts `file_urls` (a list of URLs downloaded server-side). For **local file upload**, use the OpenAI endpoint [`/audio/transcriptions`](openai_EN.md#transcription) (multipart) or native [`POST /v2/asr`](../v2/transcription_EN.md).
+For offline recognition use `dashscope.base_http_api_url = "http://<host>:8765/compat/dashscope/api/v1"`. This API takes `file_urls`. For multipart uploads use [OpenAI](openai_EN.md#transcription) or [native v2](../v2/transcription_EN.md).
 
 ## Table of Contents
 
@@ -14,6 +12,7 @@ Drop-in shim for clients already built against the **Alibaba Cloud DashScope (Pa
 - [Poll](#poll)
 - [Second-hop transcript](#second-hop-transcript)
 - [Realtime `WS /inference`](#realtime)
+- [Qwen `WS /realtime`](#qwen-realtime)
 - [Error codes](#error-codes)
 
 ---
@@ -96,6 +95,32 @@ Paraformer realtime (standard mode needs `--enable-stream`; under vLLM mode `--s
 6. The same connection can issue another `run-task` (connection reuse)
 
 > **Capabilities & limits**: depends on the serving mode — **standard** (VAD-offline) emits only whole sentences `result-generated` (`sentence_end:true`), no intermediate results (`sentence_end:false`); **vLLM** (`--serve-mode vllm`, native streaming) streams intermediate `result-generated` within a sentence (`sentence_end:false`, cumulative text, `begin_time`/`end_time`=null, no `words`), then a final `sentence_end:true`. DashScope's intermediate-result semantics are inherently cumulative and align naturally with vLLM partials — forwarded cleanly (not best-effort).
+
+---
+
+## Qwen Realtime
+
+```text
+ws://<host>:8765/compat/dashscope/api-ws/v1/realtime?model=qwen3-asr-flash-realtime
+```
+
+This service uses the model loaded at startup and requires no cloud key or quota. The default alias above also accepts the snapshot suffixes `-2025-10-27` and `-2026-02-10`. Other names return `invalid_model` and close with code 1008. With the DashScope Python SDK, pass the URL without the query string and the alias separately as `model`.
+
+After `session.created`, you can update the session before streaming. Omitted fields keep their values. Supply a valid language string or omit `language` at the start for automatic detection. A manual turn looks like this.
+
+```json
+{"event_id":"c1","type":"session.update","session":{"input_audio_format":"pcm","sample_rate":16000,"input_audio_transcription":{"language":"zh"},"turn_detection":null}}
+```
+
+- Wait for `session.updated`. Send `input_audio_buffer.append` with Base64 audio in `audio`. Use mono signed 16-bit little-endian PCM (`pcm` or `pcm16`) at 16000 Hz (default) or 8000 Hz. Opus is unsupported. The decoded frame limit defaults to 2 MiB. Invalid or oversized frames return `invalid_value` or `frame_too_large` and leave queued audio intact.
+- **Manual** (`turn_detection: null`). Each `input_audio_buffer.commit` with pending audio produces one `input_audio_buffer.committed`, one `conversation.item.created` and one `conversation.item.input_audio_transcription.completed`. Internal splits are combined. Committed silence gives an empty transcript. An empty commit returns `input_audio_buffer_commit_empty`.
+- **Automatic** (default). Set `turn_detection` to `{"type":"server_vad","silence_duration_ms":400}` to adjust trailing silence (200–2000 ms). Speech start and stop precede automatic commitment. Manual commits with pending audio return `invalid_value` in this mode. vLLM can also send `conversation.item.input_audio_transcription.text`. Replace the preview with `text + stash` each time. The final `transcript` is authoritative.
+- Match `item_id` to `item.id` in the creation event. `previous_item_id` points to the preceding item. Finish with `session.finish`. Pending speech completes before `session.finished`, followed by a normal close. With no speech left, the server only sends `session.finished`. An inference failure after commitment emits `…failed` and closes with code 1011.
+- After an automatic turn, use `session.update` to switch to manual mode even if the client keeps sending all-zero PCM frames. This silence counts toward the timeline and is excluded from the next commit.
+- If speech is pending or manual audio is uncommitted, the server returns `invalid_config` and keeps the audio. To preserve short utterances, standard mode treats nonzero buffered samples as pending, so microphone noise can also block an update. vLLM checks whether the speech segment has ended.
+- Invalid configuration at a turn boundary closes with code 1008. The local backend uses its own VAD threshold and prefix padding. Only an explicit language hint is echoed. No emotion labels are generated.
+
+Protocol references cover the [client events](https://help.aliyun.com/zh/model-studio/qwen-asr-realtime-client-events) and [server events](https://help.aliyun.com/zh/model-studio/qwen-asr-realtime-server-events). The local limits above apply.
 
 ---
 

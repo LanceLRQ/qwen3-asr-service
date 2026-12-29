@@ -2,7 +2,7 @@
 
 [← API v2 Overview](v2_EN.md) ｜ [中文](compat.md) | **English**
 
-Drop-in compatibility shims for clients already built against the **OpenAI** or **Alibaba Cloud DashScope (Paraformer)** speech ecosystems: just point the SDK's base url at this service's `/compat/...` prefix — no business-code changes. The compat layer is an adapter shim that reuses the existing transcription pipeline and task queue, fully isolated from the native `/v1` and `/v2`.
+Drop-in compatibility shims for clients already built against the **OpenAI** or **Alibaba Cloud DashScope (Paraformer and Qwen realtime)** speech ecosystems: just point the SDK's base url at this service's `/compat/...` prefix — no business-code changes. The compat layer is an adapter shim that reuses the existing transcription pipeline and task queue, fully isolated from the native `/v1` and `/v2`.
 
 > Compat APIs are **off by default**; enable them explicitly at startup:
 > ```bash
@@ -21,7 +21,7 @@ The compat APIs are split by upstream ecosystem into two sub-documents:
 | Sub-document | Contents |
 |--------------|----------|
 | [OpenAI Compatibility API](compat/openai_EN.md) | Transcription `POST /audio/transcriptions`, SSE streaming, translation (501), models, realtime `WS /realtime`, OpenAI error codes |
-| [DashScope Compatibility API](compat/dashscope_EN.md) | Recorded-file recognition (submit / poll / second-hop), realtime `WS /inference`, DashScope error codes |
+| [DashScope Compatibility API](compat/dashscope_EN.md) | Recorded-file recognition (submit / poll / second-hop), realtime `WS /inference` and `WS /realtime`, DashScope error codes |
 
 This page covers cross-ecosystem common ground: client pointing, authentication, capability cheatsheet, and compat-vs-native tradeoffs.
 
@@ -34,9 +34,16 @@ Both upstream SDKs support overriding the base url — point it at this service'
 | OpenAI Python SDK | `OpenAI(base_url=...)` | `http://<host>:8765/compat/openai/v1` |
 | OpenAI realtime | ws base | `ws://<host>:8765/compat/openai/v1` |
 | DashScope SDK | `dashscope.base_http_api_url` | `http://<host>:8765/compat/dashscope/api/v1` |
-| DashScope realtime | `dashscope.base_websocket_api_url` | `ws://<host>:8765/compat/dashscope/api-ws/v1` |
+| DashScope realtime (Paraformer) | `dashscope.base_websocket_api_url` | `ws://<host>:8765/compat/dashscope/api-ws/v1` |
+| DashScope realtime (Qwen3-ASR-Flash-Realtime) | WebSocket URL | `ws://<host>:8765/compat/dashscope/api-ws/v1/realtime?model=qwen3-asr-flash-realtime` |
 
 Sub-paths after the prefix are preserved verbatim (hardcoded by the SDKs), so compat paths never collide with `/v1` or `/v2`.
+
+### DashScope Qwen3-ASR-Flash-Realtime WebSocket
+
+Use `/realtime` for Qwen JSON events and Base64 PCM16, or `/inference` for Paraformer tasks and binary PCM. Both share authentication, session slots and the local streaming backend. Enable `--enable-dashscope-api` and, in standard mode, `--enable-stream`.
+
+The model query selects a protocol alias. Audio stays on this service and the running model stays the same. See [Qwen configuration, turn handling and limits](compat/dashscope_EN.md#qwen-realtime).
 
 ## 2. Authentication
 
@@ -52,8 +59,8 @@ When the service is started with `--api-key`, all compat endpoints require `Auth
 | Speaker diarization | ➖ (no OpenAI field) | ✅ diarization_enabled |
 | Translation | ❌ 501 | ➖ n/a |
 | HTTP streaming | ✅ stream=true (SSE) | ➖ n/a |
-| Realtime whole-sentence | ✅ completed | ✅ result-generated |
-| Realtime per-token delta | ✅ delta (vLLM mode only, best-effort) | ✅ intermediate results (vLLM mode only) |
+| Realtime whole-sentence | ✅ completed | ✅ Paraformer `result-generated` / Qwen `completed` |
+| Realtime per-token delta | ✅ delta (vLLM mode only, best-effort) | ✅ Paraformer interim results / Qwen `text` + `stash` (vLLM server VAD) |
 | Confidence/logprob | ➖ placeholder | ➖ not provided |
 | Prompt/temperature/hotwords/disfluency | ❌ ignored | ❌ ignored |
 
@@ -89,7 +96,7 @@ Sending `input_audio_buffer.commit` with an empty buffer returns an `error` with
 - The default is `server_vad`. Committing while speech is active emits `speech_stopped` before the receipt. The backend controls detection thresholds and silence duration. Additional VAD settings are echoed but do not override backend settings. Updates with pending audio return `invalid_config` and preserve the audio and settings.
 - Committed audio with no recognized speech completes with an empty transcript. An inference failure after commitment emits `conversation.item.input_audio_transcription.failed` for that item and closes the connection. Wait for the terminal event before disconnecting.
 - vLLM uses an energy threshold. Sustained loud background noise can trigger speech events and provisional deltas. Use `completed` for the final text.
-- Only the OpenAI adapter enables internal VAD events. Native `/v2/asr/stream` clients cannot enable them.
+- The OpenAI and Qwen adapters enable internal VAD events. Native `/v2/asr/stream` clients cannot enable them.
 
 ## Compat vs native v2
 

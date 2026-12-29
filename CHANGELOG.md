@@ -8,7 +8,10 @@
 ### 修复
 - **OpenAI Realtime 转写回执**（#31、#32）：自动断句按 `speech_started` → `speech_stopped` → `committed` → `conversation.item.created` → `completed` 下发。每句共用一个 `item_id`，通过 `previous_item_id` 关联前一句。
 - `session.update` 支持 GA 和 beta 路径。设置 `turn_detection: null` 后由客户端决定提交边界，每次提交只返回一条消息。静音提交以空文本结束，空缓冲提交返回 `input_audio_buffer_commit_empty`，已提交的推理失败返回 `…failed`。
-- 修复连续提交、长句切分和噪声过滤后边界遗漏或编号复用的问题。原生 `/v2/asr/stream` 与 DashScope 不下发内部 VAD 事件。
+- 修复连续提交、长句切分和噪声过滤后边界遗漏或编号复用的问题。原生 `/v2/asr/stream` 与 DashScope Paraformer 不下发内部 VAD 事件。
+
+### 新增
+- 新增 DashScope `WS /compat/dashscope/api-ws/v1/realtime`（#33），兼容 Qwen3-ASR-Flash-Realtime 的自动断句、手动提交和会话结束事件。支持 8/16 kHz Base64 PCM16，沿用本地模型和实时并发限制，原有 Paraformer `/inference` 端点保留。
 
 ## [2.4.2] - 2026-09-15
 
