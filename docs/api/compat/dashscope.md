@@ -2,11 +2,9 @@
 
 [← 兼容接口概览](../compat.md) ｜ **中文** | [English](dashscope_EN.md)
 
-为已接入 **阿里云 DashScope（Paraformer）** 语音生态的客户端提供 drop-in 垫片。DashScope Paraformer **录音文件识别**（异步）：提交 → 轮询 → 取二跳结果。客户端 `dashscope.base_http_api_url = "http://<host>:8765/compat/dashscope/api/v1"`。
+Paraformer 提供异步文件识别和 `WS /inference`，Qwen 实时转写使用 `WS /realtime`。启动时开启 `--enable-dashscope-api`，standard 模式使用 WebSocket 还需 `--enable-stream`。参见[认证与客户端地址](../compat.md#2-认证)。
 
-> 离线接口需启动时 `--enable-dashscope-api`；实时识别另需 `--enable-stream`。认证与客户端指向见[兼容接口概览](../compat.md#2-认证)。
-
-> ⚠️ DashScope 端点只接受 `file_urls`（URL 列表，服务端下载）。如需**本地文件上传**，请改用 OpenAI 端点 [`/audio/transcriptions`](openai.md#转写)（multipart 上传）或原生 [`POST /v2/asr`](../v2/transcription.md#提交-asr-任务)。
+离线识别设置 `dashscope.base_http_api_url = "http://<host>:8765/compat/dashscope/api/v1"`，通过 `file_urls` 提交文件地址。如需直接上传文件，请用 [OpenAI](openai.md#转写) 或[原生 v2](../v2/transcription.md#提交-asr-任务)。
 
 ## 目录
 
@@ -14,6 +12,7 @@
 - [轮询](#轮询)
 - [二跳转写结果](#二跳转写结果)
 - [实时识别 `WS /inference`](#实时识别)
+- [Qwen `WS /realtime`](#qwen-realtime)
 - [错误码](#错误码)
 
 ---
@@ -96,6 +95,30 @@ Paraformer realtime（standard 模式需 `--enable-stream`；vLLM 模式 `--serv
 6. 同一连接可再发 `run-task` 起新任务（连接复用）
 
 > **能力与限制**：取决于运行模式——**standard**（VAD-offline）只产整句 `result-generated`（`sentence_end:true`），不产中间结果（`sentence_end:false`）；**vLLM**（`--serve-mode vllm`，原生流式）在句内逐步下发中间 `result-generated`（`sentence_end:false`，累计文本，`begin_time`/`end_time`=null、不带 `words`），句末再发 `sentence_end:true` 整句。DashScope 中间结果语义本就累计，与 vLLM partial 天然契合、干净直发（非 best-effort）。
+
+---
+
+## Qwen Realtime
+
+```text
+ws://<host>:8765/compat/dashscope/api-ws/v1/realtime?model=qwen3-asr-flash-realtime
+```
+
+转写使用启动时加载的模型，无需百炼密钥或云端额度。上面的默认别名还可加快照后缀 `-2025-10-27` 或 `-2026-02-10`。其他名称会收到 `invalid_model`，连接以 1008 关闭。使用 DashScope Python SDK 时，URL 去掉查询部分，将别名作为 `model` 单独传入。
+
+收到 `session.created` 后可先更新配置，省略的字段沿用已有值。语言提示需使用有效的语言字符串。首次连接时省略 `language` 即可让后端自动识别。以下是一次手动提交的示例。
+
+```json
+{"event_id":"c1","type":"session.update","session":{"input_audio_format":"pcm","sample_rate":16000,"input_audio_transcription":{"language":"zh"},"turn_detection":null}}
+```
+
+- 等待 `session.updated`。用 `input_audio_buffer.append` 的 `audio` 字段发送 Base64 音频。仅支持单声道小端有符号 PCM16（`pcm` 或 `pcm16`），采样率为 16000 Hz（默认）或 8000 Hz，暂不支持 Opus。解码后单帧默认上限 2 MiB。坏帧和超限帧分别返回 `invalid_value` 和 `frame_too_large`，此前的音频仍保留。
+- **手动模式**（`turn_detection: null`）。有音频时，每次 `input_audio_buffer.commit` 依次收到一组 `input_audio_buffer.committed`、`conversation.item.created`、`conversation.item.input_audio_transcription.completed`。内部断句会合并。提交静音得到空文本，空缓冲提交返回 `input_audio_buffer_commit_empty`。
+- **自动模式**（默认）。可设置 `turn_detection` 为 `{"type":"server_vad","silence_duration_ms":400}`，尾静音范围为 200–2000 ms。自动提交前会发出语音起止事件。此时对待处理音频手动提交会返回 `invalid_value`。vLLM 还可发送 `conversation.item.input_audio_transcription.text`，每次用 `text + stash` 替换预览，最终以 `transcript` 为准。
+- 用 `item_id` 关联同一条消息，创建事件对应字段为 `item.id`，`previous_item_id` 指向上一条。发送 `session.finish` 后，剩余语音先完成转写，再收到 `session.finished` 并正常关闭。没有剩余语音时只返回 `session.finished`。已提交的识别任务失败时会收到 `…failed`，连接以 1011 关闭。
+- 在两次提交之间修改配置。存在待处理音频时更新配置会返回 `invalid_config` 并保留原音频。空闲时配置非法会以 1008 关闭。检测阈值和前置补偿由本地后端决定。仅回显显式指定的语言，不生成情绪标签。
+
+协议参考百炼的[客户端事件](https://help.aliyun.com/zh/model-studio/qwen-asr-realtime-client-events)和[服务端事件](https://help.aliyun.com/zh/model-studio/qwen-asr-realtime-server-events)，本地支持范围以上述说明为准。
 
 ---
 
