@@ -4,7 +4,8 @@
 端点与上游 SDK/协议契约对齐——覆盖单测 mock 覆盖不到的「SDK 实际字段/编码、WS 握手」。
 
 - 离线走 **官方 SDK**（openai / dashscope）
-- 实时走 **裸 WebSocket**（websockets）
+- OpenAI 和 Paraformer 实时走 **裸 WebSocket**（websockets）
+- Qwen 实时走 **DashScope Python SDK**，验证同一连接连续提交静音和语音、关联消息编号以及会话结束回调（实测 SDK 1.25.21）
 - mock 服务复用项目 compat 代码 + 固定转写结果，**不需真模型**
 
 ## 一键跑（默认 mock 服务）
@@ -36,7 +37,7 @@ python -m app.main --enable-openai-api --enable-dashscope-api --enable-stream \
 
 ```bash
 ./run.sh --list                                   # 列出所有 check
-./run.sh --only openai-realtime,dashscope-realtime
+./run.sh --only openai-realtime,dashscope-realtime,dashscope-qwen-realtime
 ./run.sh --skip dashscope-offline
 ./run.sh --audio /path/to/speech.wav
 ```

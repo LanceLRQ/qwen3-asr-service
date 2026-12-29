@@ -2,10 +2,10 @@
 """兼容接口端到端冒烟测试工具（OpenAI / DashScope drop-in）。
 
 用真实客户端连一个**正在运行**的服务，验证 /compat/* 端点与上游 SDK/协议契约对齐——
-覆盖单测 mock 覆盖不到的「SDK 实际字段/编码」。离线走官方 SDK，实时走裸 WebSocket。
+覆盖单测 mock 覆盖不到的「SDK 实际字段/编码」。离线和 Qwen 实时走官方 SDK，其余实时端点走裸 WebSocket。
 
 前置：
-  1. 安装 E2E 依赖：  venv/bin/pip install -r requirements-e2e.txt
+  1. 在 asr-service 目录用 scripts/e2e/run.sh 创建独立环境并验证模拟服务。
   2. 启动带兼容接口的服务，例如：
        python -m app.main --enable-openai-api --enable-dashscope-api --enable-stream \
          --compat-fetch-allow-private --api-key sk-xxx
@@ -13,9 +13,9 @@
        暴露成 http://127.0.0.1:PORT/a.wav，服务需允许下载回环地址）
 
 用法：
-  python scripts/compat_e2e.py --base-url http://127.0.0.1:8765 --api-key sk-xxx
-  python scripts/compat_e2e.py --only openai-transcribe-json,dashscope-offline
-  python scripts/compat_e2e.py --audio /path/to/speech.wav --skip dashscope-realtime
+  scripts/e2e/run.sh --base-url http://127.0.0.1:8765 --api-key sk-xxx
+  scripts/e2e/run.sh --only dashscope-qwen-realtime,dashscope-offline
+  scripts/e2e/run.sh --audio /path/to/speech.wav --skip dashscope-realtime
 
 退出码：全部通过 0，有失败 1，前置缺失（依赖/音频/服务不可达）2。
 """
@@ -380,6 +380,53 @@ def check_dashscope_realtime(args, pcm, sr):
     return f"result-generated×{len(sentences)} 首句={sentences[0][:16]!r}"
 
 
+def check_qwen_realtime(args, pcm, sr):
+    """用本地端点验证 DashScope SDK 的连续提交和会话结束回调。"""
+    try:
+        from dashscope.audio.qwen_omni import MultiModality, OmniRealtimeCallback, OmniRealtimeConversation
+        from dashscope.audio.qwen_omni.omni_realtime import TranscriptionParams
+    except ImportError:
+        raise Skip("缺少支持 Qwen 实时转写的 dashscope SDK")
+
+    events = []
+
+    class Callback(OmniRealtimeCallback):
+        def on_event(self, message):
+            events.append(message)
+
+    # SDK 自行追加 ?model=，鉴权通过 Bearer 头传递。显式指定本地 URL 和本地凭据。
+    url = _ws_url(args, "/compat/dashscope/api-ws/v1/realtime").partition("?")[0]
+    client = OmniRealtimeConversation(
+        model="qwen3-asr-flash-realtime", url=url, callback=Callback(), api_key=args.api_key or "local")
+    client.connect()
+    try:
+        client.update_session(
+            output_modalities=[MultiModality.TEXT], enable_turn_detection=False,
+            transcription_params=TranscriptionParams(language="zh", sample_rate=sr))
+        for audio in (bytes(sr // 10 * 2), pcm):
+            for frame in _frames(audio, sr):
+                client.append_audio(base64.b64encode(frame).decode())
+            client.commit()  # 不等待第一句结果，立即追加下一段
+        client.end_session(timeout=60)
+    finally:
+        client.close()
+
+    turn = ["input_audio_buffer.committed", "conversation.item.created",
+            "conversation.item.input_audio_transcription.completed"]
+    assert [e["type"] for e in events] == [
+        "session.created", "session.updated", *turn, *turn, "session.finished"], events
+    assert events[1]["session"]["turn_detection"] is None
+    assert events[1]["session"]["sample_rate"] == sr
+    previous = None
+    for i in (2, 5):
+        committed, created, completed = events[i:i + 3]
+        assert committed["item_id"] == created["item"]["id"] == completed["item_id"] != previous
+        assert committed["previous_item_id"] == created["previous_item_id"] == previous
+        previous = committed["item_id"]
+    assert events[4]["transcript"] == "" and events[7]["transcript"].strip(), events
+    return f"连续提交与会话结束正常，语音={events[7]['transcript'][:16]!r}"
+
+
 # ═══════════════════ 主流程 ═══════════════════
 
 def main():
@@ -414,6 +461,7 @@ def main():
         "dashscope-offline": lambda: check_dashscope_offline(args),
         "openai-realtime": lambda: check_openai_realtime(args, *_audio()),
         "dashscope-realtime": lambda: check_dashscope_realtime(args, *_audio()),
+        "dashscope-qwen-realtime": lambda: check_qwen_realtime(args, *_audio()),
     }
 
     if args.list:
