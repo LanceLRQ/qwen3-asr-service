@@ -116,6 +116,16 @@ def test_submit_returns_pending_task_id(ds_client):
 
 # ─── 全链路 submit → poll → 二跳 ───
 
+def test_poll_openapi_operation_ids(ds_client):
+    # 逐个核对方法，避免 GET 和 POST 共用一个随进程变化的 operationId。
+    paths = ds_client().get("/openapi.json").json()["paths"]
+    poll = paths["/compat/dashscope/api/v1/tasks/{task_id}"]
+    assert {method: op["operationId"] for method, op in poll.items()} == {
+        "get": "query_task_compat_dashscope_api_v1_tasks__task_id__get",
+        "post": "query_task_compat_dashscope_api_v1_tasks__task_id__post",
+    }
+
+
 def test_full_flow_succeeded(ds_client):
     tm = FakeTM()
     client = ds_client(task_manager=tm)
@@ -382,9 +392,13 @@ def test_waiting_for_download_or_processing_stays_pending(ds_client, monkeypatch
         assert out["results"][0]["code"] is None
 
 
-def test_poll_unknown_task_404(ds_client):
-    client = ds_client(task_manager=FakeTM())
-    r = client.get("/compat/dashscope/api/v1/tasks/nope")
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_poll_auth_and_unknown_task(ds_client, method):
+    client = ds_client(task_manager=FakeTM(), api_key="sk-secret")
+    path = "/compat/dashscope/api/v1/tasks/nope"
+    r = client.request(method, path)
+    assert r.status_code == 401 and r.json()["code"] == "InvalidApiKey"
+    r = client.request(method, path, headers={"Authorization": "Bearer sk-secret"})
     assert r.status_code == 404 and r.json()["code"] == "UNKNOWN_TASK"
 
 

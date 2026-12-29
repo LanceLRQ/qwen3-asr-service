@@ -273,7 +273,9 @@ def build_dashscope_router(prefix: str = "/compat/dashscope/api/v1") -> APIRoute
     dep = [Depends(verify_dashscope_key)]
     r.add_api_route("/services/audio/asr/transcription", create_transcription,
                     methods=["POST"], dependencies=dep)
-    r.add_api_route("/tasks/{task_id}", query_task, methods=["GET", "POST"], dependencies=dep)
+    # FastAPI 按路由生成 operationId，分开注册才能为每个查询方法保留稳定的名称。
+    for method in ("GET", "POST"):
+        r.add_api_route("/tasks/{task_id}", query_task, methods=[method], dependencies=dep)
     r.add_api_route("/tasks/{task_id}/transcription/{idx}", get_transcription,
                     methods=["GET"], dependencies=dep)
     return r
