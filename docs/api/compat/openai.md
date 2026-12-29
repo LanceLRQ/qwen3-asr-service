@@ -108,10 +108,15 @@ OpenAI Realtime transcription 会话（standard 模式需 `--enable-stream`；vL
 1. 服务端 → `session.created`（连接即下发）
 2. 客户端 → `session.update`：配置语言/采样率（兼容 GA `session.audio.input` 与 beta 字段路径）
 3. 客户端 → `input_audio_buffer.append`：`{"type":"...append","audio":"<base64 PCM16>"}`（持续）
-4. 客户端 → `input_audio_buffer.commit`（或关闭连接）触发末句冲刷
-5. 服务端 → 每句 `conversation.item.input_audio_transcription.completed`：`{"item_id":"item_0","transcript":"识别整句"}`
+4. 自动断句时，服务端依次发送 `speech_started`、`speech_stopped`、`committed`、`conversation.item.created` 和 `conversation.item.input_audio_transcription.completed`。最后一个事件的 `transcript` 是整句文本。
+5. 手动模式将 `session.audio.input.turn_detection` 设为 `null`。客户端发送 `input_audio_buffer.commit` 后依次收到 `committed`、`conversation.item.created` 和 `completed`。等终态到达后再关闭连接，直接断开会丢弃未提交音频。
 
-> **能力与限制**：取决于运行模式——**standard**（VAD-offline，`partial_results=false`）只产整句 `…completed`，不产逐字 `…delta`；**vLLM**（`--serve-mode vllm`，原生流式，`partial_results=true`）在句内逐步下发 `…delta`，句末再发 `…completed` 整句。vLLM 的 `…delta` 为 **best-effort**：partial 是当前句累计文本且可能修订，仅纯追加时取新增后缀作 delta、修订帧跳过，权威全文仍以 `…completed` 为准。
+**能力与限制**
+
+- 两种模式下，同一条消息的 `item_id` 与 `item.created` 里的 `item.id` 一致。用 `previous_item_id` 关联上一条消息。
+- 自动模式下，vLLM 在语音开始后还可发送 `…delta`。只发已下发文本的新增后缀，修订以 `…completed` 为准。standard 和手动模式只提供最终文本。
+- 已提交的静音或被过滤的片段以空字符串结束。没有待提交音频时，重复提交返回 `input_audio_buffer_commit_empty`。已提交的转写失败会返回同一条消息的 `conversation.item.input_audio_transcription.failed` 并关闭连接。
+- [事件序列和配置限制](../compat.md#实时转写生命周期事件openai-realtime)
 
 ---
 

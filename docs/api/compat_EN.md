@@ -61,7 +61,7 @@ When the service is started with `--api-key`, all compat endpoints require `Auth
 
 ## Realtime transcription lifecycle events (OpenAI Realtime)
 
-`WS /compat/openai/v1/realtime?intent=transcription` emits the full OpenAI Realtime lifecycle. The same `item_id` is shared across `speech_started` → `speech_stopped` → `committed` → `item.created` → `completed`, and a new id is allocated for the next utterance.
+`WS /compat/openai/v1/realtime?intent=transcription` supports the transcription events below. The same `item_id` is shared across `speech_started` → `speech_stopped` → `committed` → `item.created` → `completed`, and a new id is allocated for the next utterance.
 
 Server VAD (`turn_detection: {"type": "server_vad"}`):
 
@@ -85,8 +85,11 @@ Sending `input_audio_buffer.commit` with an empty buffer returns an `error` with
 
 - Late or duplicate VAD ends do not emit a second `committed`, and never append `speech_stopped` after `committed`.
 - `session.update` accepts both GA (`session.audio.input.turn_detection`) and beta (`session.turn_detection`) paths, and echoes `turn_detection` in `session.updated`.
-- With `turn_detection: null`, `speech_started` / `speech_stopped` are suppressed as required by the protocol. The backend still uses VAD for transcription segmentation; manual `commit` still produces `committed` / `completed` as usual.
-- Backend VAD frames are opt-in for the compat layer (`emit_vad_events`); the native `/v2/asr/stream` keeps them off by default, so its frame sequence and behaviour are unchanged.
+- With `turn_detection: null`, the backend may split audio internally at speech boundaries or length limits. It combines these segments into a single item at commit. Manual turns emit no speech boundary events or deltas.
+- The default is `server_vad`. Committing while speech is active emits `speech_stopped` before the receipt. The backend controls detection thresholds and silence duration. Additional VAD settings are echoed but do not override backend settings. Updates with pending audio return `invalid_config` and preserve the audio and settings.
+- Committed audio with no recognized speech completes with an empty transcript. An inference failure after commitment emits `conversation.item.input_audio_transcription.failed` for that item and closes the connection. Wait for the terminal event before disconnecting.
+- vLLM uses an energy threshold. Sustained loud background noise can trigger speech events and provisional deltas. Use `completed` for the final text.
+- Only the OpenAI adapter enables internal VAD events. Native `/v2/asr/stream` clients cannot enable them.
 
 ## Compat vs native v2
 

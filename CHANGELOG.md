@@ -6,9 +6,9 @@
 ## [Unreleased]
 
 ### 修复
-- **OpenAI Realtime 兼容接口补齐生命周期事件**：`/compat/openai/v1/realtime` 此前只下发 `conversation.item.input_audio_transcription.completed`，依赖标准事件的客户端在说话结束后卡住。现在服务端 VAD 模式按 `speech_started` → `speech_stopped` → `committed` → `conversation.item.created` → `completed` 下发；手动 `input_audio_buffer.commit` 在此前队列音频处理后回 `committed` + `item.created`，随后 `completed`；空缓冲 commit 返回 `input_audio_buffer_commit_empty` 错误，自动收句后迟到的 commit 不再创建空 item。同一句共用同一 `item_id`，下一句自动换新；迟到/重复的 VAD end 不重复回执、不乱序。`session.update` 同时兼容 GA（`session.audio.input.turn_detection`）与 beta（`session.turn_detection`），`session.updated` 按输入路径回显，未指定时使用 GA 结构；`turn_detection: null` 时按协议抑制 `speech_started` / `speech_stopped`，但手动 commit 与 completed 保持正常。
-- 后端 `StreamSession` / `VllmStreamSession` 新增可选 `emit_vad_events`（经 `configure()` 传入，默认关闭），standard 与 vLLM 两种模式行为一致；原生 `/v2/asr/stream` 帧序列与行为不变。
-- 同步 OpenAI Realtime 生命周期事件的中英文兼容文档，补充 standard / vLLM 模式对应测试。
+- **OpenAI Realtime 转写回执**（#31、#32）：自动断句按 `speech_started` → `speech_stopped` → `committed` → `conversation.item.created` → `completed` 下发。每句共用一个 `item_id`，通过 `previous_item_id` 关联前一句。
+- `session.update` 支持 GA 和 beta 路径。设置 `turn_detection: null` 后由客户端决定提交边界，每次提交只返回一条消息。静音提交以空文本结束，空缓冲提交返回 `input_audio_buffer_commit_empty`，已提交的推理失败返回 `…failed`。
+- 修复连续提交、长句切分和噪声过滤后边界遗漏或编号复用的问题。原生 `/v2/asr/stream` 与 DashScope 不下发内部 VAD 事件。
 
 ## [2.4.2] - 2026-09-15
 
