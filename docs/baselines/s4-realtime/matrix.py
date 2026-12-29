@@ -1,4 +1,4 @@
-"""三种 WebSocket 实时协议的黑盒验收。Python >= 3.11。"""
+"""四种 WebSocket 实时协议的黑盒验收。Python >= 3.11。"""
 import argparse
 import asyncio
 import base64
@@ -16,6 +16,7 @@ from websockets.exceptions import InvalidStatus
 PATHS = {
     "native": "/v2/asr/stream",
     "openai": "/compat/openai/v1/realtime",
+    "qwen": "/compat/dashscope/api-ws/v1/realtime",
     "dashscope": "/compat/dashscope/api-ws/v1/inference",
 }
 TEXTS = ["The blue train leaves at noon", "Please meet me at the station"]
@@ -29,12 +30,14 @@ async def trial(args, protocol, case, clips, row):
         "native": {"type": "start", "audio_fs": 16000},
         "openai": {"type": "session.update", "session": {"audio": {
             "input": {"format": {"type": "audio/pcm", "rate": 16000}}}}},
+        "qwen": {"type": "session.update", "session": {"sample_rate": 16000}},
         "dashscope": {"header": {**header, "action": "run-task"}, "payload": {
             "task_group": "audio", "task": "asr", "function": "recognition",
             "model": "paraformer-realtime-v2", "input": {},
             "parameters": {"format": "pcm", "sample_rate": 16000}}},
     }
     stop = {"native": {"type": "stop"}, "openai": {"type": "input_audio_buffer.commit"},
+            "qwen": {"type": "session.finish"},
             "dashscope": {"header": {**header, "action": "finish-task"}, "payload": {"input": {}}}}
     key = os.getenv("ASR_API_KEY")
     headers = {"Authorization": f"Bearer {key}"} if key else {}
@@ -59,7 +62,7 @@ async def trial(args, protocol, case, clips, row):
                 raise ValueError("会话未就绪或模式不符")
         await ws.send(json.dumps(start[protocol]))
         if protocol != "native":
-            if (await event())[0] != {"openai": "session.updated", "dashscope": "task-started"}[protocol]:
+            if (await event())[0] != ("task-started" if protocol == "dashscope" else "session.updated"):
                 raise ValueError("配置未确认")
         two = case in ("two", "slow")
         pcm = clips[0] + (bytes(64000) + clips[1] + bytes(64000) if two else b"")
@@ -71,7 +74,7 @@ async def trial(args, protocol, case, clips, row):
         async def receive():
             kind, msg = await event()
             sentence = msg.get("payload", {}).get("output", {}).get("sentence", {})
-            if kind == "partial" or kind.endswith(".delta") or sentence.get("sentence_end") is False:
+            if kind == "partial" or kind.endswith((".delta", ".input_audio_transcription.text")) or sentence.get("sentence_end") is False:
                 raise ValueError("整句模式出现意外的增量事件")
             if kind == "final" or kind.endswith(".input_audio_transcription.completed") or sentence.get("sentence_end"):
                 index = len(finals)
@@ -93,7 +96,7 @@ async def trial(args, protocol, case, clips, row):
                 frame = pcm[pos:pos+3200]
                 await ws.send(json.dumps({"type": "input_audio_buffer.append",
                                           "audio": base64.b64encode(frame).decode()})
-                              if protocol == "openai" else frame)
+                              if protocol in ("openai", "qwen") else frame)
                 lag = (time.monotonic()-sent-pos/32000)*1000
                 row["max_send_lag_ms"] = max(row["max_send_lag_ms"], round(lag))
                 await asyncio.sleep(max(0, sent + (pos+len(frame))/32000 - time.monotonic()))
@@ -102,9 +105,11 @@ async def trial(args, protocol, case, clips, row):
                 row["abort_unix_ms"] = round(time.time()*1000)
                 ws.transport.abort()
                 return
-        await ws.send(json.dumps(stop[protocol]))
+        # 自动断句已完成，额外的 commit 会提交尾部静音或返回空缓冲错误。
+        if protocol != "openai" or not two:
+            await ws.send(json.dumps(stop[protocol]))
         while not finals or protocol != "openai":
-            if await receive() in ("session.closed", "task-finished"):
+            if await receive() in ("session.closed", "task-finished", "session.finished"):
                 break
         finished = time.monotonic()
         if protocol == "openai":

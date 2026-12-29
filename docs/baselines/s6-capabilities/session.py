@@ -22,7 +22,9 @@ async def main(path, output):
         assert caps == http.get("/v2/health").raise_for_status().json()["capabilities"]
     stream = caps["stream"]
     assert caps["compat"] == dict(openai=True, dashscope=True, realtime=True,
-                                  realtime_partial=stream["partial_results"])
+                                  realtime_partial=stream["partial_results"],
+                                  realtime_protocols=["openai", "paraformer", "qwen"])
+    assert stream["language_hint"] == (stream["backend"] != "remote-qwen-streaming")
     url = "ws://127.0.0.1:18785" + stream["path"]
     evidence = {"mode": caps["mode"], "backend": stream["backend"], "limit": stream["max_sessions"]}
     for enabled in (True, False):

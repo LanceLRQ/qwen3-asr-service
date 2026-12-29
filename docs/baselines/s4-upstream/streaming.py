@@ -15,6 +15,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
 
 PATHS = {"native": "/v2/asr/stream", "openai": "/compat/openai/v1/realtime",
+         "qwen": "/compat/dashscope/api-ws/v1/realtime",
          "dashscope": "/compat/dashscope/api-ws/v1/inference"}
 LINES = ["The blue train leaves the station early in the morning and arrives at noon.",
          "Please meet me at the station and remember to bring the yellow bag."]
@@ -37,11 +38,13 @@ async def session(base, protocol, case, clips, row):
     start = {"native": {"type": "start", "audio_fs": 16000},
              "openai": {"type": "session.update", "session": {"audio": {
                  "input": {"format": {"type": "audio/pcm", "rate": 16000}}}}},
+             "qwen": {"type": "session.update", "session": {"sample_rate": 16000}},
              "dashscope": {"header": {**header, "action": "run-task"}, "payload": {
                  "task_group": "audio", "task": "asr", "function": "recognition",
                  "model": "paraformer-realtime-v2", "input": {},
                  "parameters": {"format": "pcm", "sample_rate": 16000}}}}
     stop = {"native": {"type": "stop"}, "openai": {"type": "input_audio_buffer.commit"},
+            "qwen": {"type": "session.finish"},
             "dashscope": {"header": {**header, "action": "finish-task"}, "payload": {"input": {}}}}
 
     def mark(kind, **values):
@@ -65,7 +68,7 @@ async def session(base, protocol, case, clips, row):
             sentence = msg.get("payload", {}).get("output", {}).get("sentence", {})
             if protocol == "dashscope":
                 assert msg["header"]["task_id"] == task
-            if kind == "partial" or kind.endswith(".delta") or sentence.get("sentence_end") is False:
+            if kind == "partial" or kind.endswith((".delta", ".input_audio_transcription.text")) or sentence.get("sentence_end") is False:
                 assert isinstance(msg.get("text", msg.get("delta", sentence.get("text"))), str)
                 kind = "partial"
             if kind == "final" or kind.endswith(".completed") or sentence.get("sentence_end") is True:
@@ -90,7 +93,7 @@ async def session(base, protocol, case, clips, row):
                 chunk = pcm[pos:pos+3200]
                 await ws.send(json.dumps({"type": "input_audio_buffer.append",
                                           "audio": base64.b64encode(chunk).decode()})
-                              if protocol == "openai" else chunk)
+                              if protocol in ("openai", "qwen") else chunk)
                 audio_bytes += len(chunk)
                 await asyncio.sleep(max(0, started + (pos+len(chunk))*pace/32000 - time.monotonic()))
 
@@ -125,7 +128,7 @@ async def session(base, protocol, case, clips, row):
             events = row["events"][before:]
             end = next(e for e in events if e["kind"] == "utterance.end")
             assert any(e["kind"] == "partial" and e["audio_ms"] < end["audio_ms"]
-                       and (e["event"].get("text") or e["event"].get("delta")
+                       and (e["event"].get("text") or e["event"].get("stash") or e["event"].get("delta")
                             or e["event"].get("payload", {}).get("output", {}).get("sentence", {}).get("text"))
                        for e in events), "缺少该句尾音送出前的非空 partial"
             ids = []
@@ -134,7 +137,7 @@ async def session(base, protocol, case, clips, row):
                     payload = event["event"]
                     if protocol == "native":
                         ids.append(payload["seg_id"])
-                    elif protocol == "openai":
+                    elif protocol in ("openai", "qwen"):
                         ids.append(payload["item_id"])
                     else:
                         ids.append(payload["payload"]["output"]["sentence"]["sentence_id"])
@@ -154,8 +157,9 @@ async def session(base, protocol, case, clips, row):
             except TimeoutError:
                 mark("post_commit_observe.end")
         else:
-            assert (await read())[0] in ("session.closed", "task-finished")
-            if protocol == "native":
+            assert (await read())[0] == {"native": "session.closed", "dashscope": "task-finished",
+                                         "qwen": "session.finished"}[protocol]
+            if protocol in ("native", "qwen"):
                 await asyncio.wait_for(ws.wait_closed(), 2)
                 assert ws.close_code == 1000, ws.close_code
                 mark("websocket.close", code=ws.close_code)

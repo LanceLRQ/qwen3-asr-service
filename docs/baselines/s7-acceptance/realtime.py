@@ -62,12 +62,14 @@ def summarize(row, incremental):
         typ = msg.get("type", "")
         if not isinstance(typ, str):
             raise CheckFailed("事件类型无效")
-        is_partial = typ == "partial" or typ.endswith(".delta") or sentence.get("sentence_end") is False
+        is_partial = typ == "partial" or typ.endswith((".delta", ".input_audio_transcription.text")) or sentence.get("sentence_end") is False
         is_final = typ == "final" or typ.endswith(".completed") or sentence.get("sentence_end") is True
         if not is_partial and not is_final:
             continue
         if protocol == "openai":
             text = msg.get("delta" if is_partial else "transcript")
+        elif protocol == "qwen":
+            text = msg["text"] + msg["stash"] if is_partial else msg.get("transcript")
         else:
             text = (sentence if protocol == "dashscope" else msg).get("text")
         if not isinstance(text, str):
@@ -211,8 +213,13 @@ async def main(args):
         caps = json.load(response)
     stream = caps["stream"]
     incremental = stream["partial_results"]
-    assert caps["mode"] == "remote" and stream["enabled"]
-    assert stream["backend"] == ("remote-qwen-streaming" if incremental else "vad-offline")
+    assert stream["enabled"]
+    args.mode = caps["mode"]
+    expected_backend = {"standard": "vad-offline", "vllm": "vllm-native",
+                        "remote": "remote-qwen-streaming" if incremental else "vad-offline"}
+    assert stream["backend"] == expected_backend[args.mode]
+    assert stream["language_hint"] == (stream["backend"] != "remote-qwen-streaming")
+    assert caps["compat"]["realtime_protocols"] == ["openai", "paraformer", "qwen"]
     if args.kind != "auxiliary":
         assert incremental == (args.kind != "sentence"), "运行模式与网关不符"
     clips = audio("incremental" if incremental else "sentence", args.audio_dir)
@@ -319,5 +326,4 @@ if __name__ == "__main__":
             parser.error("慢上游要求 sentence --state warm，并同时指定 --marker、--proxy-log")
     args.base = args.base.rstrip("/")
     args.slow_base = (args.slow_base or args.base).rstrip("/")
-    args.mode = "remote"
     raise SystemExit(0 if asyncio.run(main(args)) else 1)

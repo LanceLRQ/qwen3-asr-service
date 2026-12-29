@@ -1,6 +1,8 @@
 # S7 实时验收复现
 
-使用独占的 CPU 网关，启用原生、OpenAI、DashScope 实时端点，限制为一个会话。整句接文件转写上游，增量另配独立的 [Qwen streaming demo](../s4-upstream/README.md)。两种配置都保持实时词时间和说话人关闭。运行前记录镜像、提交、上游版本、进程重启时间和网络路径，切勿对共享实例做积压实验。
+当前脚本按能力声明选择后端，支持 standard 和远端整句的 `sentence`，以及 vLLM 和远端增量的 `incremental`。默认覆盖原生 v2、OpenAI、Paraformer 和 Qwen 四种协议。Qwen 的预览按 `text + stash` 核对。已归档的历史数据仅覆盖前三种协议。
+
+复现历史部署时使用独占的 CPU 网关，启用原生、OpenAI、DashScope 实时端点，限制为一个会话。整句接文件转写上游，增量另配独立的 [Qwen streaming demo](../s4-upstream/README.md)。两种配置都保持实时词时间和说话人关闭。运行前记录镜像、提交、上游版本、进程重启时间和网络路径，切勿对共享实例做积压实验。
 
 从仓库根目录运行。客户端需要 Python 3.11+、websockets 15 或 16、NumPy 和支持 flite 的 FFmpeg。不要用 `python -O`。网关启用鉴权时通过环境变量 `ASR_API_KEY` 提供密钥，HTTP 和 WebSocket 均使用 Authorization Bearer 请求头。
 
@@ -61,7 +63,7 @@ qwen-asr-demo-streaming --asr-model-path "$MODELS/asr/1.7b" \
 
 分别设置 `KIND=sentence` 和 `KIND=incremental`，切换到对应网关。网关和推理服务同机用 `WHERE=local`，跨主机用 `WHERE=cross`。`--location` 和 `--state` 为实验者标注。
 
-每次完整重启对应推理服务，等就绪后直接测一个协议，不提前发有声请求。分别将 `PROTO` 改为 `native`、`openai` 和 `dashscope`，每次换协议或位置前重新冷启。
+每次完整重启对应推理服务，等就绪后直接测一个协议，不提前发有声请求。分别将 `PROTO` 改为 `native`、`openai`、`dashscope` 和 `qwen`，每次换协议或位置前重新冷启。
 
 ```sh
 PROTO=native

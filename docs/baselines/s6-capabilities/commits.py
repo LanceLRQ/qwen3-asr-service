@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -12,7 +13,10 @@ from streaming import LINES, synthesize
 
 
 async def main():
-    async with connect("ws://127.0.0.1:18785/compat/openai/v1/realtime", proxy=None) as ws:
+    token = os.getenv("ASR_API_KEY")
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    async with connect("ws://127.0.0.1:18785/compat/openai/v1/realtime",
+                       additional_headers=headers, proxy=None) as ws:
         assert json.loads(await ws.recv())["type"] == "session.created"
         await ws.send(json.dumps({"type": "session.update", "session": {"audio": {
             "input": {"format": {"type": "audio/pcm", "rate": 16000}}}}}))
@@ -26,7 +30,8 @@ async def main():
             async with asyncio.timeout(10):
                 while True:
                     event = json.loads(await ws.recv())
-                    assert event["item_id"] == f"item_{i}"
+                    item = event["item"]["id"] if event["type"] == "conversation.item.created" else event["item_id"]
+                    assert item == f"item_{i}"
                     if event["type"].endswith(".completed"):
                         print(i, event["transcript"], flush=True)
                         assert ("noon" if not i else "bag") in event["transcript"].lower()
