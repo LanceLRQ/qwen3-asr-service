@@ -305,14 +305,16 @@ class StreamSession:
         ignored = []
         spk_ok = self._speaker is not None
         svc_ok = self._speaker_service is not None
+        if not self._noise_filter:
+            ignored.extend(k for k in ("energy_floor_dbfs", "snr_min_db") if cfg_msg.get(k) is not None)
         for k in ("speaker_threshold", "speaker_min_seg_ms", "speaker_max"):
-            if cfg_msg.get(k) is not None and not spk_ok:
+            if cfg_msg.get(k) is not None and self._spk_cluster is None:
                 ignored.append(k)
         if cfg_msg.get("diarize") is True and not spk_ok:
             ignored.append("diarize")
         # 声纹识别真正能跑的前提：声纹库 + 说话人引擎 + diarize 同时就位（diarize 关时
         # _spk_cluster 为 None，identify/id 阈值全部失效）——与离线管线判定保持一致
-        spk_id_ready = svc_ok and spk_ok and self._with_diarize
+        spk_id_ready = svc_ok and self._spk_cluster is not None
         identifying = spk_id_ready and self._identify
         for k in ("speaker_id_threshold", "speaker_id_margin"):
             if cfg_msg.get(k) is not None and not identifying:

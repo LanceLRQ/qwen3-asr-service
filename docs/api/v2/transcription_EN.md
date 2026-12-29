@@ -217,10 +217,10 @@ Client                                  Server
 | wav_name | "stream" | Session name (for display) |
 | identify_speakers | false | Run voiceprint identification on speaker labels (requires `session.created.capabilities.speaker_identification=true`). This field and `return_speaker_id` accept only JSON booleans. Strings, numbers and `null` trigger `invalid_config`. |
 | return_speaker_id | false | Return the voiceprint-DB uuid in `final.speaker_id` for matched/enrolled speakers (so clients can remember voiceprints); requires `identify_speakers=true`, otherwise ignored |
-| noise_filter | server default | Override far-field segment gating for this session (defaults to the server config; requires `capabilities.noise_filter_tunable=true`) |
+| noise_filter | server default | Requires `capabilities.noise_filter_tunable=true`. Omit to inherit the server setting, send `true` to enable segment gating or `false` to disable it. When disabled, energy and SNR overrides appear in `params_ignored`. |
 | energy_floor_dbfs | server default | Override the absolute energy gate (dBFS) for this session, range `[-90, 0]`; out-of-range returns `invalid_config` |
 | snr_min_db | server default | Override the adaptive SNR gate (dB) for this session, range `[0, 40]`; `0` disables this gate |
-| speaker_threshold | server default | Online clustering cosine threshold, range `[0.2, 0.9]` (requires `capabilities.speaker_labels=true`) |
+| speaker_threshold | server default | Online clustering cosine threshold in `[0.2, 0.9]`. When diarization is inactive, this and the next two clustering overrides appear in `params_ignored`. |
 | speaker_min_seg_ms | server default | Short-segment threshold in ms, range `[0, 10000]`. Shorter segments can only match existing speakers. An unmatched segment has no label and does not trigger a processing error. |
 | speaker_max | server default | Max speakers, range `[1, 50]` |
 | speaker_id_threshold | server default | Voiceprint identification threshold, range `[0, 1]`. Requires speaker identification support, diarization and `identify_speakers=true`. |

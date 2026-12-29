@@ -58,7 +58,7 @@ def check_offline(browser, enabled):
     page.close()
 
 
-def check(browser, stream, handshake, enabled=True):
+def check(browser, stream, handshake, enabled=True, noise=None):
     page = browser.new_page(locale="zh-CN")
     page.set_default_timeout(5000)
     # 离线能力和实时能力刻意相反。握手时后端也可能已经切换。
@@ -91,6 +91,17 @@ def check(browser, stream, handshake, enabled=True):
     else:
         expect(identify).to_be_hidden()
         expect(advanced).to_be_hidden()
+    if noise is not None:
+        gate = page.locator(".adv-field").filter(has_text="段级降噪过滤")
+        gate.get_by_text("默认", exact=True).click()
+        page.get_by_text("开启", exact=True).click()
+        snr = page.locator(".adv-field").filter(has_text="信噪比门").locator("input")
+        snr.fill("0")
+        snr.press("Tab")
+        if not noise:
+            gate.get_by_text("开启", exact=True).click()
+            page.get_by_text("关闭", exact=True).click()
+            expect(snr).to_be_hidden()
     page.locator("#micStart").click()
     expect(page.locator("#micStart")).to_have_count(0)
     expect(page.locator(".sess-caps")).to_be_visible()
@@ -99,6 +110,10 @@ def check(browser, stream, handshake, enabled=True):
         expected["language"] = "zh"
     if handshake["speaker_identification"] and enabled:
         expected.update(identify_speakers=True, speaker_id_threshold=0.6, speaker_id_margin=0)
+    if handshake["noise_filter_tunable"] and noise is not None:
+        expected["noise_filter"] = noise
+        if noise:
+            expected["snr_min_db"] = 0
     assert starts == [expected], starts
     page.close()
 
@@ -109,7 +124,8 @@ if __name__ == "__main__":
             executable_path=os.getenv("CHROMIUM_PATH"),
             args=["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"])
         cases = ((LIMITED, LIMITED), (LANGUAGE_ONLY, LANGUAGE_ONLY), (FULL, FULL), (FULL, LIMITED),
-                 (FULL, FULL, False))
+                 (FULL, FULL, False), (FULL, FULL, True, True), (FULL, FULL, True, False),
+                 (FULL, LIMITED, True, True))
         for pair in cases:
             check(browser, *pair)
         for enabled in (True, False):

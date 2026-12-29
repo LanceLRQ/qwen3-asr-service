@@ -221,10 +221,10 @@ WS /v2/asr/stream
 | wav_name | "stream" | 会话名（展示用） |
 | identify_speakers | false | 对说话人标签做声纹识别（需 `session.created.capabilities.speaker_identification=true`）。本项和 `return_speaker_id` 只接受 JSON 布尔值，字符串、数字及 `null` 会触发 `invalid_config` |
 | return_speaker_id | false | 命中/登记的说话人在 `final.speaker_id` 回传声纹库 uuid（供客户端记忆声纹）；需同时 `identify_speakers=true` 生效，否则被忽略 |
-| noise_filter | 服务端默认 | 本会话覆盖远场段级过滤开关（缺省沿用服务端配置；需 `capabilities.noise_filter_tunable=true`） |
+| noise_filter | 服务端默认 | 需 `capabilities.noise_filter_tunable=true`。省略沿用服务端配置，`true` 开启段级过滤，`false` 显式关闭。过滤关闭时，能量和信噪比参数会列入 `params_ignored` |
 | energy_floor_dbfs | 服务端默认 | 本会话覆盖绝对能量门（dBFS），范围 `[-90, 0]`，越界回 `invalid_config` |
 | snr_min_db | 服务端默认 | 本会话覆盖自适应信噪比门（dB），范围 `[0, 40]`，`0`=关闭该门 |
-| speaker_threshold | 服务端默认 | 在线归簇余弦阈值，范围 `[0.2, 0.9]`（需 `capabilities.speaker_labels=true`） |
+| speaker_threshold | 服务端默认 | 在线归簇余弦阈值，范围 `[0.2, 0.9]`。未启用说话人分离时，本项及下方两项归簇参数会列入 `params_ignored` |
 | speaker_min_seg_ms | 服务端默认 | 短段门槛（毫秒），范围 `[0, 10000]`。短于门槛的语音只匹配已有说话人，未匹配时省略标签，不报处理失败 |
 | speaker_max | 服务端默认 | 说话人数上限，范围 `[1, 50]` |
 | speaker_id_threshold | 服务端默认 | 声纹识别阈，范围 `[0, 1]`，需支持声纹识别、开启说话人分离并传 `identify_speakers=true` |

@@ -63,6 +63,7 @@
       'adv.speaker': '说话人', 'adv.diarize': '说话人分离', 'adv.spkThreshold': '归簇阈值 (余弦 0.2–0.9)', 'adv.spkMinSeg': '短段门槛 (ms)', 'adv.spkMax': '说话人上限',
       'adv.idThreshold': '识别阈值 (余弦 0–1)', 'adv.idMargin': '区分余量 (余弦 0–1)',
       'adv.output': '输出内容', 'adv.punc': '标点恢复', 'adv.words': '词级时间戳', 'adv.default': '默认',
+      'adv.on': '开启', 'adv.off': '关闭',
       'warn.ignored': '以下参数未生效：{0}', 'warn.failed': '以下辅助处理未完成：{0}',
       'tab.mic': '麦克风', 'tab.file': '文件模拟',
       // 麦克风
@@ -134,6 +135,7 @@
       'adv.speaker': 'Speaker', 'adv.diarize': 'Speaker diarization', 'adv.spkThreshold': 'Cluster threshold (cosine 0.2–0.9)', 'adv.spkMinSeg': 'Min segment (ms)', 'adv.spkMax': 'Max speakers',
       'adv.idThreshold': 'ID threshold (cosine 0–1)', 'adv.idMargin': 'ID margin (cosine 0–1)',
       'adv.output': 'Output', 'adv.punc': 'Punctuation', 'adv.words': 'Word timestamps', 'adv.default': 'default',
+      'adv.on': 'On', 'adv.off': 'Off',
       'warn.ignored': 'Ignored options: {0}', 'warn.failed': 'Incomplete processing: {0}',
       'tab.mic': 'Microphone', 'tab.file': 'File simulation',
       'mic.start': 'Start recording', 'mic.stop': 'Stop recording', 'mic.forceClose': 'Force disconnect',
@@ -247,7 +249,7 @@
       const scenePresetOptions = computed(() =>
         scenePresets.value.map(p => ({ value: p, label: t('preset.' + p) === 'preset.' + p ? p : t('preset.' + p) })));
       const adv = reactive({
-        noiseFilter: false, energyFloor: null, snrMin: null,
+        noiseFilter: 'default', energyFloor: null, snrMin: null,
         spkThreshold: null, spkMinSeg: null, spkMax: null, idThreshold: null, idMargin: null,
         maxEndSilence: null, maxSegmentSec: null,
         withPunc: true, withWords: true, diarize: true,   // 降级开关：默认开，关闭才下发 false
@@ -417,8 +419,8 @@
           if (adv.idMargin != null) m.speaker_id_margin = adv.idMargin;
         }
         // 远场降噪
-        if (srv.noise && adv.noiseFilter) {
-          m.noise_filter = true;
+        if (srv.noise && adv.noiseFilter !== 'default') m.noise_filter = adv.noiseFilter === 'on';
+        if (m.noise_filter) {
           if (adv.energyFloor != null) m.energy_floor_dbfs = adv.energyFloor;
           if (adv.snrMin != null) m.snr_min_db = adv.snrMin;
         }
@@ -832,8 +834,11 @@
                   <div class="adv-hint">{{ t('adv.hint') }}</div>
                   <template v-if="srv.noise">
                     <div class="sec-title">{{ t('adv.farfield') }}</div>
-                    <div class="adv-field"><span class="lbl">{{ t('adv.noiseFilter') }}</span><n-switch v-model:value="adv.noiseFilter" size="small" :disabled="busy"></n-switch></div>
-                    <template v-if="adv.noiseFilter">
+                    <div class="adv-field"><span class="lbl">{{ t('adv.noiseFilter') }}</span>
+                      <n-select v-model:value="adv.noiseFilter" size="small" :disabled="busy" style="width:128px;"
+                        :options="['default', 'on', 'off'].map(value => ({ value, label: t('adv.' + value) }))"></n-select>
+                    </div>
+                    <template v-if="adv.noiseFilter === 'on'">
                       <div class="adv-field"><span class="lbl">{{ t('adv.energyFloor') }}</span><n-input-number v-model:value="adv.energyFloor" size="small" :min="-90" :max="0" clearable :placeholder="ph('energy_floor_dbfs')" :disabled="busy" style="width:128px;"></n-input-number></div>
                       <div class="adv-field"><span class="lbl">{{ t('adv.snrMin') }}</span><n-input-number v-model:value="adv.snrMin" size="small" :min="0" :max="40" clearable :placeholder="ph('snr_min_db')" :disabled="busy" style="width:128px;"></n-input-number></div>
                     </template>

@@ -9,11 +9,11 @@ from app.engines.asr_result import BackendCapabilities
 from app.runtime.stream_session import StreamSession
 
 
-def _make_session(*, speaker=None, speaker_service=None, punc=None, enable_words=False):
+def _make_session(*, speaker=None, speaker_service=None, punc=None, enable_words=False, noise_filter=False):
     return StreamSession(
         "sid", MagicMock(), MagicMock(capabilities=BackendCapabilities()), punc,
         ThreadPoolExecutor(max_workers=1), asyncio.Semaphore(1),
-        speaker=speaker, speaker_service=speaker_service, enable_words=enable_words,
+        speaker=speaker, speaker_service=speaker_service, enable_words=enable_words, noise_filter=noise_filter,
     )
 
 
@@ -57,6 +57,22 @@ def test_diarize_off_skips_cluster():
     sess = _make_session(speaker=MagicMock())
     sess.configure({"diarize": False})
     assert sess._with_diarize is False and sess._spk_cluster is None
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_clustering_and_noise_overrides_follow_active_switches(enabled):
+    sess = _make_session(speaker=MagicMock())
+    overrides = {"speaker_threshold": 0.6, "speaker_min_seg_ms": 600, "speaker_max": 2,
+                 "energy_floor_dbfs": -35, "snr_min_db": 0}
+    warnings = sess.configure({"diarize": enabled, "noise_filter": enabled, **overrides})
+    assert sorted(warnings) == ([] if enabled else sorted(overrides))
+
+
+@pytest.mark.parametrize("options,ignored", [({}, []), ({"noise_filter": False}, ["snr_min_db"])])
+def test_noise_override_can_disable_server_default(options, ignored):
+    sess = _make_session(noise_filter=True)
+    assert sess.configure({"snr_min_db": 0, **options}) == ignored
+    assert (sess._noise_tracker is None) == bool(ignored)
 
 
 def test_diarize_on_builds_cluster():
