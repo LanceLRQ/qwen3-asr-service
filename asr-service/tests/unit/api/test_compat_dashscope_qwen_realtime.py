@@ -838,6 +838,54 @@ def test_server_vad_rejects_commit_without_losing_speech(ws_client):
     assert backend.session.configured[0]["emit_vad_events"] is True
 
 
+def test_finish_drains_pending_tail_after_auto_final(ws_client):
+    class TwoTurns(FakeVADSession):
+        has_pending_audio = True  # 同一包内还有未达到 VAD 判定长度的末词
+
+        async def feed_audio(self, pcm):
+            async for event in super().feed_audio(pcm):
+                yield event
+            yield FINAL
+
+        async def flush(self):
+            yield {"type": "vad_start", "start": 1500}
+            yield {"type": "vad_end", "end": 1800}
+            yield dict(FINAL, text="末词")
+
+    backend = FakeBackend(TwoTurns)
+    events = _run_turns(ws_client(backend), _APPEND, _MANUAL)
+    turn = ["input_audio_buffer.speech_started", "input_audio_buffer.speech_stopped"] + _ACK
+    assert [e["type"] for e in events] == turn + ["error"] + turn
+    assert events[5]["error"]["code"] == "invalid_config"
+    assert len(backend.session.configured) == 1
+    assert events[8]["previous_item_id"] == events[4]["item_id"] == "item_0"
+    assert events[-1]["item_id"] == "item_1" and events[-1]["transcript"] == "末词"
+
+
+def test_auto_silence_allows_switch_without_carrying_audio_into_manual_turn(ws_client):
+    from app.runtime.vllm_stream_session import VllmStreamBackend
+
+    engine = MagicMock()
+    engine.feed.return_value = ("", None)
+    engine.finish.return_value = ("有效", None)
+    backend = VllmStreamBackend(engine, end_silence_ms=800)
+    voice = {**_APPEND, "audio": base64.b64encode(b"\x00\x20" * 3200).decode()}
+    silence = {**_APPEND, "audio": base64.b64encode(bytes(32000)).decode()}
+    auto = {"type": "session.update", "session": {"turn_detection": {"type": "server_vad"}}}
+    try:
+        events = _run_turns(ws_client(backend), voice, _MANUAL, silence, silence,
+                            _MANUAL, _COMMIT, voice, _COMMIT, auto, voice, silence)
+    finally:
+        backend.shutdown()
+    assert [e["error"]["code"] for e in events if e["type"] == "error"] == [
+        "invalid_config", "input_audio_buffer_commit_empty"]
+    assert [e["session"]["turn_detection"] for e in events if e["type"] == "session.updated"] == [
+        None, {"type": "server_vad"}]
+    assert [e["audio_start_ms"] for e in events if "audio_start_ms" in e] == [0, 2400]
+    assert [e["item_id"] for e in events if e["type"] == _DONE] == ["item_0", "item_1", "item_2"]
+    assert [e["previous_item_id"] for e in events if e["type"] == _ACK[0]] == [None, "item_0", "item_1"]
+
+
 def test_pending_audio_cannot_be_reconfigured(ws_client):
     backend = FakeBackend()
     with ws_client(backend).websocket_connect(QWEN_WS) as ws:

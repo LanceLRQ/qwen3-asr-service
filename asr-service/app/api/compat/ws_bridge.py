@@ -70,9 +70,12 @@ async def _run_round(ws: WebSocket, adapter, session, deadline, loop) -> bool:
                 await ws.send_json(payload)
                 continue
             if kind == "configure":
-                if getattr(adapter, "has_audio", False):
+                pending = getattr(adapter, "has_audio", False)
+                if pending and getattr(adapter, "allow_silent_update", False):
+                    pending = getattr(session, "has_pending_audio", True)
+                if pending:
                     await ws.send_json(adapter.translate_error(
-                        "invalid_config", "请先提交当前音频再更新配置"))
+                        "invalid_config", "请等待自动断句或完成手动提交后再更新配置"))
                     continue
                 try:
                     if hasattr(adapter, "prepare_config"):

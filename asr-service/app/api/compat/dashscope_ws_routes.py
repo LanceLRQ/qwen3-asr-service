@@ -204,6 +204,11 @@ class QwenASRRealtimeAdapter(RealtimeTranscriptionAdapter):
             return reject("invalid_value", "audio 必须包含完整的 PCM16 样本")
         return ("audio", pcm)
 
+    @property
+    def allow_silent_update(self) -> bool:
+        # 自动模式禁止手动 commit，静音期间可在后端确认没有待识别语音后更新配置。
+        return self._turn_detection is not None and not self._speaking
+
     def prepare_config(self, obj):
         """只在消费到 session.update 后更新状态，省略的字段沿用上次配置。"""
         sess = obj.get("session", {})
@@ -243,6 +248,7 @@ class QwenASRRealtimeAdapter(RealtimeTranscriptionAdapter):
         self._turn_detection = detection
         self._language = language
         self._set_audio_fs(rate)
+        self.has_audio = False  # 静音计入会话时钟，但不带入新配置的第一次提交。
         return config
 
     async def on_configured(self, ws: WebSocket, warnings):

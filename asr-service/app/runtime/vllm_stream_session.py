@@ -105,6 +105,11 @@ class VllmStreamSession:
         self._utt_samples = 0                  # 当前句已喂样本数
         self._last_partial = ""
 
+    @property
+    def has_pending_audio(self) -> bool:
+        # 能量端点逐帧处理，未开启语音段时没有缓存等待解码的音频。
+        return self.state is not None
+
     def configure(self, cfg_msg: dict) -> list:
         cfg_msg = cfg_msg or {}
         raw_fs = cfg_msg.get("audio_fs", _TARGET_SR)
