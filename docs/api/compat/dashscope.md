@@ -116,7 +116,9 @@ ws://<host>:8765/compat/dashscope/api-ws/v1/realtime?model=qwen3-asr-flash-realt
 - **手动模式**（`turn_detection: null`）。有音频时，每次 `input_audio_buffer.commit` 依次收到一组 `input_audio_buffer.committed`、`conversation.item.created`、`conversation.item.input_audio_transcription.completed`。内部断句会合并。提交静音得到空文本，空缓冲提交返回 `input_audio_buffer_commit_empty`。
 - **自动模式**（默认）。可设置 `turn_detection` 为 `{"type":"server_vad","silence_duration_ms":400}`，尾静音范围为 200–2000 ms。自动提交前会发出语音起止事件。此时对待处理音频手动提交会返回 `invalid_value`。vLLM 还可发送 `conversation.item.input_audio_transcription.text`，每次用 `text + stash` 替换预览，最终以 `transcript` 为准。
 - 用 `item_id` 关联同一条消息，创建事件对应字段为 `item.id`，`previous_item_id` 指向上一条。发送 `session.finish` 后，剩余语音先完成转写，再收到 `session.finished` 并正常关闭。没有剩余语音时只返回 `session.finished`。已提交的识别任务失败时会收到 `…failed`，连接以 1011 关闭。
-- 在两次提交之间修改配置。存在待处理音频时更新配置会返回 `invalid_config` 并保留原音频。空闲时配置非法会以 1008 关闭。检测阈值和前置补偿由本地后端决定。仅回显显式指定的语言，不生成情绪标签。
+- 自动断句后，即使客户端继续发送全零静音帧，也可以用 `session.update` 切换到手动模式。静音计入时间轴，不带入下一次提交。
+- 有待识别语音或手动模式尚未提交时，更新会返回 `invalid_config` 并保留原音频。为避免丢失短语音，standard 模式会保留缓冲中的非零样本，麦克风底噪也可能使更新被拒绝。vLLM 按语音段是否结束判断。
+- 空闲时配置非法会以 1008 关闭。检测阈值和前置补偿由本地后端决定。仅回显显式指定的语言，不生成情绪标签。
 
 协议参考百炼的[客户端事件](https://help.aliyun.com/zh/model-studio/qwen-asr-realtime-client-events)和[服务端事件](https://help.aliyun.com/zh/model-studio/qwen-asr-realtime-server-events)，本地支持范围以上述说明为准。
 
