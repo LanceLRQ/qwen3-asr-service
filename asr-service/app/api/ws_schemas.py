@@ -6,7 +6,7 @@
 """
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.utils.validation import CHUNK_SIZE_SEC_RANGE
 
@@ -40,6 +40,12 @@ class StartMsg(BaseModel):
     with_punc: bool | None = None
     with_words: bool | None = None
     diarize: bool | None = None
+
+    @field_validator("chunk_size_sec", mode="before")
+    @classmethod
+    def parse_chunk_size(cls, value):
+        # 与实时会话一致，兼容数值字符串，仍由严格字段拒绝布尔值和越界值。
+        return float(value) if isinstance(value, str) else value
 
 
 class StopMsg(BaseModel):

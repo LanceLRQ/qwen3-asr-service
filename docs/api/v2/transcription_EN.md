@@ -227,7 +227,7 @@ Client                                  Server
 | speaker_id_margin | server default | Voiceprint top1-top2 margin, range `[0, 1]`. Same requirements as the threshold. Inactive parameters appear in `params_ignored`. |
 | max_end_silence_ms | server default | Trailing silence in milliseconds, 200–2000. Available when `stream.endpoint_tunable=true`. Incremental backends ignore this native override. |
 | max_segment_sec | server default | Long-sentence fallback split (seconds), range `[1, 60]` |
-| chunk_size_sec | engine default | Decoding chunk duration in seconds, 0.5–5 inclusive. Requires `stream.chunk_size_tunable=true` (local vLLM). This setting does not change the client audio frame size. |
+| chunk_size_sec | engine default | Decoding chunk duration in seconds, 0.5–5 inclusive. Accepts numbers and numeric strings such as `"1.0"`. Booleans are invalid. Requires `stream.chunk_size_tunable=true` (local vLLM). This setting does not change the client audio frame size. |
 | scene_preset | server default | With `stream.scene_preset_tunable=true`, select `balanced`, `live` or `music` for this session. Unknown names fall back to `balanced`. |
 | with_punc / with_words / diarize | server default | Check `stream.features`. Whole-utterance modes can skip local restoration. Only standard supports loaded word times and speaker labels per session. |
 

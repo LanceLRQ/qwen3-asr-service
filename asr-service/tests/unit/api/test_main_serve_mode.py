@@ -139,13 +139,13 @@ def test_vllm_mode_requires_cuda(isolated_create_app, monkeypatch):
         main.create_app(_args(serve_mode="vllm", device="cpu"))
 
 
-@pytest.mark.parametrize("seconds", [0.5, 5])
+@pytest.mark.parametrize("seconds", [0.5, 5, "0.5", "1.0", "5"])
 def test_start_preserves_session_overrides(isolated_create_app, monkeypatch, seconds):
     import app.main as main
     from app.api.ws_schemas import StartMsg
 
     msg = {"type": "start", "chunk_size_sec": seconds, "scene_preset": "music"}
-    assert StartMsg(**msg).model_dump(exclude_unset=True) == msg
+    assert StartMsg(**msg).model_dump(exclude_unset=True) == {**msg, "chunk_size_sec": float(seconds)}
     _mock_vllm_engine(monkeypatch)
     with TestClient(main.create_app(_args(serve_mode="vllm", device="auto"))) as client:
         stream = client.get("/v2/capabilities").json()["stream"]
@@ -161,7 +161,7 @@ def test_start_preserves_session_overrides(isolated_create_app, monkeypatch, sec
             assert ws.receive_json()["type"] == "session.closed"
 
 
-@pytest.mark.parametrize("seconds", [0.49, 5.01, True, "bad"])
+@pytest.mark.parametrize("seconds", [0.49, 5.01, True, "bad", "0.49", "5.01", "nan"])
 def test_invalid_chunk_size_rejected_by_schema_and_vllm(isolated_create_app, monkeypatch, seconds):
     import app.main as main
     from app.api.ws_schemas import StartMsg

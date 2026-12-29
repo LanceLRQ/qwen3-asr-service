@@ -231,7 +231,7 @@ WS /v2/asr/stream
 | speaker_id_margin | 服务端默认 | 声纹 top1-top2 margin，范围 `[0, 1]`，生效条件同上。未生效的参数会列在 `params_ignored` 中 |
 | max_end_silence_ms | 服务端默认 | 断句尾静音，200–2000 毫秒。`stream.endpoint_tunable=true` 时可调。原生增量后端忽略此覆盖项。 |
 | max_segment_sec | 服务端默认 | 长句兜底切分（秒），范围 `[1, 60]` |
-| chunk_size_sec | 引擎默认 | 实时解码块长，0.5 至 5 秒，含两端。仅本地 vLLM 的 `stream.chunk_size_tunable=true`，不影响客户端音频分包大小。 |
+| chunk_size_sec | 引擎默认 | 实时解码块长，0.5 至 5 秒，含两端。接受数字和数值字符串（如 `"1.0"`），拒绝布尔值。仅本地 vLLM 的 `stream.chunk_size_tunable=true`，不影响客户端音频分包大小。 |
 | scene_preset | 服务端默认 | `stream.scene_preset_tunable=true` 时可选择 `balanced`、`live` 或 `music`，仅本次会话生效。未知名称回退到 `balanced`。 |
 | with_punc / with_words / diarize | 服务端默认 | 按 `stream.features` 选择。整句模式可跳过本地标点恢复。仅 standard 可按会话启用已装配的词时间和说话人 |
 
