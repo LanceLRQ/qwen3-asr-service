@@ -55,8 +55,8 @@ When the service is started with `--api-key`, all compat endpoints require `Auth
 |------|------------|---------------|
 | Offline transcription | ✅ transcriptions | ✅ recorded-file recognition |
 | Local file upload | ✅ multipart | ❌ file_urls only (URLs) |
-| Word-level timestamps | ✅ verbose_json + word | ✅ words[] |
-| Speaker diarization | ➖ (no OpenAI field) | ✅ diarization_enabled |
+| Offline word timestamps | `verbose_json` + `word` returns available timings | `words[]` when available |
+| Offline speaker diarization | No corresponding field | `diarization_enabled` when enabled on the server |
 | Translation | ❌ 501 | ➖ n/a |
 | HTTP streaming | ✅ stream=true (SSE) | ➖ n/a |
 | Realtime whole-sentence | ✅ completed | ✅ Paraformer `result-generated` / Qwen `completed` |
@@ -110,10 +110,11 @@ Sending `input_audio_buffer.commit` with an empty buffer returns an `error` with
 | --- | --- | --- |
 | OpenAI HTTP | `verbose_json` with word granularity returns available `words[].word/start/end` in seconds. The language field prefers the request hint. No speaker labels. SSE streams text after decoding. | HTTP 500, `internal_error` |
 | DashScope HTTP | Transcript sentences and words use milliseconds. `speaker_id` is an anonymous integer (A maps to 0). | Failed subtask, `InternalError` |
-| OpenAI WS | Complete text in `completed`, append-only suffixes in `delta` for incremental modes. No word times or speakers. | `error` |
-| DashScope WS | Cumulative partials for incremental modes. Final sentences may contain words in milliseconds. No speaker labels. | `task-failed` |
+| OpenAI Realtime WS | Complete text in `completed`. With server VAD and incremental recognition, `delta` carries appended suffixes. No word times or speaker labels. | `conversation.item.input_audio_transcription.failed` for a committed item, `error` otherwise |
+| DashScope Qwen WS `/realtime` | With server VAD and incremental recognition, combine `text` + `stash` for the preview. Use `completed.transcript` for the final text. No word times or speaker labels. | `conversation.item.input_audio_transcription.failed` for a committed item, `error` otherwise |
+| DashScope Paraformer WS `/inference` | Cumulative partials for incremental modes. Final sentences may contain word times in milliseconds when `stream.word_timestamps` is available. No speaker labels. | `task-failed` |
 
-These responses omit voiceprint identities, native `warnings` and the nonfatal `params_ignored` and `auxiliary_failed` notices. Punctuation stays in the text. Check [deployment capabilities](v2/basics_EN.md) before choosing an endpoint. For missing fields, use the native result for the same request options.
+If transcription fails for part of a file, OpenAI returns an error before sending text or starting SSE. DashScope marks the file as failed and omits its download link. Auxiliary failures alone still allow the transcript to be returned. Compatibility responses omit voiceprint identities, native `warnings` and the nonfatal `params_ignored` and `auxiliary_failed` notices. Punctuation stays in the text. Check [deployment capabilities](v2/basics_EN.md) before choosing an endpoint. For missing fields, use the native result for the same request options.
 
 Set `ASR_API_KEY`, provide `speech.wav` and replace the example URL with a reachable copy. Poll the [DashScope task](compat/dashscope_EN.md#poll) for the transcript URL.
 

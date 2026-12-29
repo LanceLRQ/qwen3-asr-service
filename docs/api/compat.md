@@ -55,8 +55,8 @@ Qwen 客户端用 `/realtime` 发送 JSON 事件和 Base64 PCM16。Paraformer �
 |------|------------|---------------|
 | 离线转写 | ✅ transcriptions | ✅ 录音文件识别 |
 | 本地文件上传 | ✅ multipart | ❌ 仅 file_urls（URL） |
-| 词级时间戳 | ✅ verbose_json + word | ✅ words[] |
-| 说话人分离 | ➖（OpenAI 无对应字段）| ✅ diarization_enabled |
+| 离线词级时间戳 | `verbose_json` + `word`，仅返回可用的词时间 | 结果可含 `words[]`，取决于离线能力 |
+| 离线说话人分离 | 无对应字段 | `diarization_enabled`，需服务端启用 |
 | 翻译 | ❌ 501 | ➖ 不涉及 |
 | HTTP 流式 | ✅ stream=true（SSE） | ➖ 不涉及 |
 | 实时整句 | ✅ completed | ✅ Paraformer `result-generated` / Qwen `completed` |
@@ -110,10 +110,11 @@ conversation.item.input_audio_transcription.completed    # item_id=item_0
 | --- | --- | --- |
 | OpenAI HTTP | `verbose_json` 配合 word 粒度时，顶层 `words[].word/start/end` 只含有效词，时间为秒。语种优先使用请求提示。无说话人标签。SSE 在解码完成后分段发送文本。 | HTTP 500，`internal_error` |
 | DashScope HTTP | 二跳结果的句子和词时间均为毫秒。`speaker_id` 是匿名整数，A 对应 0。 | 子任务失败，`InternalError` |
-| OpenAI WS | `completed` 为完整文本。增量模式仅在追加时发送 `delta` 后缀。无词时间和说话人标签。 | `error` |
-| DashScope WS | 增量模式返回累计中间文本。最终句可带毫秒词时间，无说话人标签。 | `task-failed` |
+| OpenAI Realtime WS | `completed` 为完整文本。自动断句且支持增量时，`delta` 仅发送追加后缀。无词时间和说话人标签。 | 已提交的消息返回 `conversation.item.input_audio_transcription.failed`，其他错误返回 `error` |
+| DashScope Qwen WS `/realtime` | 自动断句且支持增量时，以 `text` + `stash` 更新预览，最终以 `completed.transcript` 为准。无词时间和说话人标签。 | 已提交的消息返回 `conversation.item.input_audio_transcription.failed`，其他错误返回 `error` |
+| DashScope Paraformer WS `/inference` | 增量模式返回累计中间文本。仅当 `stream.word_timestamps` 可用时，最终句才可能带毫秒词时间。无说话人标签。 | `task-failed` |
 
-四种响应均保留正文标点，不透传声纹身份、原生 `warnings` 或非致命的 `params_ignored` 和 `auxiliary_failed`。选择接口前可查询[部署能力](v2/basics.md)。排查单次缺项时，使用相同选项查看原生结果。
+主转写缺段时，OpenAI 在发送正文或 SSE 前报错，DashScope 将对应文件标为失败，不提供下载地址。仅辅助功能降级时仍可取得正文。兼容响应保留正文标点，不透传声纹身份、原生 `warnings` 或非致命的 `params_ignored` 和 `auxiliary_failed`。选择接口前可查询[部署能力](v2/basics.md)。排查单次缺项时，使用相同选项查看原生结果。
 
 设置 `ASR_API_KEY`，准备 `speech.wav`，把示例 URL 换成服务可访问的同一音频。提交后[轮询 DashScope 任务](compat/dashscope.md#轮询)取得转写结果地址。
 
