@@ -19,13 +19,13 @@ import numpy as np
 from app.engines.asr_result import ASRResult, BackendCapabilities, from_qwen
 from app.engines.forced_alignment import ForcedAlignment
 from app.utils.model_manager import ensure_model
+from app.utils.validation import CHUNK_SIZE_SEC_RANGE
 from app.config import MODEL_REPO_MAP, MODEL_LOCAL_MAP, MODEL_SOURCE
 
 logger = logging.getLogger(__name__)
 
 # 流式解码块大小取值范围（秒）：过小→partial 过碎且每块重算整段；过大→反馈迟钝
-CHUNK_SIZE_SEC_MIN = 0.5
-CHUNK_SIZE_SEC_MAX = 5.0
+CHUNK_SIZE_SEC_MIN, CHUNK_SIZE_SEC_MAX = CHUNK_SIZE_SEC_RANGE
 
 
 def clamp_chunk_size_sec(value: float) -> float:

@@ -81,7 +81,9 @@ GET /v2/health
     "stream": {
       "enabled": true,
       "backend": "vad-offline",
-    "language_hint": true,
+      "language_hint": true,
+      "chunk_size_tunable": false,
+      "scene_preset_tunable": false,
       "path": "/v2/asr/stream",
       "partial_results": false,
       "word_timestamps": true,
@@ -141,6 +143,8 @@ GET /v2/capabilities
     "enabled": true,
     "backend": "vad-offline",
     "language_hint": true,
+    "chunk_size_tunable": false,
+    "scene_preset_tunable": true,
     "path": "/v2/asr/stream",
     "partial_results": false,
     "word_timestamps": true,
@@ -166,6 +170,8 @@ GET /v2/capabilities
 | compat | `openai`、`dashscope` 表示实际挂载的 HTTP 接口。`realtime` 表示至少一个兼容 WS 可用，`realtime_partial` 表示已挂载的兼容 WS 支持句中增量。 |
 | compat.realtime_protocols | 已挂载的实时兼容协议。OpenAI 开关启用 `openai`，DashScope 开关同时启用 `paraformer` 和 `qwen`。未挂载时为空列表。 |
 | stream.language_hint | 实时后端是否接受语言提示。远端增量仅自动识别。提示不保证最终语种。 |
+| stream.chunk_size_tunable | 能否通过 `start.chunk_size_sec` 调整解码块长。仅 `vllm-native` 支持，范围 0.5 至 5 秒，含两端。 |
+| stream.scene_preset_tunable | 能否通过 `start.scene_preset` 调整场景预设。需整句后端启用场景识别，可选名称见 `scene_presets`。 |
 | stream.backend | `vad-offline` / `remote-qwen-streaming` / `vllm-native` |
 | stream.max_sessions | 实时会话并发上限（关闭时为 0，远端增量 demo 固定为 1） |
 | stream.partial_results | 是否产生中间结果 `partial`（vad-offline 后端为 false） |

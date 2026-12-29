@@ -21,7 +21,7 @@ from app.engines.asr_result import TranscriptionError
 from app.runtime.capabilities import feature_sources, ignored_incremental_option
 from app.utils.audio_resampler import pcm_bytes_to_array, resample_to_16k
 from app.runtime.noise_gate import rms_dbfs
-from app.utils.validation import MAX_END_SILENCE_RANGE, coerce_num_in_range
+from app.utils.validation import CHUNK_SIZE_SEC_RANGE, MAX_END_SILENCE_RANGE, coerce_num_in_range
 from app.utils.language import to_engine_language
 
 logger = logging.getLogger(__name__)
@@ -29,7 +29,6 @@ logger = logging.getLogger(__name__)
 _TARGET_SR = 16000
 _MIN_AUDIO_FS = 8000
 _MAX_AUDIO_FS = 96000
-CHUNK_SIZE_SEC_RANGE = (0.5, 5.0)      # 与 vllm_asr_engine.clamp_chunk_size_sec 对齐
 
 # 客户端可能下发、但 vllm 模式不支持的参数 → 软提示忽略（不报错）
 _UNSUPPORTED_KEYS = (
@@ -265,6 +264,8 @@ class VllmStreamBackend:
             "word_timestamps": False,
             "languages_auto": True,
             "language_hint": True,
+            "chunk_size_tunable": True,
+            "scene_preset_tunable": False,
             "speaker_labels": False,
             "output_toggles": False,
         }

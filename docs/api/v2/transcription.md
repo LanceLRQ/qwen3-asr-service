@@ -229,9 +229,11 @@ WS /v2/asr/stream
 | speaker_id_margin | 服务端默认 | 声纹 top1-top2 margin，范围 `[0, 1]` |
 | max_end_silence_ms | 服务端默认 | 断句尾静音，200–2000 毫秒。`stream.endpoint_tunable=true` 时可调。原生增量后端忽略此覆盖项。 |
 | max_segment_sec | 服务端默认 | 长句兜底切分（秒），范围 `[1, 60]` |
+| chunk_size_sec | 引擎默认 | 实时解码块长，0.5 至 5 秒，含两端。仅本地 vLLM 的 `stream.chunk_size_tunable=true`，不影响客户端音频分包大小。 |
+| scene_preset | 服务端默认 | `stream.scene_preset_tunable=true` 时可选择 `balanced`、`live` 或 `music`，仅本次会话生效。未知名称回退到 `balanced`。 |
 | with_punc / with_words / diarize | 服务端默认 | 按 `stream.features` 选择。整句模式可跳过本地标点恢复。仅 standard 可按会话启用已装配的词时间和说话人 |
 
-> **范围钳制与软提示**：以上覆盖仅影响本会话；数值越界 / 类型错误 → `invalid_config`（致命）。
+> **参数校验与提示** 以上覆盖仅影响本会话。请先检查 `session.created.capabilities`。当前后端不支持的解码块长或场景预设会触发非致命的 `params_ignored`，支持的参数越界或类型错误会触发致命的 `invalid_config`。
 > 参数合法但对应功能未启用（如 `diarize:true` 但服务端未加载说话人引擎）→ 不报错，
 > 服务端在 `start` 后补发一条非致命 `error`（`code="params_ignored"`, `fatal=false`），`message` 列出被忽略项。
 > VAD 灵敏度 `vad_speech_noise_thres` 受 FunASR 限制为服务端全局配置，不支持按会话调整。
@@ -263,7 +265,7 @@ WS /v2/asr/stream
 
 | type | 字段 | 说明 |
 |------|------|------|
-| `session.created` | `protocol`("qwen3-asr-stream") / `protocol_version`("1.0") / `mode` / `backend` / `sample_rate` / `capabilities` / `limits` | 连接建立即下发；`capabilities` 含 `features` / `partial_results` / `word_timestamps` / `languages_auto` / `language_hint` / `speaker_labels` / `speaker_identification` / `scene`（实时场景通知是否下发），以及可调声明 `noise_filter_tunable` / `speaker_tunable` / `endpoint_tunable` / `output_toggles`（标示对应覆盖项本会话是否可调）；`limits` 含 `max_frame_bytes` / `max_backlog_bytes`，超实时推流的客户端应据此控速（参考 `final.end` 反馈的处理进度，保持未处理积压低于上限） |
+| `session.created` | `protocol`("qwen3-asr-stream") / `protocol_version`("1.0") / `mode` / `backend` / `sample_rate` / `capabilities` / `limits` | 连接建立即下发；`capabilities` 含 `features` / `partial_results` / `word_timestamps` / `languages_auto` / `language_hint` / `speaker_labels` / `speaker_identification` / `scene`（实时场景通知是否下发），以及可调声明 `noise_filter_tunable` / `speaker_tunable` / `endpoint_tunable` / `chunk_size_tunable` / `scene_preset_tunable` / `output_toggles`（标示对应覆盖项本会话是否可调）；`limits` 含 `max_frame_bytes` / `max_backlog_bytes`，超实时推流的客户端应据此控速（参考 `final.end` 反馈的处理进度，保持未处理积压低于上限） |
 | `partial` | `seg_id` / `text` | 中间结果（仅 `partial_results=true` 的后端，vad-offline 不产生） |
 | `final` | `seg_id` / `text` / `start` / `end` / `words` / `speaker` / `speaker_name` / `speaker_id` / `scene` / `scene_scores` | 句级定稿结果；`start`/`end` 为毫秒；`words` 仅 `word_timestamps=true` 时存在；`speaker`（匿名标签 A/B/C…）仅 `speaker_labels=true` 且本段可判定时存在；`speaker_name` 仅 `identify_speakers=true` 且声纹命中时存在；`speaker_id`（声纹库 uuid）仅 `return_speaker_id=true` 且命中/已登记时存在；`scene`（该段主场景）/`scene_scores`（各桶概率分布）仅 `capabilities.stream.scene=true` 时存在，语义同离线 `segments[].scene` / `scene_scores` |
 | `enroll.ack` | `label` / `speaker_id` / `name` / `matched_existing` | 显式 `enroll` 成功回执：`speaker_id` 为该说话人 uuid，`name` 为最终显示名；`matched_existing=true` 表示命中既有说话人并追加模板（未新建） |

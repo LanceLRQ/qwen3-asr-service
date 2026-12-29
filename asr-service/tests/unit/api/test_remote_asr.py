@@ -199,6 +199,7 @@ def test_remote_stream_origin_assembly(isolated_create_app, monkeypatch, tmp_pat
         assert not any(stream[key] for key in ("word_timestamps", "speaker_labels", "scene"))
         assert caps["compat"]["realtime_partial"] is (enabled and compat)
         assert not stream["language_hint"]
+        assert not stream["chunk_size_tunable"] and not stream["scene_preset_tunable"]
         assert caps["compat"]["realtime_protocols"] == (
             ["openai", "paraformer", "qwen"] if enabled and compat else [])
         if enabled:
@@ -211,6 +212,15 @@ def test_remote_stream_origin_assembly(isolated_create_app, monkeypatch, tmp_pat
             assert stream["features"] == backend.capabilities["features"]
             assert stream["features"]["partial_results"]["native"]
             assert stream["features"]["vad"]["auxiliary"] == "fsmn+energy"
+            with client.websocket_connect("/v2/asr/stream") as ws:
+                hello = ws.receive_json()["capabilities"]
+                assert not hello["chunk_size_tunable"] and not hello["scene_preset_tunable"]
+                ws.send_json({"type": "start", "chunk_size_sec": 1.5, "scene_preset": "live"})
+                ws.send_json({"type": "stop"})
+                warning = ws.receive_json()
+                assert warning["code"] == "params_ignored" and not warning["fatal"]
+                assert "chunk_size_sec" in warning["message"] and "scene_preset" in warning["message"]
+                assert ws.receive_json()["type"] == "session.closed"
             if compat:
                 assert ws_bridge._backend is backend
         else:

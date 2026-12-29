@@ -289,7 +289,9 @@ class StreamSession:
         self._with_words = parse_bool(cfg_msg.get("with_words"), self._with_words, "with_words")
         self._with_diarize = parse_bool(cfg_msg.get("diarize"), self._with_diarize, "diarize")
         sp = cfg_msg.get("scene_preset")
-        if sp is not None:
+        if sp is not None and self._scene_enable:
+            if not isinstance(sp, str):
+                raise ValueError("scene_preset 必须为字符串")
             p = scene_mapper.resolve_preset(sp)   # 未知名回退默认；按会话覆盖判定权重
             self._scene_vocal_priority = p["vocal_priority"]
             self._scene_singing_min = p["singing_min"]
@@ -325,8 +327,10 @@ class StreamSession:
         elif (cfg_msg.get("with_punc") is True and self._punc is None
               and native_punc is False):
             ignored.append("with_punc")
-        if cfg_msg.get("scene_preset") and not self._scene_enable:
+        if cfg_msg.get("scene_preset") is not None and not self._scene_enable:
             ignored.append("scene_preset")
+        if cfg_msg.get("chunk_size_sec") is not None:
+            ignored.append("chunk_size_sec")
         return ignored
 
     async def _in_thread(self, fn, *args):
@@ -805,6 +809,8 @@ class VadOfflineBackend:
             "speaker_tunable": speaker is not None,   # speaker_threshold/min_seg/max + id_threshold/margin
             "language_hint": True,
             "endpoint_tunable": True,                 # max_end_silence_ms（断句尾静音）/ max_segment_sec
+            "chunk_size_tunable": False,
+            "scene_preset_tunable": self._scene_enable,
             "output_toggles": True,                   # with_punc / with_words / diarize 可按会话关闭
             "scene": self._scene_enable,              # 派生场景信封（scene 消息，迟滞平滑）
         }

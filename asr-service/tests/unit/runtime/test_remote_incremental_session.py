@@ -224,6 +224,7 @@ async def test_wire_endpoint_flush_and_reconfigure(demo):
     assert {k: v for k, v in backend.capabilities.items() if k != "features"} == {
         "partial_results": True, "languages_auto": True, "language_hint": False, "word_timestamps": False,
         "speaker_labels": False, "output_toggles": False,
+        "chunk_size_tunable": False, "scene_preset_tunable": False,
     }
     features = backend.capabilities["features"]
     assert features["partial_results"]["native"] and not features["word_timestamps"]["native"]

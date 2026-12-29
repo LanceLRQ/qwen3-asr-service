@@ -21,6 +21,7 @@ class RemoteStreamBackend:
         "features": feature_sources(vad="fsmn+energy", punctuation=True, word_timestamps=False, partial=True),
         "partial_results": True, "word_timestamps": False, "languages_auto": True, "language_hint": False,
         "speaker_labels": False, "output_toggles": False,
+        "chunk_size_tunable": False, "scene_preset_tunable": False,
     }
 
     def __init__(self, base_url, timeout, *, vad_engine, max_sessions, max_utterance_sec):

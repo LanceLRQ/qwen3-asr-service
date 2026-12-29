@@ -139,6 +139,46 @@ def test_vllm_mode_requires_cuda(isolated_create_app, monkeypatch):
         main.create_app(_args(serve_mode="vllm", device="cpu"))
 
 
+@pytest.mark.parametrize("seconds", [0.5, 5])
+def test_start_preserves_session_overrides(isolated_create_app, monkeypatch, seconds):
+    import app.main as main
+    from app.api.ws_schemas import StartMsg
+
+    msg = {"type": "start", "chunk_size_sec": seconds, "scene_preset": "music"}
+    assert StartMsg(**msg).model_dump(exclude_unset=True) == msg
+    _mock_vllm_engine(monkeypatch)
+    with TestClient(main.create_app(_args(serve_mode="vllm", device="auto"))) as client:
+        stream = client.get("/v2/capabilities").json()["stream"]
+        assert stream["chunk_size_tunable"] and not stream["scene_preset_tunable"]
+        with client.websocket_connect("/v2/asr/stream") as ws:
+            caps = ws.receive_json()["capabilities"]
+            assert caps["chunk_size_tunable"] and not caps["scene_preset_tunable"]
+            ws.send_json(msg)
+            ws.send_json({"type": "stop"})
+            warning = ws.receive_json()
+            assert warning["code"] == "params_ignored" and not warning["fatal"]
+            assert "scene_preset" in warning["message"] and "chunk_size_sec" not in warning["message"]
+            assert ws.receive_json()["type"] == "session.closed"
+
+
+@pytest.mark.parametrize("seconds", [0.49, 5.01, True, "bad"])
+def test_invalid_chunk_size_rejected_by_schema_and_vllm(isolated_create_app, monkeypatch, seconds):
+    import app.main as main
+    from app.api.ws_schemas import StartMsg
+
+    with pytest.raises(ValueError, match="chunk_size_sec"):
+        StartMsg(chunk_size_sec=seconds)
+    _mock_vllm_engine(monkeypatch)
+    with TestClient(main.create_app(_args(serve_mode="vllm", device="auto"))) as client:
+        with client.websocket_connect("/v2/asr/stream") as ws:
+            ws.receive_json()
+            ws.send_json({"type": "start", "chunk_size_sec": seconds})
+            ws.send_json({"type": "stop"})
+            error = ws.receive_json()
+            assert error["code"] == "invalid_config" and error["fatal"]
+            assert "chunk_size_sec" in error["message"]
+
+
 def test_vllm_mode_web_mounts_demo(isolated_create_app, monkeypatch):
     """vllm + --web：挂载 Web UI，实时演示页（内置 partial 渲染）可达。"""
     import app.config as cfg
@@ -228,6 +268,14 @@ def test_standard_mode_with_stream_mounts_ws(isolated_create_app, monkeypatch):
         assert created["backend"] == "vad-offline"
         assert created["capabilities"]["features"] == caps["stream"]["features"]
         assert created["mode"] == "standard"
+        for source in (caps["stream"], created["capabilities"]):
+            assert not source["chunk_size_tunable"] and not source["scene_preset_tunable"]
+        ws.send_json({"type": "start", "chunk_size_sec": 1, "scene_preset": "balanced"})
+        ws.send_json({"type": "stop"})
+        warning = ws.receive_json()
+        assert warning["code"] == "params_ignored" and not warning["fatal"]
+        assert "chunk_size_sec" in warning["message"] and "scene_preset" in warning["message"]
+        assert ws.receive_json()["type"] == "session.closed"
 
 
 def test_config_stream_defaults():

@@ -8,6 +8,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.utils.validation import CHUNK_SIZE_SEC_RANGE
+
 
 # ── 客户端 → 服务端 ──
 
@@ -31,6 +33,9 @@ class StartMsg(BaseModel):
     # 响应快慢 / 分段
     max_end_silence_ms: int | None = None        # 断句尾静音
     max_segment_sec: int | None = None           # 长句兜底切分
+    chunk_size_sec: float | None = Field(
+        default=None, strict=True, ge=CHUNK_SIZE_SEC_RANGE[0], le=CHUNK_SIZE_SEC_RANGE[1])
+    scene_preset: str | None = None             # 场景预设，未知名称回退到 balanced
     # 输出内容降级开关（只能关；开启需对应模型已加载，否则进 warnings 软提示）
     with_punc: bool | None = None
     with_words: bool | None = None
@@ -59,8 +64,8 @@ class SessionCreated(BaseModel):
     type: Literal["session.created"] = "session.created"
     protocol: str = "qwen3-asr-stream"
     protocol_version: str = "1.0"
-    mode: str                          # "standard" | "vllm"
-    backend: str                       # "vad-offline" | "vllm-native"
+    mode: str                          # "standard" | "vllm" | "remote"
+    backend: str                       # "vad-offline" | "vllm-native" | "remote-qwen-streaming"
     sample_rate: int = 16000
     capabilities: dict                 # {partial_results, word_timestamps, languages_auto}
     limits: dict = {}                  # {max_frame_bytes, max_backlog_bytes}，客户端据此控速

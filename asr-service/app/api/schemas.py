@@ -108,6 +108,8 @@ class StreamCapabilities(BaseModel):
     noise_filter_tunable: bool = False
     speaker_tunable: bool = False
     endpoint_tunable: bool = False
+    chunk_size_tunable: bool = False
+    scene_preset_tunable: bool = False
     enabled: bool = False
     backend: str | None = None        # vad-offline / remote-qwen-streaming / vllm-native
     max_sessions: int = 0

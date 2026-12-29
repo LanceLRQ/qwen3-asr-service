@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock
 
 import numpy as np
+import pytest
 
 from app.engines.asr_result import ASRResult, BackendCapabilities
 from app.engines.audio_tagger import TagResult
@@ -134,6 +135,10 @@ async def test_start_scene_preset_overrides_session():
         assert s._scene_vocal_priority is False
         s.configure({"audio_fs": 16000, "scene_preset": "live"})
         assert s._scene_vocal_priority is True and s._scene_singing_bias > 0
+        assert s.configure({"scene_preset": "unknown", "chunk_size_sec": 1}) == ["chunk_size_sec"]
+        assert s._scene_vocal_priority is True and s._scene_singing_bias == 0
+        with pytest.raises(ValueError, match="scene_preset"):
+            s.configure({"scene_preset": ["live"]})
     finally:
         ex.shutdown()
 
@@ -166,6 +171,8 @@ def test_backend_capability_scene_flag():
     try:
         assert on.capabilities["scene"] is True
         assert off.capabilities["scene"] is False
+        assert on.capabilities["scene_preset_tunable"] is True
+        assert off.capabilities["scene_preset_tunable"] is False
     finally:
         on.shutdown()
         off.shutdown()

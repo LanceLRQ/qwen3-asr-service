@@ -76,14 +76,19 @@ GET /v2/health
     "word_timestamps": true,
     "speaker_labels": false,
     "speaker_identification": false,
+    "audio_tagging": false,
+    "scene": false,
     "stream": {
       "enabled": true,
       "backend": "vad-offline",
-    "language_hint": true,
+      "language_hint": true,
+      "chunk_size_tunable": false,
+      "scene_preset_tunable": false,
       "path": "/v2/asr/stream",
       "partial_results": false,
       "word_timestamps": true,
-      "speaker_labels": false
+      "speaker_labels": false,
+      "scene": false
     }
   }
 }
@@ -132,17 +137,19 @@ The following excerpt shows a standard deployment with both compatibility APIs a
   "word_timestamps": true,
   "speaker_labels": true,
   "speaker_identification": false,
-  "audio_tagging": false,
-  "scene": false,
+  "audio_tagging": true,
+  "scene": true,
   "stream": {
     "enabled": true,
     "backend": "vad-offline",
     "language_hint": true,
+    "chunk_size_tunable": false,
+    "scene_preset_tunable": true,
     "path": "/v2/asr/stream",
     "partial_results": false,
     "word_timestamps": true,
     "speaker_labels": true,
-    "scene": false
+    "scene": true
   },
   "defaults": {
     "max_segment": 5, "max_end_silence_ms": 800, "max_segment_sec": 12,
@@ -163,6 +170,8 @@ The following excerpt shows a standard deployment with both compatibility APIs a
 | compat | `openai` and `dashscope` indicate which HTTP endpoints are mounted. `realtime` indicates at least one compatible WebSocket endpoint. `realtime_partial` indicates incremental results on those endpoints. |
 | compat.realtime_protocols | Mounted WebSocket adapters. OpenAI enables `openai`. DashScope enables both `paraformer` and `qwen`. An empty list means none are mounted. |
 | stream.language_hint | Whether the session accepts a language hint. The incremental remote backend detects the language automatically. A hint does not guarantee the detected language. |
+| stream.chunk_size_tunable | Whether `start.chunk_size_sec` can override the decoding chunk duration. Only `vllm-native` supports this, from 0.5 to 5 seconds inclusive. |
+| stream.scene_preset_tunable | Whether `start.scene_preset` can override the scene preset. Requires the whole-utterance backend with scene detection active. See `scene_presets` for the available names. |
 | stream.backend | `vad-offline` / `remote-qwen-streaming` / `vllm-native` |
 | stream.max_sessions | Concurrent session limit (0 when disabled, 1 for the remote streaming demo) |
 | stream.partial_results | Whether intermediate `partial` results are produced (false for vad-offline) |

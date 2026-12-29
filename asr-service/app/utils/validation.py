@@ -15,6 +15,7 @@ SPK_MAX_RANGE = (1, 50)                 # 说话人上限（资源界）
 MAX_SEGMENT_SEC_RANGE = (1, 60)         # s，实时长句兜底切分
 MAX_SEGMENT_RANGE = (1, 30)             # s，离线 VAD 切片合并
 MAX_END_SILENCE_RANGE = (200, 2000)     # ms，断句尾静音
+CHUNK_SIZE_SEC_RANGE = (0.5, 5.0)       # s，vLLM 实时解码块长
 SPK_ID_THRESHOLD_RANGE = (0.0, 1.0)     # 1:N 开集识别阈
 SPK_ID_MARGIN_RANGE = (0.0, 1.0)        # top1-top2 margin
 ENERGY_FLOOR_RANGE = (-90.0, 0.0)       # dBFS（满量程参考，≤0）
