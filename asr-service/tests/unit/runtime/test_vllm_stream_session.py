@@ -218,3 +218,22 @@ def test_backend_acquire_release_limits():
     backend.release(backend.create_session("x"))  # 释放一个名额
     assert asyncio.run(backend.acquire()) is True
     backend.shutdown()
+
+
+async def test_compat_vad_silence_applies_only_to_its_session():
+    backend, session = _make_session(end_silence_ms=800)
+    try:
+        assert session.configure({"emit_vad_events": True, "max_end_silence_ms": 400}) == []
+        for start in (0, 600):
+            assert (await _collect(session.feed_audio(_voice())))[0]["start"] == start
+            first = await _collect(session.feed_audio(_silence()))
+            assert not any(m["type"] == "final" for m in first)
+            second = await _collect(session.feed_audio(_silence()))
+            assert second[-2]["type"] == "vad_end" and second[-2]["end"] == start + 600
+
+        native = backend.create_session("native")
+        assert native.configure({"max_end_silence_ms": 400}) == ["max_end_silence_ms"]
+        await _collect(native.feed_audio(_voice()))
+        assert not any(m["type"] == "final" for m in await _collect(native.feed_audio(_silence(400))))
+    finally:
+        backend.shutdown()

@@ -5,19 +5,19 @@ v2 的 ws_routes.stream 是已稳定的紧耦合 handler，不侵入它；这里
 会话超时 / 连接复用 / finally release。协议差异全部收进 adapter（每连接一个实例）。
 
 adapter 鸭子接口：
-  reusable: bool                         # end 后是否保持连接等下一轮（DashScope=True / OpenAI=False）
-  async on_open(ws, backend)             # 连接建立后发上游"已建立"消息（OpenAI session.created；DashScope 无）
-  classify(m) -> (kind, payload)         # starlette receive dict → kind∈{configure,audio,flush,end,ignore}
-                                         #   configure→cfg dict；audio→PCM bytes（OpenAI 已 base64 解码）
-  async on_configured(ws, warnings)      # configure 成功后（OpenAI session.updated；DashScope task-started）
-  translate_finals(final) -> list[dict]  # 一条 final → 上游事件（OpenAI completed / DashScope result-generated）
+  reusable: bool                         # end 后是否保持连接等下一轮（仅 Paraformer 复用）
+  async on_open(ws, backend)             # OpenAI / Qwen 发 session.created，拒绝连接时返回 False
+  classify(m) -> (kind, payload)         # starlette receive dict → kind∈{configure,audio,flush,end,error,ignore}
+                                         #   configure→cfg dict；audio→PCM bytes；error→协议错误事件
+  async on_configured(ws, warnings)      # OpenAI / Qwen session.updated，Paraformer task-started
+  translate_finals(final) -> list[dict]  # 自动模式下发 completed / result-generated，手动模式暂存
   translate_partials(p) -> list[dict]    # （可选，R2）一条 partial → 增量事件；未实现 = R1 finals-only
   translate_vad_start(f) -> list[dict]   # （可选）后端 emit_vad_events 的 VAD 起点 → 协议事件
   translate_vad_end(f) -> list[dict]     # （可选）VAD 终点（含句末提交）；未实现则跳过
   translate_error(code, message, *, fatal=False) -> dict
   prepare_config / on_audio / on_commit / finish_commit / transcription_failed
-                                         # OpenAI 在消费侧串行处理配置、音频边界和提交终态
-  async on_finish(ws)                    # DashScope finish-task 冲刷后回 task-finished
+                                         # OpenAI / Qwen 在消费侧串行处理配置、音频边界和提交终态
+  async on_finish(ws)                    # Paraformer task-finished / Qwen session.finished
 """
 import asyncio
 import logging
@@ -65,6 +65,10 @@ async def _run_round(ws: WebSocket, adapter, session, deadline, loop) -> bool:
         configured = False
         while True:
             kind, payload = await frame_q.get()
+            if kind == "error":
+                # 拒绝这一帧，不触碰已排队音频或重置会话。
+                await ws.send_json(payload)
+                continue
             if kind == "configure":
                 if getattr(adapter, "has_audio", False):
                     await ws.send_json(adapter.translate_error(
@@ -82,8 +86,10 @@ async def _run_round(ws: WebSocket, adapter, session, deadline, loop) -> bool:
                 await adapter.on_configured(ws, warnings)
                 continue
             if kind == "end":
-                async for f in session.flush():
-                    await _emit(f)
+                # Qwen 已 commit / 自动收句时不再冲刷。Paraformer 仍由 finish-task 收尾。
+                if getattr(adapter, "has_audio", True):
+                    async for f in session.flush():
+                        await _emit(f)
                 await adapter.on_finish(ws)
                 return adapter.reusable
             if kind == "flush":
@@ -175,7 +181,8 @@ async def run_compat_ws(ws: WebSocket, adapter) -> None:
     try:
         await ws.accept()
         session = backend.create_session(sid)
-        await adapter.on_open(ws, backend)
+        if await adapter.on_open(ws, backend) is False:
+            return  # 协议拒绝握手并已关闭连接
         logger.info(f"[compat-ws] accepted sid={sid[:8]} adapter={type(adapter).__name__}")
         loop = asyncio.get_running_loop()
         deadline = loop.time() + cfg.STREAM_MAX_SESSION_SECONDS

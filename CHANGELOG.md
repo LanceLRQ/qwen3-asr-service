@@ -10,6 +10,9 @@
 - `session.update` 支持 GA 和 beta 路径。设置 `turn_detection: null` 后由客户端决定提交边界，每次提交只返回一条消息。静音提交以空文本结束，空缓冲提交返回 `input_audio_buffer_commit_empty`，已提交的推理失败返回 `…failed`。
 - 修复连续提交、长句切分和噪声过滤后边界遗漏或编号复用的问题。原生 `/v2/asr/stream` 与 DashScope 不下发内部 VAD 事件。
 
+### 新增
+- 新增 DashScope 兼容 `WS /compat/dashscope/api-ws/v1/realtime`，支持 Qwen3-ASR-Flash-Realtime 事件协议与 base64 PCM16 音频输入。
+
 ## [2.4.2] - 2026-09-15
 
 DashScope 实时兼容接口补充句子编号。

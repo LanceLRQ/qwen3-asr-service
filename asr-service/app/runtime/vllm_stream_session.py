@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from app.utils.audio_resampler import pcm_bytes_to_array, resample_to_16k
 from app.runtime.noise_gate import rms_dbfs
-from app.utils.validation import coerce_num_in_range
+from app.utils.validation import MAX_END_SILENCE_RANGE, coerce_num_in_range
 from app.utils.language import to_engine_language
 
 logger = logging.getLogger(__name__)
@@ -49,7 +49,9 @@ class EnergyEndpointer:
         self._end_sil = end_silence_ms
         self.reset()
 
-    def reset(self):
+    def reset(self, *, end_silence_ms=None):
+        if end_silence_ms is not None:
+            self._end_sil = end_silence_ms
         self._in_speech = False
         self._silence_ms = 0
         self._t_ms = 0          # 会话内累计时间（ms）
@@ -89,7 +91,7 @@ class VllmStreamSession:
         self._sem = infer_sem                  # asyncio.Semaphore：限同时解码会话数
         self.language = language
         self._max_utt_samples = int(max_utterance_sec * _TARGET_SR)
-        # 兼容层可选：把 VAD start/end 作为额外帧上抛（OpenAI Realtime 生命周期事件需要），
+        # 兼容层可选：把 VAD start/end 作为额外帧上抛（OpenAI / Qwen 生命周期事件），
         # 原生 /v2 协议保持关闭，行为不变。
         self._emit_vad_events = False
         # 会话态
@@ -121,8 +123,11 @@ class VllmStreamSession:
         if css is not None:                    # 会话级覆盖（D6），越界抛 ValueError → invalid_config
             self._chunk_size_sec = coerce_num_in_range(css, CHUNK_SIZE_SEC_RANGE, "chunk_size_sec")
         self._emit_vad_events = bool(cfg_msg.get("emit_vad_events", False))
-        # 重置会话态
-        self._endpointer.reset()
+        # Qwen 兼容层的静音时长仅用于当前连接。原生 v2 仍使用服务端设置。
+        silence = cfg_msg.get("max_end_silence_ms") if self._emit_vad_events else None
+        if silence is not None:
+            silence = coerce_num_in_range(silence, MAX_END_SILENCE_RANGE, "max_end_silence_ms", cast=int)
+        self._endpointer.reset(end_silence_ms=silence)
         self.state = None
         self.seg_id = 0
         self._seg_start_ms = None
@@ -131,6 +136,8 @@ class VllmStreamSession:
         self._utt_samples = 0
         self._last_partial = ""
         warnings = [k for k in _UNSUPPORTED_KEYS if cfg_msg.get(k) is not None]
+        if silence is not None:
+            warnings.remove("max_end_silence_ms")
         logger.info(f"[vllm-stream] 会话配置 sid={self.sid[:8]} audio_fs={self.audio_fs} "
                     f"language={self.language} chunk={self._chunk_size_sec or '默认'} "
                     f"忽略项={warnings or '无'}")
@@ -166,7 +173,7 @@ class VllmStreamSession:
             arr = await self._in_thread(resample_to_16k, arr, self.audio_fs)
         dur_ms, remainder = divmod(arr.size * 1000 + self._time_remainder, _TARGET_SR)
         if self._emit_vad_events:
-            # OpenAI 的手动 commit 按累计 PCM 时长收尾，语音边界也需保留不足 1 ms 的余量。
+            # 手动 commit 按累计 PCM 时长收尾，语音边界也需保留不足 1 ms 的余量。
             self._time_remainder = remainder
         events = self._endpointer.process(arr, frame_ms=dur_ms)
 
@@ -197,7 +204,7 @@ class VllmStreamSession:
                 await self._begin_segment(self._total_ms)
 
     async def flush(self):
-        """收句后允许 OpenAI 在同一连接无停顿地继续提交，时间仍按会话累计。"""
+        """收句后允许兼容客户端在同一连接无停顿地继续提交，时间仍按会话累计。"""
         if self._emit_vad_events:
             self._endpointer.reset()
         if self.state is not None:
