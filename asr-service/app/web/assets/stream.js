@@ -29,6 +29,8 @@
       'cap.flag.languages_auto': '自动语种', 'cap.flag.speaker_labels': '说话人分离',
       'cap.flag.speaker_identification': '声纹识别', 'cap.flag.noise_filter_tunable': '降噪可调',
       'cap.flag.speaker_tunable': '说话人可调', 'cap.flag.endpoint_tunable': '断句可调',
+      'cap.flag.language_hint': '语言提示', 'cap.flag.chunk_size_tunable': '解码块长可调',
+      'cap.flag.scene_preset_tunable': '场景预设可调',
       'cap.flag.output_toggles': '输出可控', 'cap.flag.scene': '场景识别',
       'scene.silence': '静音', 'scene.speech': '语音', 'scene.singing': '歌唱',
       'scene.music': '音乐', 'scene.other': '其它',
@@ -102,6 +104,8 @@
       'cap.flag.languages_auto': 'Auto language', 'cap.flag.speaker_labels': 'Speaker labels',
       'cap.flag.speaker_identification': 'Speaker ID', 'cap.flag.noise_filter_tunable': 'Denoise tunable',
       'cap.flag.speaker_tunable': 'Speaker tunable', 'cap.flag.endpoint_tunable': 'Endpoint tunable',
+      'cap.flag.language_hint': 'Language hints', 'cap.flag.chunk_size_tunable': 'Chunk size tunable',
+      'cap.flag.scene_preset_tunable': 'Scene preset tunable',
       'cap.flag.output_toggles': 'Output toggles', 'cap.flag.scene': 'Scene',
       'scene.silence': 'Silence', 'scene.speech': 'Speech', 'scene.singing': 'Singing',
       'scene.music': 'Music', 'scene.other': 'Other',
@@ -216,8 +220,18 @@
   const AppBody = {
     setup() {
       const lang = ref('');
-      // —— 声纹识别（随 start 消息发送；capabilities 探测到 speaker_identification 才显示开关）——
-      const canIdentify = ref(false);
+      // 离线和实时可能使用不同后端。预检读 stream，连接后以本次握手为准。
+      const srv = reactive({ defaults: {} });
+      function applyStreamCaps(c) {
+        srv.language = !!c.language_hint;
+        srv.noise = !!c.noise_filter_tunable;
+        srv.endpoint = !!c.endpoint_tunable;
+        srv.words = !!(c.word_timestamps && c.output_toggles);
+        srv.punc = !!c.features?.punctuation?.can_disable;
+        srv.speaker = !!c.speaker_labels;
+        srv.speakerDb = srv.speaker && !!c.speaker_identification;
+        srv.scene = !!c.scene_preset_tunable;
+      }
       const identifySpeakers = ref(false);
       // 返回声纹 UUID（仅 identify 开启才有意义）+ 显式登记所需的同意与命名
       const returnSpeakerId = ref(false);
@@ -227,7 +241,6 @@
       // identify 关闭时联动复位 returnSpeakerId（无识别即无 id 可回传）
       watch(identifySpeakers, (on) => { if (!on) returnSpeakerId.value = false; });
       // —— 高级设置：能力门控标志（precheck 填充）+ 按会话覆盖值（null=不下发，用服务端默认）——
-      const srv = reactive({ punc: false, words: false, speaker: false, speakerDb: false, scene: false, defaults: {} });
       // 场景预设（下拉，按会话覆盖）：默认随服务端生效预设；空列表=未暴露则隐藏
       const scenePresets = ref([]);
       const scenePreset = ref('');
@@ -275,7 +288,7 @@
         const c = capParts.value && capParts.value.capabilities;
         if (!c) return [];
         const known = CAP_ORDER.filter(k => k in c);
-        const extra = Object.keys(c).filter(k => !CAP_ORDER.includes(k));
+        const extra = Object.keys(c).filter(k => typeof c[k] === 'boolean' && !CAP_ORDER.includes(k));
         // 已启用排前：成排亮色芯片更易扫读，禁用项弱化随后（sort 稳定，组内保持 CAP_ORDER）
         // 目前仅「增量结果」带「为何不可用」说明；后续若多了再抽成集合/由服务端下发
         return known.concat(extra)
@@ -396,22 +409,28 @@
       function startMsg() {
         const l = lang.value.trim();
         const m = { type: 'start', audio_fs: RT_SR, wav_name: 'web-test' };
-        if (l && l !== 'auto') m.language = l;
-        if (identifySpeakers.value) m.identify_speakers = true;
-        if (returnSpeakerId.value) m.return_speaker_id = true;
+        if (srv.language && l && l !== 'auto') m.language = l;
+        if (srv.speakerDb && identifySpeakers.value) {
+          m.identify_speakers = true;
+          if (returnSpeakerId.value) m.return_speaker_id = true;
+        }
         // 远场降噪
-        if (adv.noiseFilter) m.noise_filter = true;
-        if (adv.energyFloor != null) m.energy_floor_dbfs = adv.energyFloor;
-        if (adv.snrMin != null) m.snr_min_db = adv.snrMin;
+        if (srv.noise && adv.noiseFilter) {
+          m.noise_filter = true;
+          if (adv.energyFloor != null) m.energy_floor_dbfs = adv.energyFloor;
+          if (adv.snrMin != null) m.snr_min_db = adv.snrMin;
+        }
         // 说话人
-        if (adv.spkThreshold != null) m.speaker_threshold = adv.spkThreshold;
-        if (adv.spkMinSeg != null) m.speaker_min_seg_ms = adv.spkMinSeg;
-        if (adv.spkMax != null) m.speaker_max = adv.spkMax;
-        if (adv.idThreshold != null) m.speaker_id_threshold = adv.idThreshold;
-        if (adv.idMargin != null) m.speaker_id_margin = adv.idMargin;
+        if (srv.speaker && adv.diarize) {
+          if (adv.spkThreshold != null) m.speaker_threshold = adv.spkThreshold;
+          if (adv.spkMinSeg != null) m.speaker_min_seg_ms = adv.spkMinSeg;
+          if (adv.spkMax != null) m.speaker_max = adv.spkMax;
+          if (srv.speakerDb && adv.idThreshold != null) m.speaker_id_threshold = adv.idThreshold;
+          if (srv.speakerDb && adv.idMargin != null) m.speaker_id_margin = adv.idMargin;
+        }
         // 断句 / 分段
-        if (adv.maxEndSilence != null) m.max_end_silence_ms = adv.maxEndSilence;
-        if (adv.maxSegmentSec != null) m.max_segment_sec = adv.maxSegmentSec;
+        if (srv.endpoint && adv.maxEndSilence != null) m.max_end_silence_ms = adv.maxEndSilence;
+        if (srv.endpoint && adv.maxSegmentSec != null) m.max_segment_sec = adv.maxSegmentSec;
         // 输出降级：仅功能已加载且用户关闭时下发 false（不下发＝沿用服务端默认）
         if (srv.punc && adv.withPunc === false) m.with_punc = false;
         if (srv.words && adv.withWords === false) m.with_words = false;
@@ -453,6 +472,7 @@
           try { m = JSON.parse(ev.data); } catch (e) { return; }
           log('recv', m);
           if (m.type === 'session.created') {
+            applyStreamCaps(m.capabilities || {});
             if (m.limits && m.limits.max_backlog_bytes) {
               backlogBudget = Math.floor(m.limits.max_backlog_bytes * 0.75);
             }
@@ -740,18 +760,13 @@
           const r = await fetch('/v2/capabilities');
           if (r.ok) {
             const c = await r.json();
-            canIdentify.value = !!c.speaker_identification;
-            streamDisabled.value = !(c.stream && c.stream.enabled);
-            srv.words = !!(c.stream && c.stream.word_timestamps);
-            srv.speaker = !!c.speaker_labels;
-            srv.speakerDb = !!c.speaker_identification;
-            srv.scene = !!(c.stream && c.stream.scene);
+            if (capParts.value) return;
+            streamDisabled.value = !c.stream?.enabled;
+            applyStreamCaps(c.stream || {});
             scenePresets.value = c.scene_presets || [];
             scenePreset.value = c.scene_preset || (scenePresets.value[0] || '');
             srv.defaults = c.defaults || {};
           }
-          const h = await fetch('/v2/health');     // punc 能力仅 health 暴露
-          if (h.ok) srv.punc = !!(await h.json()).punc_enabled;
         } catch (e) { /* 服务未起，忽略 */ }
       }
       onMounted(precheck);
@@ -764,7 +779,7 @@
 
       return {
         t,
-        lang, canIdentify, identifySpeakers, returnSpeakerId, consent, enrollName, enrolledMap,
+        lang, identifySpeakers, returnSpeakerId, consent, enrollName, enrolledMap,
         sessionSpeakers, enrollSpeaker, copyId,
         appendMode, srv, adv, warn, ph,
         scenePreset, scenePresetOptions,
@@ -798,32 +813,36 @@
           <div class="side-col">
             <n-card :bordered="false" class="panel" size="small">
               <template #header><span class="panel-title"><a-icon name="mic" size="15"></a-icon>{{ t('panel.input') }}</span></template>
-              <n-input v-model:value="lang" size="small" :placeholder="t('input.langPlaceholder')" style="margin-bottom:12px;"></n-input>
+              <n-input v-if="srv.language" v-model:value="lang" size="small" :placeholder="t('input.langPlaceholder')" style="margin-bottom:12px;"></n-input>
               <div v-if="srv.scene && scenePresetOptions.length" class="adv-field" style="margin-bottom:12px;">
                 <span class="lbl">{{ t('scene.preset') }}</span>
                 <n-select v-model:value="scenePreset" :options="scenePresetOptions" size="small" :disabled="busy" style="width:188px;"></n-select>
               </div>
-              <n-checkbox v-if="canIdentify" v-model:checked="identifySpeakers" size="small" :disabled="busy || !adv.diarize" style="margin-bottom:12px;">
+              <n-checkbox v-if="srv.speakerDb" v-model:checked="identifySpeakers" size="small" :disabled="busy || !adv.diarize" style="margin-bottom:12px;">
                 {{ t('input.identify') }}
               </n-checkbox>
-              <n-checkbox v-if="canIdentify && identifySpeakers" v-model:checked="returnSpeakerId" size="small" :disabled="busy" style="margin-bottom:12px;">
+              <n-checkbox v-if="srv.speakerDb && identifySpeakers" v-model:checked="returnSpeakerId" size="small" :disabled="busy" style="margin-bottom:12px;">
                 {{ t('input.returnId') }}
               </n-checkbox>
               <n-checkbox v-model:checked="appendMode" size="small" :disabled="busy" style="margin-bottom:12px;">
                 {{ t('input.appendMode') }}
               </n-checkbox>
-              <n-collapse style="margin-bottom:12px;">
+              <n-collapse v-if="srv.noise || srv.endpoint || srv.speaker || srv.words || srv.punc" style="margin-bottom:12px;">
                 <n-collapse-item :title="t('adv.title')" name="adv">
                   <div class="adv-hint">{{ t('adv.hint') }}</div>
-                  <div class="sec-title">{{ t('adv.farfield') }}</div>
-                  <div class="adv-field"><span class="lbl">{{ t('adv.noiseFilter') }}</span><n-switch v-model:value="adv.noiseFilter" size="small" :disabled="busy"></n-switch></div>
-                  <template v-if="adv.noiseFilter">
-                    <div class="adv-field"><span class="lbl">{{ t('adv.energyFloor') }}</span><n-input-number v-model:value="adv.energyFloor" size="small" :min="-90" :max="0" clearable :placeholder="ph('energy_floor_dbfs')" :disabled="busy" style="width:128px;"></n-input-number></div>
-                    <div class="adv-field"><span class="lbl">{{ t('adv.snrMin') }}</span><n-input-number v-model:value="adv.snrMin" size="small" :min="0" :max="40" clearable :placeholder="ph('snr_min_db')" :disabled="busy" style="width:128px;"></n-input-number></div>
+                  <template v-if="srv.noise">
+                    <div class="sec-title">{{ t('adv.farfield') }}</div>
+                    <div class="adv-field"><span class="lbl">{{ t('adv.noiseFilter') }}</span><n-switch v-model:value="adv.noiseFilter" size="small" :disabled="busy"></n-switch></div>
+                    <template v-if="adv.noiseFilter">
+                      <div class="adv-field"><span class="lbl">{{ t('adv.energyFloor') }}</span><n-input-number v-model:value="adv.energyFloor" size="small" :min="-90" :max="0" clearable :placeholder="ph('energy_floor_dbfs')" :disabled="busy" style="width:128px;"></n-input-number></div>
+                      <div class="adv-field"><span class="lbl">{{ t('adv.snrMin') }}</span><n-input-number v-model:value="adv.snrMin" size="small" :min="0" :max="40" clearable :placeholder="ph('snr_min_db')" :disabled="busy" style="width:128px;"></n-input-number></div>
+                    </template>
                   </template>
-                  <div class="sec-title">{{ t('adv.timing') }}</div>
-                  <div class="adv-field"><span class="lbl">{{ t('adv.endSilence') }}</span><n-input-number v-model:value="adv.maxEndSilence" size="small" :min="200" :max="2000" :step="50" clearable :placeholder="ph('max_end_silence_ms')" :disabled="busy" style="width:128px;"></n-input-number></div>
-                  <div class="adv-field"><span class="lbl">{{ t('adv.segmentSec') }}</span><n-input-number v-model:value="adv.maxSegmentSec" size="small" :min="1" :max="60" clearable :placeholder="ph('max_segment_sec')" :disabled="busy" style="width:128px;"></n-input-number></div>
+                  <template v-if="srv.endpoint">
+                    <div class="sec-title">{{ t('adv.timing') }}</div>
+                    <div class="adv-field"><span class="lbl">{{ t('adv.endSilence') }}</span><n-input-number v-model:value="adv.maxEndSilence" size="small" :min="200" :max="2000" :step="50" clearable :placeholder="ph('max_end_silence_ms')" :disabled="busy" style="width:128px;"></n-input-number></div>
+                    <div class="adv-field"><span class="lbl">{{ t('adv.segmentSec') }}</span><n-input-number v-model:value="adv.maxSegmentSec" size="small" :min="1" :max="60" clearable :placeholder="ph('max_segment_sec')" :disabled="busy" style="width:128px;"></n-input-number></div>
+                  </template>
                   <template v-if="srv.speaker">
                     <div class="sec-title">{{ t('adv.speaker') }}</div>
                     <div class="adv-field"><span class="lbl">{{ t('adv.diarize') }}</span><n-switch v-model:value="adv.diarize" size="small" :disabled="busy"></n-switch></div>
@@ -901,7 +920,7 @@
               <n-alert v-if="warn" type="warning" :show-icon="true" :bordered="false" style="margin-top:12px;">{{ warn }}</n-alert>
             </n-card>
 
-            <n-card v-if="canIdentify && identifySpeakers" :bordered="false" class="panel" size="small" style="margin-top:20px;">
+            <n-card v-if="srv.speakerDb && identifySpeakers" :bordered="false" class="panel" size="small" style="margin-top:20px;">
               <template #header><span class="panel-title"><a-icon name="mic" size="15"></a-icon>{{ t('spk.panel') }}</span></template>
               <n-checkbox v-model:checked="consent" size="small" style="margin-bottom:10px;">{{ t('spk.consent') }}</n-checkbox>
               <n-empty v-if="!sessionSpeakers.length" :description="t('spk.empty')" size="small" style="margin:8px 0;"></n-empty>

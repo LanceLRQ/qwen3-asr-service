@@ -44,6 +44,10 @@ python -m app.main --enable-openai-api --enable-dashscope-api --enable-stream \
 
 退出码：全部通过 0、有失败 1、前置缺失 2。
 
+### 实时页面的能力预检
+
+在已安装 Playwright 和 Chromium 的测试环境，从 `asr-service/` 运行 `python scripts/e2e/stream_ui.py`。可用 `CHROMIUM_PATH` 指定已有浏览器。脚本加载仓库内的页面，模拟麦克风、HTTP 和 WebSocket，检查实时控件和实际发送的 `start` 参数，不启动识别服务。
+
 ## 说明
 
 - `--compat-fetch-allow-private`：DashScope 离线需要——客户端会起本地 HTTP server 把音频
