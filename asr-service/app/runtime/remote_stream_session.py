@@ -18,12 +18,12 @@ class RemoteStreamBackend:
     mode = "remote"
     backend = "remote-qwen-streaming"
     capabilities = {
-        "features": feature_sources(vad="energy", punctuation=True, word_timestamps=False, partial=True),
+        "features": feature_sources(vad="fsmn+energy", punctuation=True, word_timestamps=False, partial=True),
         "partial_results": True, "word_timestamps": False, "languages_auto": True, "language_hint": False,
         "speaker_labels": False, "output_toggles": False,
     }
 
-    def __init__(self, base_url, timeout, *, max_sessions, max_utterance_sec):
+    def __init__(self, base_url, timeout, *, vad_engine, max_sessions, max_utterance_sec):
         url = httpx.URL(base_url)
         if url.scheme not in ("http", "https") or not url.host:
             raise ValueError("远端流式地址必须是含主机名的 HTTP(S) 地址")
@@ -34,6 +34,7 @@ class RemoteStreamBackend:
         self._base_url = base_url.rstrip("/") + "/"
         self._timeout = timeout
         self._max_samples = int(max_utterance_sec * TARGET_SR)
+        self._vad = vad_engine
         self._active = False
 
     async def acquire(self):
@@ -44,7 +45,7 @@ class RemoteStreamBackend:
         return True
 
     def create_session(self, sid):
-        return RemoteStreamSession(sid, self._base_url, self._timeout, self._max_samples)
+        return RemoteStreamSession(sid, self._base_url, self._timeout, self._max_samples, self._vad)
 
     def release(self, session):
         self._active = False
@@ -55,12 +56,15 @@ class RemoteStreamBackend:
 
 
 class RemoteStreamSession:
-    def __init__(self, sid, base_url, timeout, max_samples):
+    def __init__(self, sid, base_url, timeout, max_samples, vad_engine):
         self.sid = sid
         self._client = httpx.AsyncClient(base_url=base_url, timeout=timeout, trust_env=False)
         self._timeout = timeout
         self._max_samples = max_samples
         self._endpoint = EnergyEndpointer()
+        self._vad = vad_engine
+        self._detector = None
+        self._onset = np.empty(0, dtype=np.float32)
         self._upstream = None
         self._pending = None
         self._failed = False
@@ -70,8 +74,8 @@ class RemoteStreamSession:
 
     @property
     def has_pending_audio(self):
-        # 上游可能尚未返回非空 partial，仍需保留本句直至 finish。
-        return self._upstream is not None or self._busy
+        # 等待人声确认或上游尚未返回 partial 时，也不能让配置更新丢弃句首。
+        return self._detector is not None or self._upstream is not None or self._busy
 
     def configure(self, cfg):
         if self._failed or self._closed:
@@ -88,7 +92,7 @@ class RemoteStreamSession:
             supported.add("max_end_silence_ms")
         warnings = [key for key, value in cfg.items()
                     if key not in supported and ignored_incremental_option(key, value)]
-        if self._busy or self._upstream is not None:
+        if self.has_pending_audio:
             if rate != self.audio_fs:
                 raise ValueError("活动句期间不能更改采样率")
             return warnings
@@ -147,6 +151,61 @@ class RemoteStreamSession:
         self._endpoint.reset()
         yield event
 
+    def _close_detector(self):
+        if self._detector is not None:
+            self._detector.close()
+            self._detector = None
+            self._onset = np.empty(0, dtype=np.float32)
+
+    def _detect_start(self, chunk, end):
+        events = []
+        if chunk is not None:
+            # 高电平白噪声会使 FSMN 误判。仅限制检测输入到 -20 dBFS，保留原音频给 ASR。
+            rms = np.sqrt(np.mean(np.square(chunk)))
+            events = self._detector.feed(chunk * (0.1 / rms) if rms > 0.1 else chunk)
+        # 短句可能只在 flush 时得到 complete。FSMN 无法冲刷不足 50 ms 的孤立输入。
+        if end and not events and self._total - self._start >= TARGET_SR // 20:
+            events = self._detector.flush()
+        return next((e["start"] for e in events if e["type"] in ("start", "complete")), None)
+
+    async def _send_chunk(self, chunk, *, end):
+        """能量只划分候选句。FSMN 确认人声后才创建上游会话并回放句首。"""
+        flushing = chunk is None
+        if self._detector is not None:
+            try:
+                start_ms = await asyncio.to_thread(self._detect_start, chunk, end)
+            except Exception:
+                self._failed = True
+                raise RemoteASRError("实时人声检测失败") from None
+            if not flushing:
+                self._onset = np.concatenate((self._onset, chunk))
+            if start_ms is None:
+                if end:
+                    self._close_detector()
+                    self._endpoint.reset()
+                else:
+                    self._onset = self._onset[-TARGET_SR // 2:].copy()
+                return
+            # 起点相对候选句。去掉之前的长噪声，保留人声前最多 200 ms 的轻音。
+            onset = self._start + start_ms * TARGET_SR // 1000 - TARGET_SR // 5
+            buffered_start = self._total - self._onset.size
+            self._start = max(buffered_start, onset)
+            chunk = self._onset[self._start - buffered_start:]
+            self._close_detector()
+            await self._request("start")
+            if self._emit_vad_events:
+                yield dict(type="vad_start", start=self._start * 1000 // TARGET_SR)
+
+        if chunk is not None:
+            text = await self._request("chunk", content=chunk.astype("<f4", copy=False).tobytes(),
+                                       headers={"Content-Type": "application/octet-stream"})
+            if not flushing and text != self._partial:
+                self._partial = text
+                yield dict(type="partial", seg_id=self.seg_id, text=text)
+        if end:
+            async for event in self._final():
+                yield event
+
     async def feed_audio(self, pcm):
         if self._failed or self._closed:
             raise RemoteASRError("远端流式会话已终止")
@@ -160,7 +219,7 @@ class RemoteStreamSession:
             preroll_limit = min(TARGET_SR // 5, self._max_samples - window)
             offset = chunk_start = 0
             while offset < samples.size:
-                used = self._total - self._start if self._upstream is not None else 0
+                used = self._total - self._start if self._endpoint.in_speech else 0
                 size = min(window, self._max_samples - used)
                 frame = samples[offset:offset + size]
                 duration = (self._total + frame.size) * 1000 // TARGET_SR - self._total * 1000 // TARGET_SR
@@ -168,12 +227,10 @@ class RemoteStreamSession:
                 if any(event["type"] == "start" for event in events):
                     self._start = self._total - self._preroll.size
                     chunk_start = offset
-                    await self._request("start")
-                    if self._emit_vad_events:
-                        yield dict(type="vad_start", start=self._start * 1000 // TARGET_SR)
+                    self._detector = self._vad.create_session()
                 self._total += frame.size
                 offset += frame.size
-                if self._upstream is None:
+                if self._detector is None and self._upstream is None:
                     # 低于能量门限的轻音可能是下一句的开头。只保留最近 200 ms，纯静音截断。
                     if preroll_limit > 0 and frame.any():
                         self._preroll = np.concatenate((self._preroll, frame))[-preroll_limit:]
@@ -187,14 +244,8 @@ class RemoteStreamSession:
                 if self._preroll.size:
                     chunk = np.concatenate((self._preroll, chunk))
                     self._preroll = self._preroll[:0]
-                text = await self._request("chunk", content=chunk.astype("<f4", copy=False).tobytes(),
-                                           headers={"Content-Type": "application/octet-stream"})
-                if text != self._partial:
-                    self._partial = text
-                    yield dict(type="partial", seg_id=self.seg_id, text=text)
-                if end:
-                    async for event in self._final():
-                        yield event
+                async for event in self._send_chunk(chunk, end=end):
+                    yield event
         finally:
             self._busy = False
 
@@ -202,10 +253,10 @@ class RemoteStreamSession:
         if self._failed or self._closed:
             raise RemoteASRError("远端流式会话已终止")
         self._preroll = self._preroll[:0]
-        if self._upstream is not None:
+        if self._detector is not None or self._upstream is not None:
             self._busy = True
             try:
-                async for event in self._final():
+                async for event in self._send_chunk(None, end=True):
                     yield event
             finally:
                 self._busy = False
@@ -214,6 +265,7 @@ class RemoteStreamSession:
         if self._closed:
             return
         self._closed = True
+        self._close_detector()
         try:
             if self._pending is not None:
                 try:

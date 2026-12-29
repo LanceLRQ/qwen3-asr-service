@@ -95,7 +95,7 @@ Sending `input_audio_buffer.commit` with an empty buffer returns an `error` with
 - With `turn_detection: null`, the backend may split audio internally at speech boundaries or length limits. It combines these segments into a single item at commit. Manual turns emit no speech boundary events or deltas.
 - The default is `server_vad`. Committing while speech is active emits `speech_stopped` before the receipt. The backend controls detection thresholds and silence duration. Additional VAD settings are echoed but do not override backend settings. Updates with pending audio return `invalid_config` and preserve the audio and settings.
 - Committed audio with no recognized speech completes with an empty transcript. An inference failure after commitment emits `conversation.item.input_audio_transcription.failed` for that item and closes the connection. Wait for the terminal event before disconnecting.
-- vLLM checks energy and waits for Silero to confirm speech before sending start events and partials. Incremental remote sessions use energy detection, so sustained noise may trigger speech events.
+- After the energy check, vLLM uses Silero and the incremental remote gateway uses FSMN to confirm speech. Speech events and partials start only after confirmation. The gateway also waits for confirmation before opening an upstream session. OpenAI and Qwen explicit commits of audio with no detected speech still receive an empty transcript.
 - The OpenAI and Qwen adapters enable internal VAD events. Native `/v2/asr/stream` clients cannot enable them.
 
 ## Compat vs native v2

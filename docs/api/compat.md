@@ -95,7 +95,7 @@ conversation.item.input_audio_transcription.completed    # item_id=item_0
 - `turn_detection: null` 开启手动模式。后端仍按语音边界和长度上限分段解码，直到客户端提交才合成一条消息。此模式不发语音起止或 `delta` 事件。
 - 默认模式为 `server_vad`，手动截断已开始的语音时先发 `speech_stopped`。检测阈值和静音时长由后端决定，回显的附加 VAD 参数不会覆盖后端设置。有未提交音频时更新配置会返回 `invalid_config`，保留音频和原配置。
 - 提交的音频没有可识别语音时，`completed.transcript` 为空字符串。已提交的转写失败则返回该条消息的 `conversation.item.input_audio_transcription.failed` 并关闭连接。请在收到终态后再断开。
-- vLLM 先检查能量，再由 Silero 确认语音后发送开始事件和增量。远端增量使用能量检测，持续噪声可能触发语音事件。
+- vLLM 和远端增量先检查能量，再分别由 Silero 和 FSMN 确认人声。确认前不发送语音开始事件或增量，远端网关也不创建上游会话。OpenAI 和 Qwen 手动提交未检测到人声的音频仍会收到空文本回执。
 - OpenAI 和 Qwen 实时转写按需启用后端 VAD 事件。原生 `/v2/asr/stream` 不接受客户端开启此内部选项。
 
 ## 与原生 v2 的取舍

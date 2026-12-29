@@ -269,7 +269,9 @@ All server-to-client messages use a uniform envelope and carry a `type`:
 
 vLLM now converts cumulative sample counts to milliseconds. Ten 100.5 ms packets end at 1005 ms. Earlier versions rounded each packet down and reported 1000 ms. Field types and units are unchanged.
 
-The `remote-qwen-streaming` backend detects pauses in windows of up to 20 ms within each packet. A single packet can end one utterance and start another. The gateway retains up to 200 ms of quiet onset audio and sends contiguous audio from the same utterance in one upstream request per packet. Energy detection can produce a `final` with empty text for sustained noise.
+The `remote-qwen-streaming` backend detects pauses in windows of up to 20 ms within each packet. A single packet can end one utterance and start another. The gateway buffers the latest half second while its existing FSMN model checks for speech. Once confirmed, it includes up to 200 ms before the detected onset. The gateway attenuates loud input only for detection and preserves the original volume upstream.
+
+Unconfirmed segments consume no segment ID, open no upstream session and produce no `partial` or `final`. The audio clock keeps advancing during detection. Confirmation can delay the first partial and may miss very short or masked speech.
 
 `final` example:
 

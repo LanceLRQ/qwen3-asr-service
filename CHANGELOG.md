@@ -10,6 +10,7 @@
 - `session.update` 支持 GA 和 beta 路径。设置 `turn_detection: null` 后由客户端决定提交边界，每次提交只返回一条消息。静音提交以空文本结束，空缓冲提交返回 `input_audio_buffer_commit_empty`，已提交的推理失败返回 `…failed`。
 - 修复连续提交、长句切分和噪声过滤后边界遗漏或编号复用的问题。原生 `/v2/asr/stream` 与 DashScope Paraformer 不下发内部 VAD 事件。
 - 修正 vLLM 实时转写的时间精度。原生 v2 和兼容协议均按累计采样点换算时间，10 个 100.5 毫秒音频包的结束时间由 1000 修正为 1005 毫秒，字段和单位不变。
+- 修复远端增量模式下白噪声触发语音事件和空结果的问题。网关复用已加载的 FSMN，确认人声后才创建上游会话。手动提交无语音的音频仍返回空文本回执。
 
 ### 新增
 - 新增 DashScope `WS /compat/dashscope/api-ws/v1/realtime`（#33），兼容 Qwen3-ASR-Flash-Realtime 的自动断句、手动提交和会话结束事件。支持 8/16 kHz Base64 PCM16，与原有 Paraformer `/inference` 共用实时后端和并发名额。remote 模式会将音频转发给配置的上游。

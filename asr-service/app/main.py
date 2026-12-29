@@ -188,7 +188,7 @@ def _assemble_standard(app, args, service, models):
     if incremental_remote:
         from app.runtime.remote_stream_session import RemoteStreamBackend
         stream_backend = RemoteStreamBackend(
-            args.remote_stream_url, args.remote_timeout, max_sessions=session_limit,
+            args.remote_stream_url, args.remote_timeout, vad_engine=vad_engine, max_sessions=session_limit,
             max_utterance_sec=cfg.STREAM_MAX_SEGMENT_SEC)
     elif stream_enabled:
         from app.runtime.stream_session import VadOfflineBackend

@@ -202,14 +202,15 @@ def test_remote_stream_origin_assembly(isolated_create_app, monkeypatch, tmp_pat
         assert caps["compat"]["realtime_protocols"] == (
             ["openai", "paraformer", "qwen"] if enabled and compat else [])
         if enabled:
-            factory.assert_called_once_with(
-                "http://demo:8080", 3, max_sessions=1, max_utterance_sec=7)
             backend = ws_routes._backend
+            factory.assert_called_once_with(
+                "http://demo:8080", 3, vad_engine=backend._vad, max_sessions=1, max_utterance_sec=7)
+            assert backend._vad.source == "fsmn"
             assert backend.mode == "remote"
             assert stream["max_sessions"] == 1
             assert stream["features"] == backend.capabilities["features"]
             assert stream["features"]["partial_results"]["native"]
-            assert stream["features"]["vad"]["auxiliary"] == "energy"
+            assert stream["features"]["vad"]["auxiliary"] == "fsmn+energy"
             if compat:
                 assert ws_bridge._backend is backend
         else:

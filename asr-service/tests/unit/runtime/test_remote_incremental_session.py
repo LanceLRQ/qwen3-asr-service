@@ -1,4 +1,7 @@
 import asyncio
+import base64
+import random
+from unittest.mock import Mock
 
 import httpx
 import numpy as np
@@ -16,7 +19,17 @@ async def collect(events):
 
 
 @pytest.fixture
-def demo(monkeypatch):
+def vad():
+    # 只确认测试语音，白噪声越过能量门限仍需等待判定。
+    engine = Mock()
+    engine.create_session.return_value.feed.side_effect = (
+        lambda pcm: [{"type": "start", "start": 0}] if np.any(pcm > .08) else [])
+    engine.create_session.return_value.flush.return_value = []
+    return engine
+
+
+@pytest.fixture
+def demo(monkeypatch, vad):
     calls = []
     replies = {}
     client = httpx.AsyncClient
@@ -35,8 +48,174 @@ def demo(monkeypatch):
 
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(
         transport=httpx.MockTransport(handler), **kw))
-    backend = RemoteStreamBackend("http://demo/demo/", 1, max_sessions=8, max_utterance_sec=1)
+    backend = RemoteStreamBackend("http://demo/demo/", 1, vad_engine=vad,
+                                  max_sessions=8, max_utterance_sec=1)
     return backend, calls, replies
+
+
+@pytest.mark.parametrize("packet_ms", [100, 650, 1300])
+async def test_noise_never_opens_upstream_or_consumes_segment_id(demo, packet_ms):
+    backend, calls, _ = demo
+    session = backend.create_session("ws")
+    rng = random.Random(103)
+    noise = np.fromiter((rng.randint(-1600, 1600) for _ in range(80000)), "<i2").tobytes()
+    try:
+        session.configure({"emit_vad_events": True})
+        for pos in range(0, len(noise), packet_ms * 32):
+            assert not await collect(session.feed_audio(noise[pos:pos + packet_ms * 32]))
+        assert not await collect(session.flush())
+        assert not await collect(session.feed_audio(noise[:3200] + bytes(800 * 32)))
+        assert not calls and not session.has_pending_audio
+        start, partial = await collect(session.feed_audio(VOICE))
+        assert start == {"type": "vad_start", "start": 5900}
+        assert partial["seg_id"] == 0
+        end, final = await collect(session.flush())
+        assert end["end"] == final["end"] == 6000
+        assert [op for op, _, _ in calls] == ["start", "chunk", "finish"]
+    finally:
+        await session.aclose()
+
+
+@pytest.mark.parametrize("only_on_flush", [False, True])
+async def test_delayed_vad_replays_onset_once_and_keeps_clock(demo, vad, only_on_flush):
+    backend, calls, _ = demo
+    detector = vad.create_session.return_value
+    detected = [{"type": "complete", "start": 700, "end": 900}]
+    detector.feed.side_effect = [[], [] if only_on_flush else detected]
+    detector.flush.return_value = detected
+    session = backend.create_session("ws")
+    try:
+        session.configure({"emit_vad_events": True})
+        noise = np.full(1600, 1000, dtype="<i2").tobytes()
+        assert not await collect(session.feed_audio(noise * 7 + VOICE))
+        assert not calls and session.has_pending_audio
+        with pytest.raises(ValueError):
+            session.configure({"audio_fs": 8000})
+        events = await collect(session.feed_audio(VOICE))
+        if only_on_flush:
+            assert not calls and not events
+        events += await collect(session.flush())
+        assert events[0] == {"type": "vad_start", "start": 500}
+        assert events[-2] == {"type": "vad_end", "start": 500, "end": 900}
+        assert events[-1]["type"] == "final" and events[-1]["seg_id"] == 0
+        assert not session.has_pending_audio and not await collect(session.flush())
+        assert [op for op, _, _ in calls] == ["start", "chunk", "finish"]
+        np.testing.assert_array_equal(np.frombuffer(calls[1][2], "<f4"),
+                                      np.frombuffer(noise * 2 + VOICE * 2, "<i2") / 32768)
+    finally:
+        await session.aclose()
+    detector.close.assert_called_once()
+
+
+async def test_high_level_is_limited_only_for_vad(demo, vad):
+    backend, calls, _ = demo
+    detector = vad.create_session.return_value
+    session = backend.create_session("ws")
+    try:
+        loud = np.random.default_rng(103).integers(-30000, 30000, size=3200, dtype="<i2")
+        detector.feed.side_effect = lambda x: [{"type": "start", "start": 0}] if x.std() > .2 else []
+        assert not await collect(session.feed_audio(loud.tobytes()))
+        assert not await collect(session.flush())
+        assert not calls
+        detector.feed.side_effect = None
+        detector.feed.return_value = [{"type": "start", "start": 0}]
+        await collect(session.feed_audio(VOICE))
+        await collect(session.flush())
+        assert np.max(detector.feed.call_args.args[0]) < .25
+        np.testing.assert_array_equal(np.frombuffer(calls[1][2], "<f4"), np.full(1600, .25))
+    finally:
+        await session.aclose()
+
+
+async def test_unconfirmed_tiny_packet_does_not_flush_short_fsmn_input(demo, vad):
+    backend, calls, _ = demo
+    session = backend.create_session("ws")
+    try:
+        assert not await collect(session.feed_audio(np.full(320, 1000, dtype="<i2").tobytes()))
+        assert not await collect(session.flush())
+        vad.create_session.return_value.flush.assert_not_called()
+        assert not calls and not session.has_pending_audio
+    finally:
+        await session.aclose()
+
+
+def test_noise_protocols_only_acknowledge_explicit_commits(demo, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api import ws_routes
+    from app.api.compat import ws_bridge
+    from app.api.compat.dashscope_ws_routes import build_dashscope_ws_router
+    from app.api.compat.openai_ws_routes import build_openai_ws_router
+
+    backend, calls, _ = demo
+    monkeypatch.setattr("app.config.API_KEY", "")
+    monkeypatch.setattr(ws_routes, "_backend", backend)
+    monkeypatch.setattr(ws_bridge, "_backend", backend)
+    app = FastAPI()
+    app.include_router(ws_routes.ws_router_stream)
+    app.include_router(build_openai_ws_router())
+    app.include_router(build_dashscope_ws_router())
+    client = TestClient(app)
+    noise = np.random.default_rng(103).integers(-1600, 1600, size=8000, dtype="<i2").tobytes()
+    with client.websocket_connect("/v2/asr/stream") as ws:
+        assert ws.receive_json()["type"] == "session.created"
+        ws.send_json({"type": "start", "audio_fs": 16000})
+        ws.send_bytes(noise)
+        ws.send_json({"type": "stop"})
+        assert ws.receive_json()["type"] == "session.closed"
+    with client.websocket_connect("/compat/dashscope/api-ws/v1/inference") as ws:
+        ws.send_json({"header": {"action": "run-task", "task_id": "n"}})
+        assert ws.receive_json()["header"]["event"] == "task-started"
+        ws.send_bytes(noise)
+        ws.send_json({"header": {"action": "finish-task", "task_id": "n"}})
+        assert ws.receive_json()["header"]["event"] == "task-finished"
+    for qwen, manual in [(False, False), (True, False), (True, True)]:
+        path = "/compat/dashscope/api-ws/v1/realtime" if qwen else "/compat/openai/v1/realtime"
+        with client.websocket_connect(path) as ws:
+            assert ws.receive_json()["type"] == "session.created"
+            params = {"sample_rate": 16000} if qwen else {"audio": {"input": {"format": {"rate": 16000}}}}
+            if manual:
+                params["turn_detection"] = None
+            ws.send_json({"type": "session.update", "session": params})
+            assert ws.receive_json()["type"] == "session.updated"
+            ws.send_json({"type": "input_audio_buffer.append", "audio": base64.b64encode(noise).decode()})
+            if not qwen or manual:
+                ws.send_json({"type": "input_audio_buffer.commit"})
+                assert ws.receive_json()["type"] == "input_audio_buffer.committed"
+                assert ws.receive_json()["type"] == "conversation.item.created"
+                done = ws.receive_json()
+                assert done["type"].endswith(".completed") and done["transcript"] == ""
+            if qwen:
+                ws.send_json({"type": "session.finish"})
+                assert ws.receive_json()["type"] == "session.finished"
+    assert not calls
+
+
+async def test_pending_detection_closed_on_disconnect_without_remote_call(demo, vad):
+    backend, calls, _ = demo
+    detector = vad.create_session.return_value
+    detector.feed.side_effect = None
+    detector.feed.return_value = []
+    session = backend.create_session("ws")
+    assert not await collect(session.feed_audio(VOICE))
+    await session.aclose()
+    detector.close.assert_called_once()
+    assert not calls
+
+
+async def test_detector_failure_does_not_fall_back_to_energy(demo, vad):
+    backend, calls, _ = demo
+    detector = vad.create_session.return_value
+    detector.feed.side_effect = RuntimeError("private detail")
+    session = backend.create_session("ws")
+    try:
+        with pytest.raises(RemoteASRError) as exc:
+            await collect(session.feed_audio(VOICE))
+        assert "private detail" not in str(exc.value)
+        assert not calls
+    finally:
+        await session.aclose()
+    detector.close.assert_called_once()
 
 
 async def test_wire_endpoint_flush_and_reconfigure(demo):
@@ -48,7 +227,7 @@ async def test_wire_endpoint_flush_and_reconfigure(demo):
     }
     features = backend.capabilities["features"]
     assert features["partial_results"]["native"] and not features["word_timestamps"]["native"]
-    assert features["vad"]["auxiliary"] == "energy"
+    assert features["vad"]["auxiliary"] == "fsmn+energy"
     assert await backend.acquire() and not await backend.acquire()
     session = backend.create_session("ws")
     assert session.configure({"with_words": False, "diarize": False, "with_punc": False}) == ["with_punc"]
@@ -181,7 +360,7 @@ async def test_abort_drains_request_then_finishes_once(demo, action):
                                           else ["start", "chunk", "finish"])
 
 
-async def test_request_deadline_without_asyncio_timeout(demo, monkeypatch):
+async def test_request_deadline_without_asyncio_timeout(demo, monkeypatch, vad):
     _, calls, replies = demo
     monkeypatch.delattr(asyncio, "timeout", raising=False)
 
@@ -189,7 +368,8 @@ async def test_request_deadline_without_asyncio_timeout(demo, monkeypatch):
         await asyncio.Event().wait()
 
     replies["start"] = stall
-    backend = RemoteStreamBackend("http://demo/demo/", 0.05, max_sessions=1, max_utterance_sec=1)
+    backend = RemoteStreamBackend("http://demo/demo/", 0.05, vad_engine=vad,
+                                  max_sessions=1, max_utterance_sec=1)
     session = backend.create_session("ws")
     with pytest.raises(RemoteASRError, match="start"):
         await asyncio.wait_for(collect(session.feed_audio(VOICE)), 1)

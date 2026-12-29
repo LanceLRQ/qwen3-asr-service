@@ -186,7 +186,7 @@ GET /v2/capabilities
 | standard 整句实时 | FSMN | 原生，可选本地补齐 | 随对齐器 | 可选，短句可能暂时无法归簇 | 无 |
 | remote 整句实时 | FSMN | 上游返回，可选本地补齐 | 无 | 无 | 无 |
 | vLLM 增量实时 | 能量端点与 Silero 人声确认 | 原生 | 无 | 无 | 有 |
-| remote 增量实时 | 能量端点 | 独立 streaming 服务 | 无 | 无 | 有，限一个会话 |
+| remote 增量实时 | 能量端点与 FSMN 人声确认 | 独立 streaming 服务 | 无 | 无 | 有，限一个会话 |
 
 `features` 和 `stream.features` 分别按 `vad`、`punctuation`、`word_timestamps`、`speaker_labels`、`partial_results` 返回以下三个字段。以远端开启独立对齐为例，`features.word_timestamps` 可能为
 
@@ -197,6 +197,7 @@ GET /v2/capabilities
 - `native` 表示转写后端本身能否返回该能力。`null` 表示上游能力未确认。`/models` 只能确认模型别名。远端离线的 `languages_auto=false` 表示网关无法承诺自动识别语种，仍会接收有效的语种结果。
 - `auxiliary` 列出已装配的补充来源，可能是 `fsmn`、`energy`、`punc`、`aligner` 或 `speaker`。关闭或加载失败时为 `null`。本地 Qwen 后端与补齐路径可以共用同一个对齐器。
 - vLLM 的 `vad.auxiliary` 在离线未装配说话人时为 `silero`，装配说话人或使用增量实时模式时为 `silero+energy`。
+- 远端增量的 `stream.features.vad.auxiliary` 由 `energy` 变为 `fsmn+energy`。复用网关现有的 FSMN 权重，离线和远端整句仍为 `fsmn`。
 - `can_disable` 表示调用方能否保证关闭该项。词时间和说话人可通过 `with_words=false`、`diarize=false` 省略。后者跳过 vLLM 离线的说话人 VAD，仍检查是否有人声。`with_punc=false` 只停用本地恢复，保留模型原有标点。实时端点检测与增量模式由部署决定。
 
 装配信息不会因某个片段失败而改变。本次是否有词时间和标签看各段字段，缺失原因结合[请求选项](transcription.md#提交-asr-任务)和[结果提示](tasks.md#结果结构)判断。
