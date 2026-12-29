@@ -92,6 +92,50 @@ async def test_long_frame_split_without_replay(demo):
     await session.aclose()
 
 
+async def test_packet_with_pause_preserves_short_second_turn(demo):
+    backend, calls, _ = demo
+    session = backend.create_session("ws")
+    try:
+        session.configure({"emit_vad_events": True, "max_end_silence_ms": 400})
+        # 一个包内含两句。第二句很短，不能被整包平均能量吞掉，也不能重复发送。
+        first = VOICE + bytes(400 * 32)
+        tail = VOICE[:20 * 32]
+        events = await collect(session.feed_audio(first + bytes(100 * 32) + tail))
+        assert session.has_pending_audio
+        events += await collect(session.flush())
+        assert [(e["type"], e.get("end", e.get("start"))) for e in events if e["type"] != "partial"] == [
+            ("vad_start", 0), ("vad_end", 500), ("final", 500),
+            ("vad_start", 600), ("vad_end", 620), ("final", 620),
+        ]
+        assert [op for op, _, _ in calls] == ["start", "chunk", "finish"] * 2
+        for body, pcm in ((calls[1][2], first), (calls[4][2], tail)):
+            np.testing.assert_array_equal(np.frombuffer(body, "<f4"), np.frombuffer(pcm, "<i2") / 32768)
+    finally:
+        await session.aclose()
+
+
+async def test_quiet_onset_bounded_and_never_replayed_across_commit(demo):
+    backend, calls, _ = demo
+    session = backend.create_session("ws")
+    quiet = np.full(1600, 10, dtype="<i2").tobytes()
+    try:
+        assert not await collect(session.feed_audio(quiet * 3))
+        assert not calls and not session.has_pending_audio
+        await collect(session.feed_audio(VOICE))
+        final, = await collect(session.flush())
+        assert (final["start"], final["end"]) == (100, 400)
+        np.testing.assert_array_equal(np.frombuffer(calls[1][2], "<f4"),
+                                      np.frombuffer(quiet * 2 + VOICE, "<i2") / 32768)
+        assert not await collect(session.feed_audio(quiet))
+        assert not await collect(session.flush())
+        await collect(session.feed_audio(VOICE))
+        final, = await collect(session.flush())
+        assert (final["start"], final["end"]) == (500, 600)
+        assert len(calls[4][2]) == 1600 * 4
+    finally:
+        await session.aclose()
+
+
 @pytest.mark.parametrize("action", ["start", "chunk", "finish"])
 async def test_lost_response_is_terminal_and_never_replayed(demo, action):
     backend, calls, replies = demo

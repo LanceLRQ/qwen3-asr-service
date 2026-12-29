@@ -269,6 +269,8 @@ All server-to-client messages use a uniform envelope and carry a `type`:
 
 vLLM now converts cumulative sample counts to milliseconds. Ten 100.5 ms packets end at 1005 ms. Earlier versions rounded each packet down and reported 1000 ms. Field types and units are unchanged.
 
+The `remote-qwen-streaming` backend detects pauses in windows of up to 20 ms within each packet. A single packet can end one utterance and start another. The gateway retains up to 200 ms of quiet onset audio and sends contiguous audio from the same utterance in one upstream request per packet. Energy detection can produce a `final` with empty text for sustained noise.
+
 `final` example:
 
 ```json

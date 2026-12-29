@@ -4,6 +4,7 @@ import logging
 import math
 
 import httpx
+import numpy as np
 
 from app.engines.remote_asr_engine import RemoteASRError
 from app.runtime.vllm_stream_session import EnergyEndpointer
@@ -96,6 +97,7 @@ class RemoteStreamSession:
         self.audio_fs = rate
         self.seg_id = 0
         self._total = self._start = 0
+        self._preroll = np.empty(0, dtype=np.float32)
         self._partial = ""
         return warnings
 
@@ -153,28 +155,44 @@ class RemoteStreamSession:
             samples = pcm_bytes_to_array(pcm)
             if self.audio_fs != TARGET_SR and samples.size:
                 samples = await asyncio.to_thread(resample_to_16k, samples, self.audio_fs)
-            offset = 0
+            # 按 20 ms 检测包内停顿。同一句在本包内的连续样本合并成一次上游请求。
+            window = TARGET_SR // 50
+            preroll_limit = min(TARGET_SR // 5, self._max_samples - window)
+            offset = chunk_start = 0
             while offset < samples.size:
                 used = self._total - self._start if self._upstream is not None else 0
-                frame = samples[offset:offset + self._max_samples - used]
+                size = min(window, self._max_samples - used)
+                frame = samples[offset:offset + size]
                 duration = (self._total + frame.size) * 1000 // TARGET_SR - self._total * 1000 // TARGET_SR
                 events = self._endpoint.process(frame, frame_ms=duration)
                 if any(event["type"] == "start" for event in events):
-                    self._start = self._total
+                    self._start = self._total - self._preroll.size
+                    chunk_start = offset
                     await self._request("start")
                     if self._emit_vad_events:
                         yield dict(type="vad_start", start=self._start * 1000 // TARGET_SR)
                 self._total += frame.size
                 offset += frame.size
                 if self._upstream is None:
+                    # 低于能量门限的轻音可能是下一句的开头。只保留最近 200 ms，纯静音截断。
+                    if preroll_limit > 0 and frame.any():
+                        self._preroll = np.concatenate((self._preroll, frame))[-preroll_limit:]
+                    else:
+                        self._preroll = self._preroll[:0]
                     continue
-                text = await self._request("chunk", content=frame.astype("<f4", copy=False).tobytes(),
+                end = self._total - self._start >= self._max_samples or not self._endpoint.in_speech
+                if not end and offset < samples.size:
+                    continue
+                chunk = samples[chunk_start:offset]
+                if self._preroll.size:
+                    chunk = np.concatenate((self._preroll, chunk))
+                    self._preroll = self._preroll[:0]
+                text = await self._request("chunk", content=chunk.astype("<f4", copy=False).tobytes(),
                                            headers={"Content-Type": "application/octet-stream"})
                 if text != self._partial:
                     self._partial = text
                     yield dict(type="partial", seg_id=self.seg_id, text=text)
-                if (self._total - self._start >= self._max_samples
-                        or any(event["type"] == "end" for event in events)):
+                if end:
                     async for event in self._final():
                         yield event
         finally:
@@ -183,6 +201,7 @@ class RemoteStreamSession:
     async def flush(self):
         if self._failed or self._closed:
             raise RemoteASRError("远端流式会话已终止")
+        self._preroll = self._preroll[:0]
         if self._upstream is not None:
             self._busy = True
             try:
