@@ -1,4 +1,4 @@
-"""实时页能力回归。使用 Playwright Chromium 模拟设备、HTTP 和 WS，不启动 ASR。"""
+"""实时能力和离线/实时声纹参数回归。使用 Playwright Chromium 模拟设备、HTTP 和 WS。"""
 import json
 import os
 from pathlib import Path
@@ -17,7 +17,48 @@ LIMITED = {key: False for key in FULL if key != "features"}
 LANGUAGE_ONLY = {**LIMITED, "language_hint": True}
 
 
-def check(browser, stream, handshake):
+def set_identification(page, identify, enabled):
+    page.get_by_text("高级设置（可选覆盖）", exact=True).click()
+    fields = [page.locator(".adv-field").filter(has_text=label).locator("input")
+              for label in ("识别阈值", "区分余量")]
+    for field in fields:
+        expect(field).to_be_disabled()
+    identify.click()
+    for field, value in zip(fields, ["0.6", "0"]):
+        field.fill(value)
+        field.press("Tab")
+    if not enabled:
+        identify.click()
+        for field in fields:
+            expect(field).to_be_disabled()
+
+
+def check_offline(browser, enabled):
+    page = browser.new_page(locale="zh-CN")
+    page.set_default_timeout(5000)
+    page.route("**/web-ui", lambda r: r.fulfill(path=WEB / "index.html"))
+    page.route("**/web-ui/assets/**", lambda r: r.fulfill(path=WEB / r.request.url.split("/web-ui/")[1]))
+    page.route("**/v2/health", lambda r: r.fulfill(json={"speaker_enabled": True, "speaker_db_enabled": True}))
+    page.route("**/v2/capabilities", lambda r: r.fulfill(json=FULL))
+    page.route("**/v2/tasks**", lambda r: r.fulfill(json={"tasks": []}))
+    page.route("**/v2/asr", lambda r: r.fulfill(json={"task_id": "test"}))
+    page.goto("http://localhost/web-ui", wait_until="networkidle")
+    page.locator("input[type=file]").set_input_files(
+        {"name": "example.wav", "mimeType": "audio/wav", "buffer": b"audio"})
+    set_identification(page, page.get_by_text("声纹识别（标注真名，未知说话人自动登记）", exact=True), enabled)
+    with page.expect_request("**/v2/asr") as req:
+        page.get_by_text("开始识别", exact=True).click()
+    body = req.value.post_data_buffer
+    for key, value in [("identify_speakers", "true"), ("speaker_id_threshold", "0.6"), ("speaker_id_margin", "0")]:
+        field = f'name="{key}"'.encode()
+        if enabled:
+            assert field + b"\r\n\r\n" + value.encode() + b"\r\n" in body
+        else:
+            assert field not in body
+    page.close()
+
+
+def check(browser, stream, handshake, enabled=True):
     page = browser.new_page(locale="zh-CN")
     page.set_default_timeout(5000)
     # 离线能力和实时能力刻意相反。握手时后端也可能已经切换。
@@ -44,8 +85,7 @@ def check(browser, stream, handshake):
     else:
         expect(language).to_be_hidden()
     if stream["speaker_identification"]:
-        identify.click()
-        advanced.click()
+        set_identification(page, identify, enabled)
         for label in ("说话人分离", "标点恢复", "词级时间戳", "断句 / 分段", "远场降噪"):
             expect(page.get_by_text(label, exact=True)).to_be_visible()
     else:
@@ -57,8 +97,8 @@ def check(browser, stream, handshake):
     expected = {"type": "start", "audio_fs": 16000, "wav_name": "web-test"}
     if handshake["language_hint"]:
         expected["language"] = "zh"
-    if handshake["speaker_identification"]:
-        expected["identify_speakers"] = True
+    if handshake["speaker_identification"] and enabled:
+        expected.update(identify_speakers=True, speaker_id_threshold=0.6, speaker_id_margin=0)
     assert starts == [expected], starts
     page.close()
 
@@ -68,8 +108,11 @@ if __name__ == "__main__":
         browser = playwright.chromium.launch(
             executable_path=os.getenv("CHROMIUM_PATH"),
             args=["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"])
-        cases = ((LIMITED, LIMITED), (LANGUAGE_ONLY, LANGUAGE_ONLY), (FULL, FULL), (FULL, LIMITED))
+        cases = ((LIMITED, LIMITED), (LANGUAGE_ONLY, LANGUAGE_ONLY), (FULL, FULL), (FULL, LIMITED),
+                 (FULL, FULL, False))
         for pair in cases:
             check(browser, *pair)
+        for enabled in (True, False):
+            check_offline(browser, enabled)
         browser.close()
-        print(f"实时页能力预检与握手 {len(cases)} 组通过")
+        print(f"实时页能力预检与握手 {len(cases)} 组、离线页声纹参数 2 组通过")

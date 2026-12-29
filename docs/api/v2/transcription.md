@@ -77,8 +77,8 @@ curl -X POST http://127.0.0.1:8765/v2/asr \
 | with_words | bool | 服务端默认 | 使用有效的原生词时间，缺失时尝试已加载的对齐器。关闭后不请求词时间、不对齐 |
 | diarize | bool | 服务端默认 | 是否做说话人分离（关闭可省算力；需说话人引擎已加载） |
 | max_segment | int | 服务端默认 | VAD 切片合并时长上限（秒），范围 `[1, 30]`。显式设置时还用于分句，有词时间的长句按词边界切分，单个超长词保留完整时间 |
-| speaker_id_threshold | float | 服务端默认 | 声纹 1:N 识别阈，范围 `[0, 1]`（需声纹库已启用） |
-| speaker_id_margin | float | 服务端默认 | 声纹 top1-top2 margin，范围 `[0, 1]`（需声纹库已启用） |
+| speaker_id_threshold | float | 服务端默认 | 声纹 1:N 识别阈，范围 `[0, 1]`，需启用声纹识别并传 `identify_speakers=true` |
+| speaker_id_margin | float | 服务端默认 | 声纹 top1-top2 margin，范围 `[0, 1]`，生效条件同上 |
 | scene_preset | string | 服务端默认 | 场景预设 `balanced`、`live` 或 `music`，未知名称回退到 `balanced`。需启用音频标注和场景识别 |
 
 省略 `with_punc`、`with_words` 或 `diarize` 时沿用服务端默认值。显式传 `true` 或 `false` 请求开启或关闭。声纹识别依赖说话人分离，`return_speaker_id` 和两个声纹阈值依赖 `identify_speakers=true`。数值越界返回 400。未生效的选项见同步响应的 `warnings` 或任务的 `result.warnings`。
@@ -227,8 +227,8 @@ WS /v2/asr/stream
 | speaker_threshold | 服务端默认 | 在线归簇余弦阈值，范围 `[0.2, 0.9]`（需 `capabilities.speaker_labels=true`） |
 | speaker_min_seg_ms | 服务端默认 | 短段门槛（毫秒），范围 `[0, 10000]`。短于门槛的语音只匹配已有说话人，未匹配时省略标签，不报处理失败 |
 | speaker_max | 服务端默认 | 说话人数上限，范围 `[1, 50]` |
-| speaker_id_threshold | 服务端默认 | 声纹识别阈，范围 `[0, 1]`（需 `capabilities.speaker_identification=true`） |
-| speaker_id_margin | 服务端默认 | 声纹 top1-top2 margin，范围 `[0, 1]` |
+| speaker_id_threshold | 服务端默认 | 声纹识别阈，范围 `[0, 1]`，需支持声纹识别、开启说话人分离并传 `identify_speakers=true` |
+| speaker_id_margin | 服务端默认 | 声纹 top1-top2 margin，范围 `[0, 1]`，生效条件同上。未生效的参数会列在 `params_ignored` 中 |
 | max_end_silence_ms | 服务端默认 | 断句尾静音，200–2000 毫秒。`stream.endpoint_tunable=true` 时可调。原生增量后端忽略此覆盖项。 |
 | max_segment_sec | 服务端默认 | 长句兜底切分（秒），范围 `[1, 60]` |
 | chunk_size_sec | 引擎默认 | 实时解码块长，0.5 至 5 秒，含两端。仅本地 vLLM 的 `stream.chunk_size_tunable=true`，不影响客户端音频分包大小。 |

@@ -77,8 +77,8 @@ curl -X POST http://127.0.0.1:8765/v2/asr \
 | with_words | bool | server default | Use valid backend word times, then try a loaded aligner for gaps. Disabling this skips both the timestamp request and alignment. |
 | diarize | bool | server default | Whether to run speaker diarization (turn off to save compute; requires the speaker engine loaded) |
 | max_segment | int | server default | VAD merge limit in seconds, range `[1, 30]`. An explicit value also splits long sentences at word boundaries when timing is available. A longer single word retains its full duration. |
-| speaker_id_threshold | float | server default | Voiceprint 1:N identification threshold, range `[0, 1]` (requires the voiceprint DB enabled) |
-| speaker_id_margin | float | server default | Voiceprint top1-top2 margin, range `[0, 1]` (requires the voiceprint DB enabled) |
+| speaker_id_threshold | float | server default | Voiceprint 1:N identification threshold, range `[0, 1]`. Requires speaker identification and `identify_speakers=true`. |
+| speaker_id_margin | float | server default | Voiceprint top1-top2 margin, range `[0, 1]`. Same requirements as the threshold. |
 | scene_preset | string | server default | Scene preset `balanced`, `live` or `music`. Unknown names fall back to `balanced`. Requires audio tagging and scene detection. |
 
 Omit `with_punc`, `with_words` or `diarize` to inherit the server default, or send `true` or `false` to request a specific setting. Voiceprint identification requires diarization. `return_speaker_id` and both voiceprint thresholds require `identify_speakers=true`. Out-of-range numbers return 400. Look for ignored options in `warnings` on direct responses or `result.warnings` on tasks.
@@ -223,8 +223,8 @@ Client                                  Server
 | speaker_threshold | server default | Online clustering cosine threshold, range `[0.2, 0.9]` (requires `capabilities.speaker_labels=true`) |
 | speaker_min_seg_ms | server default | Short-segment threshold in ms, range `[0, 10000]`. Shorter segments can only match existing speakers. An unmatched segment has no label and does not trigger a processing error. |
 | speaker_max | server default | Max speakers, range `[1, 50]` |
-| speaker_id_threshold | server default | Voiceprint identification threshold, range `[0, 1]` (requires `capabilities.speaker_identification=true`) |
-| speaker_id_margin | server default | Voiceprint top1-top2 margin, range `[0, 1]` |
+| speaker_id_threshold | server default | Voiceprint identification threshold, range `[0, 1]`. Requires speaker identification support, diarization and `identify_speakers=true`. |
+| speaker_id_margin | server default | Voiceprint top1-top2 margin, range `[0, 1]`. Same requirements as the threshold. Inactive parameters appear in `params_ignored`. |
 | max_end_silence_ms | server default | Trailing silence in milliseconds, 200–2000. Available when `stream.endpoint_tunable=true`. Incremental backends ignore this native override. |
 | max_segment_sec | server default | Long-sentence fallback split (seconds), range `[1, 60]` |
 | chunk_size_sec | engine default | Decoding chunk duration in seconds, 0.5–5 inclusive. Requires `stream.chunk_size_tunable=true` (local vLLM). This setting does not change the client audio frame size. |

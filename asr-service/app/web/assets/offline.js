@@ -370,15 +370,17 @@
 
         const form = new FormData();
         form.append('file', selectedFile.value);
-        if (identifySpeakers.value) form.append('identify_speakers', 'true');
-        if (returnSpeakerId.value) form.append('return_speaker_id', 'true');
+        if (canIdentify.value && adv.diarize && identifySpeakers.value) {
+          form.append('identify_speakers', 'true');
+          if (returnSpeakerId.value) form.append('return_speaker_id', 'true');
+          if (adv.idThreshold != null) form.append('speaker_id_threshold', String(adv.idThreshold));
+          if (adv.idMargin != null) form.append('speaker_id_margin', String(adv.idMargin));
+        }
         // 降级开关：仅在功能已加载且用户关闭时下发 false（不下发＝沿用服务端默认）
         if (srv.punc && adv.withPunc === false) form.append('with_punc', 'false');
         if (srv.align && adv.withWords === false) form.append('with_words', 'false');
         if (srv.speaker && adv.diarize === false) form.append('diarize', 'false');
         if (adv.maxSegment != null) form.append('max_segment', String(adv.maxSegment));
-        if (adv.idThreshold != null) form.append('speaker_id_threshold', String(adv.idThreshold));
-        if (adv.idMargin != null) form.append('speaker_id_margin', String(adv.idMargin));
         if (srv.tagging && scenePreset.value) form.append('scene_preset', scenePreset.value);
         try {
           const res = await fetch('/v2/asr', { method: 'POST', body: form, headers: authHeaders() });
@@ -657,8 +659,8 @@
                     <div class="sec-title">{{ t('adv.tuning') }}</div>
                     <div class="adv-field"><span class="lbl">{{ t('adv.segment') }}</span><n-input-number v-model:value="adv.maxSegment" size="small" :min="1" :max="30" clearable :placeholder="ph('max_segment')" style="width:128px;"></n-input-number></div>
                     <template v-if="srv.speakerDb">
-                      <div class="adv-field"><span class="lbl" :class="{ muted: !adv.diarize }">{{ t('adv.idThreshold') }}</span><n-input-number v-model:value="adv.idThreshold" size="small" :min="0" :max="1" :step="0.05" clearable :disabled="!adv.diarize" :placeholder="ph('speaker_id_threshold')" style="width:128px;"></n-input-number></div>
-                      <div class="adv-field"><span class="lbl" :class="{ muted: !adv.diarize }">{{ t('adv.idMargin') }}</span><n-input-number v-model:value="adv.idMargin" size="small" :min="0" :max="1" :step="0.05" clearable :disabled="!adv.diarize" :placeholder="ph('speaker_id_margin')" style="width:128px;"></n-input-number></div>
+                      <div class="adv-field"><span class="lbl" :class="{ muted: !adv.diarize || !identifySpeakers }">{{ t('adv.idThreshold') }}</span><n-input-number v-model:value="adv.idThreshold" size="small" :min="0" :max="1" :step="0.05" clearable :disabled="!adv.diarize || !identifySpeakers" :placeholder="ph('speaker_id_threshold')" style="width:128px;"></n-input-number></div>
+                      <div class="adv-field"><span class="lbl" :class="{ muted: !adv.diarize || !identifySpeakers }">{{ t('adv.idMargin') }}</span><n-input-number v-model:value="adv.idMargin" size="small" :min="0" :max="1" :step="0.05" clearable :disabled="!adv.diarize || !identifySpeakers" :placeholder="ph('speaker_id_margin')" style="width:128px;"></n-input-number></div>
                     </template>
                   </n-collapse-item>
                 </n-collapse>

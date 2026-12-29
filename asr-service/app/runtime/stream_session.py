@@ -313,14 +313,14 @@ class StreamSession:
         # 声纹识别真正能跑的前提：声纹库 + 说话人引擎 + diarize 同时就位（diarize 关时
         # _spk_cluster 为 None，identify/id 阈值全部失效）——与离线管线判定保持一致
         spk_id_ready = svc_ok and spk_ok and self._with_diarize
+        identifying = spk_id_ready and cfg_msg.get("identify_speakers") is True
         for k in ("speaker_id_threshold", "speaker_id_margin"):
-            if cfg_msg.get(k) is not None and not spk_id_ready:
+            if cfg_msg.get(k) is not None and not identifying:
                 ignored.append(k)
         if cfg_msg.get("identify_speakers") is True and not spk_id_ready:
             ignored.append("identify_speakers")
         # return_speaker_id 依赖 identify 实际生效（命中/登记才有 id 可回传）
-        if cfg_msg.get("return_speaker_id") is True and not (
-                spk_id_ready and cfg_msg.get("identify_speakers") is True):
+        if cfg_msg.get("return_speaker_id") is True and not identifying:
             ignored.append("return_speaker_id")
         if cfg_msg.get("with_words") is True and not self._enable_words:
             ignored.append("with_words")

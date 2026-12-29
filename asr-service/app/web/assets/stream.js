@@ -410,9 +410,11 @@
         const l = lang.value.trim();
         const m = { type: 'start', audio_fs: RT_SR, wav_name: 'web-test' };
         if (srv.language && l && l !== 'auto') m.language = l;
-        if (srv.speakerDb && identifySpeakers.value) {
+        if (srv.speakerDb && adv.diarize && identifySpeakers.value) {
           m.identify_speakers = true;
           if (returnSpeakerId.value) m.return_speaker_id = true;
+          if (adv.idThreshold != null) m.speaker_id_threshold = adv.idThreshold;
+          if (adv.idMargin != null) m.speaker_id_margin = adv.idMargin;
         }
         // 远场降噪
         if (srv.noise && adv.noiseFilter) {
@@ -425,8 +427,6 @@
           if (adv.spkThreshold != null) m.speaker_threshold = adv.spkThreshold;
           if (adv.spkMinSeg != null) m.speaker_min_seg_ms = adv.spkMinSeg;
           if (adv.spkMax != null) m.speaker_max = adv.spkMax;
-          if (srv.speakerDb && adv.idThreshold != null) m.speaker_id_threshold = adv.idThreshold;
-          if (srv.speakerDb && adv.idMargin != null) m.speaker_id_margin = adv.idMargin;
         }
         // 断句 / 分段
         if (srv.endpoint && adv.maxEndSilence != null) m.max_end_silence_ms = adv.maxEndSilence;
@@ -850,8 +850,8 @@
                     <div class="adv-field"><span class="lbl" :class="{ muted: !adv.diarize }">{{ t('adv.spkMinSeg') }}</span><n-input-number v-model:value="adv.spkMinSeg" size="small" :min="0" :max="10000" :step="100" clearable :placeholder="ph('speaker_min_seg_ms')" :disabled="busy || !adv.diarize" style="width:128px;"></n-input-number></div>
                     <div class="adv-field"><span class="lbl" :class="{ muted: !adv.diarize }">{{ t('adv.spkMax') }}</span><n-input-number v-model:value="adv.spkMax" size="small" :min="1" :max="50" clearable :placeholder="ph('speaker_max')" :disabled="busy || !adv.diarize" style="width:128px;"></n-input-number></div>
                     <template v-if="srv.speakerDb">
-                      <div class="adv-field"><span class="lbl" :class="{ muted: !adv.diarize }">{{ t('adv.idThreshold') }}</span><n-input-number v-model:value="adv.idThreshold" size="small" :min="0" :max="1" :step="0.05" clearable :placeholder="ph('speaker_id_threshold')" :disabled="busy || !adv.diarize" style="width:128px;"></n-input-number></div>
-                      <div class="adv-field"><span class="lbl" :class="{ muted: !adv.diarize }">{{ t('adv.idMargin') }}</span><n-input-number v-model:value="adv.idMargin" size="small" :min="0" :max="1" :step="0.05" clearable :placeholder="ph('speaker_id_margin')" :disabled="busy || !adv.diarize" style="width:128px;"></n-input-number></div>
+                      <div class="adv-field"><span class="lbl" :class="{ muted: !adv.diarize || !identifySpeakers }">{{ t('adv.idThreshold') }}</span><n-input-number v-model:value="adv.idThreshold" size="small" :min="0" :max="1" :step="0.05" clearable :placeholder="ph('speaker_id_threshold')" :disabled="busy || !adv.diarize || !identifySpeakers" style="width:128px;"></n-input-number></div>
+                      <div class="adv-field"><span class="lbl" :class="{ muted: !adv.diarize || !identifySpeakers }">{{ t('adv.idMargin') }}</span><n-input-number v-model:value="adv.idMargin" size="small" :min="0" :max="1" :step="0.05" clearable :placeholder="ph('speaker_id_margin')" :disabled="busy || !adv.diarize || !identifySpeakers" style="width:128px;"></n-input-number></div>
                     </template>
                   </template>
                   <template v-if="srv.punc || srv.words">

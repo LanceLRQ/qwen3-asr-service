@@ -34,6 +34,15 @@ def test_override_speaker_and_segment_fields():
     assert sess._max_segment_sec == 20
 
 
+@pytest.mark.parametrize("identify", [None, False, True])
+def test_id_thresholds_require_identification(identify):
+    session = _make_session(speaker=MagicMock(), speaker_service=MagicMock())
+    msg = {"speaker_id_threshold": 0.6, "speaker_id_margin": 0.0}
+    if identify is not None:
+        msg["identify_speakers"] = identify
+    assert session.configure(msg) == ([] if identify else ["speaker_id_threshold", "speaker_id_margin"])
+
+
 def test_defaults_when_absent():
     sess = _make_session(speaker=MagicMock())
     sess.configure({})
