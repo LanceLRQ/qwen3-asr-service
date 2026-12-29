@@ -59,15 +59,22 @@ class MockTaskManager:
 
 
 class FakeSession:
+    def __init__(self):
+        self.has_signal = False
+
     def configure(self, msg):
         return []
 
     async def feed_audio(self, pcm):
+        self.has_signal = self.has_signal or any(pcm)
         return
         yield
 
     async def flush(self):
-        yield FINAL
+        # 静音和已冲刷的缓冲不能复用上一句的固定测试结果。
+        if self.has_signal:
+            self.has_signal = False
+            yield FINAL
 
 
 class FakeBackend:
