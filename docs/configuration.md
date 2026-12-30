@@ -67,7 +67,7 @@
 
 ### 智能远场过滤
 
-减少远场声音与环境音造成的误触发。`--vad-speech-noise-thres` 调高 VAD 灵敏度（离线+实时统一）；`--stream-noise-filter` 开启实时段级能量/SNR 门控（仅实时，默认关）。
+提高 `--vad-speech-noise-thres` 会让 FSMN 更严格地筛选语音，影响使用 FSMN 的离线和实时链路。本地 vLLM 使用 Silero。`--stream-noise-filter` 控制实时段级能量和信噪比过滤，默认关闭。
 
 | 参数 | 取值 | 默认值 | 说明 |
 |------|------|--------|------|
@@ -148,7 +148,7 @@
 > 区分说话/演唱（`--no-scene-lyrics-aware` 可关）。实时**连续 `scene` 消息**无逐段文本，仍按模型分
 > 判定，对带伴奏歌声可能仍判 `music`；逐句场景请用 `final.scene`。
 >
-> YAMNet 为非推荐轻量备选（精度低于 PANNs、vLLM 模式不可用），限制详见 README。
+> 声音事件识别默认使用 PANNs，可选轻量的 YAMNet。本地 vLLM 会忽略 `--enable-audio-tagging`。请求前请检查 `GET /v2/capabilities` 的 `audio_tagging`。
 
 ### vLLM 原生流式（仅 `--serve-mode vllm`）
 
@@ -309,7 +309,7 @@ vLLM 使用 **Silero VAD** 检查是否有人声。升级已有环境时，在 `
 - 启用**说话人分离**时，Silero 先定位人声区间。若同一能量段覆盖了相邻区间之间的短停顿，就合并这两个区间。相邻区间的说话人不同时，优先沿用落在人声间隙内的能量停顿中点，否则取人声间隙中点。词时间按块对齐并换算为整段录音的时间。若一句内有词明确属于不同说话人，按词边界继续切分。缺少词时间时按音频块给出段时间，可能包含静音。无词时间的段覆盖多人时省略该段标签并提示 `diarize`。两项都关闭时返回整文单段。
 - **标点**由 Qwen3-ASR 输出，部分片段可能缺失。有声结果保留原生标点，请求 `with_punc=false` 时在 `warnings` 中提示 `with_punc`。
 - **词级时间戳**：`--vllm-enable-align`（默认开）经 ForcedAligner 产出，与 standard 同款；`--no-vllm-align` 可关以省显存。
-  - ⚠️ **长音频对齐 OOM**：对齐器是主进程内的独立 transformers 模型，其显存**不计入 `gpu_memory_utilization`**（该参数只约束 vLLM EngineCore 子进程）。`transcribe` 内部按 ≤180s 切块，但默认（`max_inference_batch_size=-1`）会把一个文件的**全部块一次性**喂对齐器前向——长音频（如 30 分钟≈10 块）激活叠加即 `CUDA out of memory`（短音频只 1 块、不受影响）。对策（按推荐序）：① **`--vllm-infer-batch-size`**（默认已改为 `4`）逐批对齐，峰值显存随批大小线性下降，仍在 GPU、最快；长音频仍 OOM 则降到 `1`；② `--vllm-align-device cpu` 把对齐器移到 CPU（无 GPU 争用，稳但慢）；③ 降 `--gpu-memory-utilization` 留更多 GPU 余量；④ `--no-vllm-align` 放弃词级时间戳。
+  - **显存预算。** `--gpu-memory-utilization` 只约束 vLLM 引擎，主进程内的对齐器需要额外显存。开启词时间时，服务把单块长度限制在 180 秒以内，模型批次上限 `--vllm-infer-batch-size` 默认是 4。显存不足时可减小 `vllm_offline_chunk_sec`，或用 `--vllm-align-device cpu` 将对齐器移到 CPU。
 - **长音频**或单个说话轮次超过 `vllm_offline_chunk_sec`（默认 180 秒）时，继续按低能量边界切块。各块拼接还原原音频，切块可能改变识别上下文。转写进度随块更新，块间可取消。
 - **说话人分离/识别**：`--enable-speaker`（+ 声纹库 `--enable-speaker-db`）后离线 `segments[].speaker` / `speaker_name` / `speakers` 字段与 standard 一致。CAM++ 在 CPU 上提取声纹。若人声过短，无法提取分人区间，服务保留转写并提示 `diarize`，跳过声纹登记。未开启时请求 `diarize`/`identify_speakers` 记入 `warnings`。需额外依赖 `scipy`/`scikit-learn`/`modelscope`（或预挂 CAM++ 模型目录），见 [requirements-vllm.txt](../asr-service/requirements-vllm.txt)。实时流式仍无说话人。
 > 需要 FSMN 精分段 / CT-Transformer 标点 / 实时说话人的高保真，请用 `standard` 模式。

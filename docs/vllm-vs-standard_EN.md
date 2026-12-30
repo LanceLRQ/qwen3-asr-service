@@ -2,17 +2,15 @@
 
 [← Back to docs home](../README.md) ｜ [中文](vllm-vs-standard.md) | **English**
 
-> This page focuses on the **functional differences of the vLLM engine vs the default standard mode**: it summarizes how the **vLLM engine** (`--serve-mode vllm`) differs from the original default **standard** mode (Transformers / OpenVINO) in **features**, to aid selection and upgrade evaluation.
->
-> **In one line**: the service originally had only the `standard` mode; this feature adds an **optional `vllm` mode** — GPU-native streaming (incremental, per-sentence) plus an offline endpoint with the same contract as standard, and brings speaker / compatibility-API capabilities to that mode. **The two modes are mutually exclusive at startup; standard mode's behavior, parameters and defaults are completely unchanged (zero regression).**
+Use `standard` for CPU inference or realtime speaker labels. Choose `vllm` on CUDA for partial transcripts while someone speaks. Both accept the same offline requests. To host the model separately, see [remote deployment](deployment_EN.md#three-operation-modes).
 
 ---
 
-## 1. Core difference: a new vLLM serving mode
+## 1. Choosing a local backend
 
-| | Original default (standard) | New (vllm) |
+| Option | standard | vLLM |
 |---|---|---|
-| Startup | fixed standard | `--serve-mode standard \| vllm` (pick one) |
+| Startup | `--serve-mode standard` (default) | `--serve-mode vllm` |
 | Inference backend | Qwen3-ASR / Transformers (GPU) / OpenVINO (CPU) | vLLM native engine (in-process synchronous `vllm.LLM`) |
 | Device | GPU / **CPU** | **GPU only (CUDA required; exits on non-GPU)** |
 | Runtime env | `venv` (default) | isolated `venv-vllm` / separate Docker image |
@@ -50,8 +48,9 @@
 - Offline audio longer than `vllm_offline_chunk_sec` (default 180s) is **transcribed chunk-by-chunk along silence boundaries** (chunks concatenate back to the original):
   - **Smooth progress**: reported per chunk during transcription (no more 10%→90% jump).
   - **Cancellable between chunks**: long tasks can respond to cancellation mid-way.
-  - **VRAM convergence**: only 1 chunk is aligned at a time, **eliminating long-audio alignment `CUDA out of memory`**.
-- Companion knobs: `--vllm-infer-batch-size` (audio chunks per alignment/ASR batch, default 4), `--vllm-align-device cpu` (move the aligner to CPU as an escape hatch).
+  - **Alignment memory.** With word timing enabled, the service sends at most 180 seconds of audio per chunk. This limits peak allocation. The aligner still needs memory outside the vLLM engine budget.
+
+Use `--vllm-infer-batch-size` to set the model batch limit (default 4). If GPU memory is tight, use `--vllm-align-device cpu` for alignment.
 
 ---
 
@@ -64,7 +63,7 @@
 | Offline `/v2/asr` | ✅ | ✅ (same contract) |
 | Segmentation | FSMN-VAD fine segmentation | punctuation-first (word-timestamp positioning) |
 | Word timestamps | Offline and native realtime finals with alignment enabled | Offline with alignment enabled; absent in realtime |
-| Audio tagging | Optional YAMNet | Unavailable |
+| Audio tagging | Optional PANNs or YAMNet | Unavailable on the service. The regression client runs PANNs separately with `--local-specials` |
 | Punctuation | Native with optional CT-Transformer fallback | Native only |
 | Speaker diarization / ID | ✅ (FSMN-VAD + CAM++) | ✅ (Silero + energy detection + CAM++) |
 | Compat offline (OpenAI/DashScope) | ✅ | ✅ |
@@ -113,11 +112,11 @@
 
 ---
 
-## 6. Impact on standard mode: zero regression
+## 6. Verifying a backend change
 
-- All vLLM-related code is **dependency-neutral + lazily imported** (loaded only when `--serve-mode vllm`); standard / CPU modes pull in no vLLM dependencies.
-- Top-level funasr-family imports in `main.py` are made fault-tolerant (so the app loads even in a vLLM env without funasr).
-- standard's CLI, config defaults, API contract and behavior are **all unchanged**.
+Keep the two Python environments separate. For the same audio, compare each backend with its own [Quick or Benchmark baseline](../CONTRIBUTING.md#run-and-compare). Check transcription text, word coverage, speaker turns and `warnings` separately. A different sentence split can be valid even when the text and speaker turns match.
+
+With word timing enabled, both paths preserve verified punctuation inside a word. See [alignment at the end of a chunk](architecture_EN.md#why-model-chunks-and-subtitle-lines-differ) for the retry and fallback rules.
 
 ---
 

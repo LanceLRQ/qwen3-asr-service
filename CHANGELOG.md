@@ -6,6 +6,9 @@
 ## [Unreleased]
 
 ### 修复
+- 离线词时间保留数字分隔符、文件路径等词内符号，避免从词内切句。末词越界时只在本地对齐器复核通过后收回终点。长句按时长切分时，尽量避免把零时长词单独切成一段。
+- 说话人分离复核混合窗口和极短末句。vLLM 离线分人只在人声间隙选择换人切点，减少尾噪误分和切字重复。
+- 全零音频窗口不再产生声音事件。开启场景识别时保留静音时间段，非零弱信号仍交给模型。
 - **OpenAI Realtime 转写回执**（#31、#32）：自动断句按 `speech_started` → `speech_stopped` → `committed` → `conversation.item.created` → `completed` 下发。每句共用一个 `item_id`，通过 `previous_item_id` 关联前一句。
 - `session.update` 支持 GA 和 beta 路径。设置 `turn_detection: null` 后由客户端决定提交边界，每次提交只返回一条消息。静音提交以空文本结束，空缓冲提交返回 `input_audio_buffer_commit_empty`，已提交的推理失败返回 `…failed`。
 - 修复连续提交、长句切分和噪声过滤后边界遗漏或编号复用的问题。原生 `/v2/asr/stream` 与 DashScope Paraformer 不下发内部 VAD 事件。
@@ -17,6 +20,7 @@
 - 实时页的段级降噪可选择沿用默认值、开启或关闭。降噪或说话人分离关闭时，服务端通过 `params_ignored` 提示未生效的相关阈值和归簇参数。
 
 ### 新增
+- 新增[固定语料回归](docs/baselines/README.md#固定语料回归)，日常用 Quick，发版前用 Benchmark。自动下载、校验和复用样本，对比同配置历史报告，覆盖转写、分人、声纹识别和声音事件。运行方法见[贡献指南](CONTRIBUTING.md#简体中文)。
 - [Web UI](docs/webui.md) 支持独立部署、批量上传、任务队列和详情直达。文件和实时稿件可按时间排序、按说话人筛选、查看声音事件和分项得分。支持回听、校对、字幕导出及原始 JSON 树形查看。
 - 新增 [Agent Skill](skills/qwen3-asr-service/SKILL.md)，可交给自己的 Agent 安装、配置和验证服务，或使用已有 v2 服务转写录音。补充[架构图解](docs/architecture.md)与中英文界面截图。
 - 支持 `--serve-mode remote`。CPU 网关通过 `/v1/models` 和 `/v1/audio/transcriptions` 对接独立部署的识别服务，可在网关侧完成语音检测、标点恢复、词时间对齐和说话人分离。

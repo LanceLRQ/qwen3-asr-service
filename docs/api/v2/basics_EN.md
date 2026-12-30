@@ -22,7 +22,7 @@ Service probing, capability declaration, and authentication conventions. All end
 When an API key is configured (startup parameter `--api-key` / config key `api_key` / environment variable `ASR_API_KEY`, see the [configuration reference](../../configuration_EN.md)), **offline transcription and task endpoints** require a Bearer Token, otherwise `401` is returned:
 
 ```bash
-curl -H "Authorization: Bearer sk-your-key-here" http://127.0.0.1:8765/v2/tasks
+curl -H "Authorization: Bearer $ASR_API_KEY" http://127.0.0.1:8765/v2/tasks
 ```
 
 - `GET /health` and `GET /capabilities` do not require authentication (for probing).

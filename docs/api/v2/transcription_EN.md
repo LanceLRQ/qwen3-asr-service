@@ -91,6 +91,8 @@ All [four offline entry points](../../development_EN.md#call-the-offline-pipelin
 2. After restoration, check word order, text coverage, monotonic times and chunk bounds. Valid word times need no language. For local alignment, use a valid structured `language`, then a Qwen prefix, then the request hint. Skip alignment for unknown or unsupported languages. Validate again after splitting sentences and keep valid words elsewhere.
 3. If a requested or attempted step fails, use the transcript, read the deduplicated `warnings` and check each segment for `words` and `speaker`. Silence, disabled optional output and successful repairs do not trigger those warnings. A failed remote transcription returns HTTP 502 on native sync or `failed` on a queued job.
 
+In offline results a single aligned word can include punctuation or a math symbol, as in `1,500`, `src/main.py` or `mode=fast`. When the aligner omits internal separators, the service restores the matching span of the transcript without changing the word times. It cannot skip missing letters, digits or whitespace to join unrelated words. See [word timing and segment boundaries](../../architecture_EN.md#why-model-chunks-and-subtitle-lines-differ).
+
 For a text-only upstream with `--remote-enable-align`, add `language=en` to the example request above. Without a detected language, hint or valid upstream word times, `with_words=true` returns the text with a `with_words` warning. See the [capability matrix](basics_EN.md#choosing-capabilities-by-mode).
 
 #### Language codes and normalization
@@ -134,6 +136,8 @@ Content-Type: multipart/form-data
 
 Tagging only — detects audio events and the scene timeline without transcribing speech. Requires audio tagging to be enabled on the server (`--enable-audio-tagging`).
 
+For an all-zero PCM recording, `audio_events` is empty. With `with_scene=true` the timeline covers the recording as `silence`. Quiet, nonzero windows still go through the tagger. Event and scene times are in milliseconds.
+
 ```bash
 curl -X POST http://127.0.0.1:8765/v2/audio/tag \
   -F "file=@/path/to/audio.mp3" \
@@ -168,6 +172,7 @@ Response (200):
 | 200 | Tagging result returned |
 | 400 | Unsupported audio format |
 | 401 | Authentication failed |
+| 413 | File exceeds the 1 GiB upload limit |
 | 503 | Audio tagging is not enabled on the server |
 
 ## Real-time Transcription

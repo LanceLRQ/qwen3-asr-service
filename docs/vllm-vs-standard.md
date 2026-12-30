@@ -2,17 +2,15 @@
 
 [← 返回文档首页](../README.md) ｜ **中文** | [English](vllm-vs-standard_EN.md)
 
-> 本文聚焦 **vLLM 引擎相对默认 standard 模式的功能差异**：梳理 **vLLM 引擎**（`--serve-mode vllm`）相对原有默认 **standard** 模式（Transformers / OpenVINO）在**功能特性**上的明显区别，便于选型与升级评估。
->
-> **一句话**：原服务只有 `standard` 一种运行模式；本特性新增**可选的 `vllm` 运行模式**——GPU 原生流式（逐句增量）+ 与 standard 同契约的离线接口，并为该模式补齐说话人、兼容接口能力。**两种模式互斥启动；standard 模式的行为、参数、默认值完全不变（零回归）。**
+CPU 推理或实时分人可用 `standard`。需要边说边显示临时文字时，可在 CUDA 主机上选择 `vllm`。两者支持相同的离线请求。模型部署在其他主机时，参阅[远端部署](deployment.md#三种运行模式)。
 
 ---
 
-## 1. 核心区别：新增 vLLM 运行模式
+## 1. 选择本地后端
 
-| | 原默认（standard） | 新增（vllm） |
+| 项目 | standard | vLLM |
 |---|---|---|
-| 启动 | 固定 standard | `--serve-mode standard \| vllm`（二选一） |
+| 启动 | `--serve-mode standard`（默认） | `--serve-mode vllm` |
 | 推理后端 | Qwen3-ASR / Transformers（GPU）/ OpenVINO（CPU） | vLLM 原生引擎（进程内同步 `vllm.LLM`） |
 | 设备 | GPU / **CPU** 均可 | **仅 GPU（必 CUDA，非 GPU 直接退出）** |
 | 运行环境 | `venv`（默认） | 独立 `venv-vllm` / 独立 Docker 镜像 |
@@ -50,8 +48,9 @@
 - 离线超过 `vllm_offline_chunk_sec`（默认 180s）的音频按**静音边界逐块转写**（块拼接=原音频）：
   - **进度平滑**：转写阶段随块上报（不再 10%→90% 直跳）。
   - **块间可取消**：长任务可中途响应取消。
-  - **显存收敛**：每次只对齐 1 块，**根治长音频对齐 `CUDA out of memory`**。
-- 配套旋钮：`--vllm-infer-batch-size`（一次对齐/ASR 块数，默认 4）、`--vllm-align-device cpu`（对齐器移 CPU 逃生）。
+  - **对齐显存。** 开启词时间时，每块音频最多 180 秒。逐块处理可以降低峰值，对齐器仍需在 vLLM 引擎预算之外预留显存。
+
+`--vllm-infer-batch-size` 设置模型批次上限（默认 4）。显存不足时，可用 `--vllm-align-device cpu` 让对齐器在 CPU 上运行。
 
 ---
 
@@ -64,7 +63,7 @@
 | 离线 `/v2/asr` | ✅ | ✅（同契约） |
 | 分段 | FSMN-VAD 精分段 | 标点优先（词级时间戳定位） |
 | 词级时间戳 | 开启对齐后支持离线和原生实时 final | 开启对齐后支持离线；实时无词级时间戳 |
-| 音频标注 | 可选 YAMNet | 未接入 |
+| 音频标注 | 可选 PANNs 或 YAMNet | 服务未接入。回归时由测试客户端通过 `--local-specials` 独立运行 PANNs |
 | 标点 | 原生，可选 CT-Transformer 补齐 | 仅原生 |
 | 说话人分离 / 识别 | ✅（FSMN-VAD + CAM++） | ✅（Silero + 能量检测 + CAM++） |
 | 兼容离线（OpenAI/DashScope） | ✅ | ✅ |
@@ -113,11 +112,11 @@
 
 ---
 
-## 6. 对 standard 模式的影响：零回归
+## 6. 切换后端后怎样验证
 
-- vLLM 相关代码全部**依赖中性 + 惰性导入**（仅 `--serve-mode vllm` 时加载），standard / CPU 模式不引入任何 vLLM 依赖。
-- `main.py` 顶层 funasr 系导入改为容错（使 vLLM 环境无 funasr 也能加载应用）。
-- standard 的 CLI、配置默认值、接口契约、行为**均不变**。
+保留两套独立的 Python 环境。使用相同音频，分别与各后端自己的 [Quick 或 Benchmark 基线](../CONTRIBUTING.md#运行和对比)比较。逐项检查正文、词时间覆盖、换人顺序和 `warnings`。正文与换人顺序一致时，分句仍可能不同。
+
+开启词时间后，两条链路都会保留经核验的词内标点。片尾越界时的复核与降级规则见[对齐与分段说明](architecture.md#为什么模型分块和字幕分句不同)。
 
 ---
 

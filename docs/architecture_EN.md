@@ -55,6 +55,10 @@ The gateway still needs FFmpeg and local FSMN speech detection weights. Load ali
 4. **Restore the recording timeline.** A word 1.2 seconds into a chunk that begins at 38 seconds starts at 39.2 seconds in the transcript. Punctuation, pauses, word boundaries and speaker turns guide sentence breaks. A sentence can span chunks, and a chunk can contain several sentences.
 5. **Label and assemble.** CAM++ embeddings help distinguish anonymous speakers. Matching a name requires the voiceprint library, authentication and an identification request. Sound events can overlap speech. Use `POST /v2/audio/tag` for tagging alone. Inspect actual segment fields and `warnings`.
 
+**When the last word overruns a chunk.** The local aligner predicts on a time grid. If a word starts inside the recording and ends on the first grid point covering the chunk end, the service clips that end to the audio. For a later grid point, it can retry once with one grid interval of silence added only to the alignment input. The retry must preserve all preceding words and timestamps and the final word and its start. Only an end on the original covering grid point is accepted. If verification fails, the transcript remains available and the affected segment omits `words`.
+
+**When a length limit isolates a zero-duration word.** A split introduced by `max_segment` can move back one timed word within the same clause if each side still contains a timed word and the resulting span fits the limit. This preserves word times and gives each segment audio for speaker voting. A standalone sentence with no duration still has no basis for a speaker label.
+
 ### Did the result include everything requested?
 
 Read `GET /v2/capabilities` first. Top-level flags describe offline transcription. Check `stream` for live features. Within `features`, `native` describes backend support (`null` means unknown), `auxiliary` names a supporting component and `can_disable` indicates whether a caller can turn the feature off. Then inspect `warnings`, `segments[].words` and `segments[].speaker` in the [result](api/v2/tasks_EN.md#result-structure).

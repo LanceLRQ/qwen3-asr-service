@@ -2,7 +2,7 @@
 
 **中文** | [English](development_EN.md)
 
-面向贡献者：开发环境、测试、端到端冒烟、关键代码约定。架构与处理流程见 [架构说明](architecture.md)，参数全表见 [配置文档](configuration.md)。
+先看[贡献指南](../CONTRIBUTING.md#简体中文)，了解 AI 辅助开发、测试数据和 PR 验证要求。本文介绍开发环境、测试和发布流程。请求链路见[架构说明](architecture.md)，参数见[配置文档](configuration.md)。
 
 ## 在 Python 中调用离线流程
 
@@ -82,7 +82,7 @@ async def transcribe_clip(service, path):
 
 ## 1. 开发环境
 
-- **Python 3.12**（严格要求，与 `setup.ps1`/`setup.bat` 一致）。
+- 以下开发环境使用 **Python 3.12**。Linux 和 Windows 安装脚本会检查 3.12，macOS 的版本选择见[系统要求](deployment.md#系统要求)。
 - 建议虚拟环境：
 
 ```bash
@@ -126,6 +126,17 @@ venv/bin/python -m pytest tests/unit/api/test_compat_openai.py::test_json_defaul
 
 > 测试经 `TestClient`（ASGI 直连）不经真实 uvicorn HTTP/WS 栈——所以单测全绿不代表真 socket 一定通（见 §6 代理坑）。真实链路用 §4 的 E2E 验证。
 
+### 固定语料回归
+
+日常跑 **Quick**，发版前跑 **Benchmark**。语料、缓存、运行条件和报告对比见[贡献指南](../CONTRIBUTING.md#运行和对比)。接口一致性和故障注入继续使用[工程回归](baselines/README.md#当前分支回归)。以下命令从仓库根目录执行。
+
+```bash
+asr-service/venv/bin/python -B -m unittest discover -s docs/baselines/corpus -v
+asr-service/venv/bin/python docs/baselines/corpus/run.py quick --prepare-only
+```
+
+准备阶段只校验输入。实际推理用 [standard GPU 脚本或已有 v2 服务](baselines/README.md#固定语料回归)。每个后端与自己的通过基线对比。命令成功后仍要检查 `warnings` 和跳过的项目。
+
 ## 4. 端到端冒烟（E2E）
 
 `scripts/e2e/` 提供独立 venv 的一键冒烟，用真实客户端连服务，验证 `/compat/*` 与上游 SDK/协议契约对齐（单测 mock 覆盖不到的「SDK 实际字段/编码、WS 握手」）。
@@ -156,7 +167,7 @@ cd asr-service/scripts/e2e
 
 ### 5.2 文档
 
-- 对外文档放 `docs/`，**双语**：中文基名 + 英文 `_EN` 后缀。
+- `docs/` 下的公开页面用中文基名，英文版加 `_EN.md` 后缀。根目录的 `CONTRIBUTING.md` 为中英合一，英文在前。
 - 网页帮助扫描两个 README 和 `docs`、`docs/api`、`docs/api/v2`、`docs/api/compat` 直接包含的 Markdown。在 `app/web/docs_site.py` 的 `_NAV_ORDER` 和 `_NAV_TITLES` 设置导航顺序和短标题，随包媒体同步到 `docker/Dockerfile.web`。
 - 主页的 Agent Skill 指令来自对应语言的 README，全文取自仓库根目录的 `skills/qwen3-asr-service/SKILL.md`。修改时保留地址和指令两个独立的 `text` 代码块。
 
@@ -181,14 +192,16 @@ OpenAI / DashScope 兼容层在 `app/api/compat/`（对外契约见 [兼容接�
 
 ## 6. 本地起服务调试
 
+启动前在当前终端设置临时测试密钥 `ASR_API_KEY`。
+
 ```bash
 cd asr-service
-venv/bin/python -m app.main --web --enable-stream \
-  --enable-openai-api --enable-dashscope-api --compat-fetch-allow-private --api-key sk-xxx
+venv/bin/python -m app.main --host 127.0.0.1 --web --enable-stream \
+  --enable-openai-api --enable-dashscope-api --api-key "$ASR_API_KEY"
 ```
 
 - `--web` 挂载 `/web-ui`、`/web-ui/stream`、`/web-ui/speakers` 和 `/web-ui/docs`。
-- 兼容实时 WS 在 standard 模式需 `--enable-stream`（vLLM 模式 `--serve-mode vllm` 下随兼容开关自动挂载，无需 `--enable-stream`）；DashScope 离线需 `--compat-fetch-allow-private`（允许下载本地音频 URL）。
+- 兼容实时 WebSocket 在 standard 模式需开启流式，vLLM 随兼容开关挂载。仅当隔离测试需要 DashScope 从内网地址下载音频时，才加 `--compat-fetch-allow-private`。
 
 > ⚠️ **HTTP 代理坑**：若环境设了 `http_proxy`/`all_proxy`，客户端访问 `127.0.0.1` 会被代理拦截（表现为 503 / WebSocket 握手失败）。本地连本地服务务必绕过：`export NO_PROXY=127.0.0.1,localhost`（E2E 工具已内置绕过）。
 

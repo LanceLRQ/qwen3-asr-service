@@ -4,6 +4,8 @@
 
 ## 固定语料回归
 
+第一次参与开发请先看[贡献指南](../../CONTRIBUTING.md#简体中文)或 [Contributing](../../CONTRIBUTING.md#english)。
+
 日常跑 Quick，准备发版时跑 Benchmark。用同一组录音检查服务的转写、分段、时间戳及说话人输出，不给模型权重打分。接口一致性、故障注入及装配组合沿用下文的[工程回归](#当前分支回归)。
 
 | 档位 | 转写录音 | 转写时长 | 覆盖 |
@@ -48,6 +50,37 @@ RUN=docs/baselines/corpus/run.py
 - `.cache/corpus/reports/` 每次生成 Markdown 明细和 JSON 原始响应。默认对比同档、同清单和相同后端能力下最早通过的记录。首次开启词时间与分人时，另对照 S7 归档的九条输出，不跨环境比较速度。用 `--baseline 历史报告.json` 指定兼容的通过记录。`--work-dir` 可切换缓存和报告根目录。
 - 专项在上述通过记录中另按清单、引擎和配置找基线，优先取首份覆盖全部专项的记录。旧报告可对比共有项，首次出现的用例标为新增。命中关系、事件与场景的标签或时间变化供复查。拒识时泄露身份、事件时间越界、置信度非法、场景覆盖不连续、关闭场景后事件改变均计为异常。不同事件允许重叠。
 - 正文差异、分段和词时间变化、已声明的功能降级供复查。请求失败、有声空结果、静音出字、时间越界、部分识别失败及 S7 双人合并等计为异常。客户端退出码 0 表示完整性通过，1 表示发现异常，2 表示准备或运行条件不满足。失败记录不进入自动基线。
+
+### 复测真实 vLLM
+
+`gpu.sh` 只启动 standard。比较两个后端时，等脚本退出后再启动 vLLM。以下为 RTX 3090 24 GiB 的一组复测条件，使用同一份 [S1 配置](s1-standard-gpu/config.yaml)、1.7B、CUDA、词时间、分人和 5 秒最大分段。服务端使用安装了 [vLLM 依赖](../../asr-service/requirements-vllm.txt)的 `venv-vllm`，客户端使用装有测试依赖的 standard `venv`。两个终端从仓库根目录开始，预先设置同一临时 `ASR_API_KEY`。请使用空闲的回环端口。
+
+For a real vLLM comparison, finish the standard run first. The example uses an RTX 3090 with 24 GiB, S1, 1.7B, CUDA alignment, diarization and a five-second segment limit. From the repository root, set the same temporary `ASR_API_KEY` in both terminals. Run the server in `venv-vllm` on an unused loopback port. Run the client in the standard `venv` with test dependencies.
+
+**终端 1 · Server**
+
+```bash
+cd asr-service
+MODEL_SOURCE=manual HF_HUB_OFFLINE=1 venv-vllm/bin/python -m app.main \
+  --config ../docs/baselines/s1-standard-gpu/config.yaml \
+  --host 127.0.0.1 --port 18785 --no-web --api-key "${ASR_API_KEY:?Set a temporary test key}" \
+  --serve-mode vllm --gpu-memory-utilization 0.50 --vllm-max-model-len 4096 \
+  --vllm-chunk-size-sec 0.5 --max-stream-sessions 1 \
+  --vllm-enable-align --vllm-align-device cuda
+```
+
+**终端 2 · Client**
+
+```bash
+curl --noproxy '*' -fsS http://127.0.0.1:18785/v2/health
+# Wait for status=ready, mode=vllm and device=cuda before starting.
+MODEL_SOURCE=manual HF_HUB_OFFLINE=1 asr-service/venv/bin/python \
+  docs/baselines/corpus/run.py benchmark --url http://127.0.0.1:18785 --local-specials
+```
+
+确认健康检查返回 `ready`、`vllm`、`cuda` 后再运行客户端。日常把 `benchmark` 换成 `quick`。指定历史报告时，追加 `--baseline` 和同一后端、同档位的 JSON 路径。客户端结束后在终端 1 按 Ctrl+C。比较耗时时保持机器、权重、依赖和负载一致，记录代码版本和启动参数。一次运行无法排除机器负载波动。
+
+Use `quick` for daily checks. To pin the comparison, append `--baseline` and the path to a passing JSON report for this backend and profile. Stop the server with Ctrl+C in terminal 1. Record the revision, flags, weights and runtime versions. Compare timings under similar load on the same machine.
 
 ## 当前分支回归
 

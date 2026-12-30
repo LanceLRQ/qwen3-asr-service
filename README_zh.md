@@ -18,6 +18,35 @@
 
 已有服务时，直接打开管理员提供的 `/web-ui`。点**查看示例稿**可练习回听、编辑和导出，无需上传录音。点**用示例测试服务**并确认才会创建一条共享任务。
 
+### 交给 AI Agent
+
+[查看 SKILL.md](skills/qwen3-asr-service/SKILL.md) · [打开纯文本](https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md)
+
+**Skill 地址**　可粘贴到支持从 URL 添加技能的客户端。
+
+```text
+https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md
+```
+
+**发给 Agent**　复制下面的指令，附上目标主机或已有服务的根地址。
+
+```text
+请读取并使用 https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md
+在我指定的目标机上操作，未指定时先问我。已有服务只接入，不重复部署。
+如需新装，先检查硬件，选择合适的版本，开启网页和实时转写，仅监听回环地址。
+用随包的 review.wav 验证转写，告诉我访问地址、可用功能和启停命令。保留已有数据，不展示密钥。
+```
+
+离线使用时，从帮助中心的**快速帮助 → Agent Skill** 复制全文，或将仓库里的 `skills/qwen3-asr-service/` 复制到 Agent 的技能目录。以 Codex 为例，在仓库根目录执行以下命令，已有同名文件会保留。
+
+```bash
+dest="${CODEX_HOME:-$HOME/.codex}/skills/qwen3-asr-service"
+mkdir -p "$dest"
+[ -e "$dest/SKILL.md" ] || cp -n skills/qwen3-asr-service/SKILL.md "$dest/SKILL.md"
+```
+
+接入已有服务时可直接说「用 `$qwen3-asr-service` 连接我提供的 `ASR_URL`，把 `meeting.wav` 转成 TXT 和 SRT，检查说话人和词时间，保留任务号。只调用现有服务。」密钥通过受信任的运行环境提供。
+
 ### 安装一体服务
 
 在仓库根目录运行 `bash manage.sh`（Linux / macOS）或 `.\manage.ps1`（Windows PowerShell），按向导选择 Docker 或 Python 虚拟环境。具体环境要求和手动安装见[部署指南](docs/deployment.md)。已有 v1 环境升级时请先更新依赖，保留原有配置和数据。
@@ -59,35 +88,6 @@ curl -fsS http://127.0.0.1:8765/v2/asr/sync \
 | 边说边看 | [`WS /v2/asr/stream`](docs/api/v2/transcription.md#实时转写) | 根据后端返回临时文字或整句定稿 |
 | 在 Python 进程中加载引擎 | [`open_offline()`](docs/development.md#在-python-中调用离线流程) | `transcribe()` 直调或 `submit()` 排队，适合复用一个实例 |
 
-## 交给 AI Agent
-
-[查看 SKILL.md](skills/qwen3-asr-service/SKILL.md) · [打开纯文本](https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md)
-
-**Skill 地址**　可粘贴到支持从 URL 添加技能的客户端。
-
-```text
-https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md
-```
-
-**发给 Agent**　复制下面的指令，附上目标主机或已有服务的根地址。
-
-```text
-请读取并使用 https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md
-在我指定的目标机上操作，未指定时先问我。已有服务只接入，不重复部署。
-如需新装，先检查硬件，选择合适的版本，开启网页和实时转写，仅监听回环地址。
-用随包的 review.wav 验证转写，告诉我访问地址、可用功能和启停命令。保留已有数据，不展示密钥。
-```
-
-离线使用时，从帮助中心的**快速帮助 → Agent Skill** 复制全文，或将仓库里的 `skills/qwen3-asr-service/` 复制到 Agent 的技能目录。以 Codex 为例，在仓库根目录执行以下命令，已有同名文件会保留。
-
-```bash
-dest="${CODEX_HOME:-$HOME/.codex}/skills/qwen3-asr-service"
-mkdir -p "$dest"
-[ -e "$dest/SKILL.md" ] || cp -n skills/qwen3-asr-service/SKILL.md "$dest/SKILL.md"
-```
-
-接入已有服务时可直接说「用 `$qwen3-asr-service` 连接我提供的 `ASR_URL`，把 `meeting.wav` 转成 TXT 和 SRT，检查说话人和词时间，保留任务号。只调用现有服务。」密钥通过受信任的运行环境提供。
-
 ## 特性
 
 | 需求 | 建议选择 |
@@ -127,6 +127,7 @@ mkdir -p "$dest"
 | [兼容接口](docs/api/compat.md) | OpenAI、DashScope 文件接口与实时协议的支持范围和差异 |
 | [架构说明](docs/architecture.md) | 从请求到模型的三张图、能力来源、分句和代码地图 |
 | [开发指南](docs/development.md) | 开发环境、测试、端到端冒烟、单一 schema / 文档 / 兼容层扩展约定 |
+| [贡献指南](CONTRIBUTING.md#简体中文) | AI 辅助开发、测试语料、日常 Quick 与发版前 Benchmark |
 | [Agent Skill](skills/qwen3-asr-service/SKILL.md) | 安装、配置、验证、转写、导出和排错 |
 | [第三方声明](THIRD_PARTY_NOTICES.md) | 内置模型与依赖的许可与署名声明 |
 

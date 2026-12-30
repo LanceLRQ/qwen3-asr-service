@@ -18,6 +18,35 @@ Transcribe interviews, meetings and long recordings into timed text and subtitle
 
 Already have a server? Open its `/web-ui`. Choose **Preview transcript** to try playback, edits and export without uploading audio. **Test with example** creates a shared task after confirmation.
 
+### Use an AI agent
+
+[View SKILL.md](skills/qwen3-asr-service/SKILL.md) · [Open plain text](https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md)
+
+**Skill URL** · Paste this into a client that imports skills by URL.
+
+```text
+https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md
+```
+
+**Send to your agent** · Copy this request and specify the target host or an existing service URL.
+
+```text
+Read and follow https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md
+Use my designated host. Ask if I haven't specified one. Reuse an existing service without redeploying it.
+For a new install, check the hardware, choose a compatible build, enable the Web UI and streaming, and bind to loopback.
+Test with the bundled review.wav. Report the URL, working features and start/stop commands. Preserve data and keep secrets private.
+```
+
+For offline use, copy the full text under **Quick help → Agent Skill** or copy `skills/qwen3-asr-service/` into your agent’s skills directory. For Codex, run this from the repository root. It preserves an existing copy.
+
+```bash
+dest="${CODEX_HOME:-$HOME/.codex}/skills/qwen3-asr-service"
+mkdir -p "$dest"
+[ -e "$dest/SKILL.md" ] || cp -n skills/qwen3-asr-service/SKILL.md "$dest/SKILL.md"
+```
+
+For an existing server, try “Use `$qwen3-asr-service` with my `ASR_URL` to turn `meeting.wav` into TXT and SRT. Check speaker labels and word timings and keep the task ID. Use the existing service only.” Supply credentials through a trusted runtime environment.
+
 ### Install the bundled service
 
 From the repository root, run `bash manage.sh` on Linux or macOS, or `.\manage.ps1` in Windows PowerShell. Choose Docker or a Python virtual environment. See [deployment](docs/deployment_EN.md) for requirements and manual setup. When upgrading a v1 environment, update dependencies first and preserve existing configuration and data.
@@ -59,35 +88,6 @@ Read `full_text` and `segments` directly. Check `warnings` and individual segmen
 | Transcribe live speech | [`WS /v2/asr/stream`](docs/api/v2/transcription_EN.md#real-time-transcription) | Whole utterances or incremental text, depending on backend |
 | Load engines inside Python | [`open_offline()`](docs/development_EN.md#call-the-offline-pipeline-from-python) | Reuse one instance for `transcribe()` or queued `submit()` calls |
 
-## Use an AI agent
-
-[View SKILL.md](skills/qwen3-asr-service/SKILL.md) · [Open plain text](https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md)
-
-**Skill URL** · Paste this into a client that imports skills by URL.
-
-```text
-https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md
-```
-
-**Send to your agent** · Copy this request and specify the target host or an existing service URL.
-
-```text
-Read and follow https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md
-Use my designated host. Ask if I haven't specified one. Reuse an existing service without redeploying it.
-For a new install, check the hardware, choose a compatible build, enable the Web UI and streaming, and bind to loopback.
-Test with the bundled review.wav. Report the URL, working features and start/stop commands. Preserve data and keep secrets private.
-```
-
-For offline use, copy the full text under **Quick help → Agent Skill** or copy `skills/qwen3-asr-service/` into your agent’s skills directory. For Codex, run this from the repository root. It preserves an existing copy.
-
-```bash
-dest="${CODEX_HOME:-$HOME/.codex}/skills/qwen3-asr-service"
-mkdir -p "$dest"
-[ -e "$dest/SKILL.md" ] || cp -n skills/qwen3-asr-service/SKILL.md "$dest/SKILL.md"
-```
-
-For an existing server, try “Use `$qwen3-asr-service` with my `ASR_URL` to turn `meeting.wav` into TXT and SRT. Check speaker labels and word timings and keep the task ID. Use the existing service only.” Supply credentials through a trusted runtime environment.
-
 ## Features
 
 | Need | Choice |
@@ -127,6 +127,7 @@ The model and device are selected at startup. The UI adjusts options for an indi
 | [Compatibility APIs](docs/api/compat_EN.md) | OpenAI and DashScope file and realtime protocol mappings and limits |
 | [Architecture](docs/architecture_EN.md) | Request paths, the CPU gateway, live events and a source map |
 | [Development Guide](docs/development_EN.md) | Dev environment, testing, E2E smoke, single-schema / docs / compat-layer conventions |
+| [Contributing](CONTRIBUTING.md#english) | AI-assisted development, test datasets, daily Quick checks and pre-release Benchmark runs |
 | [Agent Skill](skills/qwen3-asr-service/SKILL.md) | Setup, configuration, verification, transcription and export |
 | [Third-Party Notices](THIRD_PARTY_NOTICES.md) | Licenses and attributions for bundled models and dependencies |
 

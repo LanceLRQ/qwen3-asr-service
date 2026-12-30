@@ -22,7 +22,7 @@
 服务配置了 API 密钥时（启动参数 `--api-key` / 配置文件 `api_key` / 环境变量 `ASR_API_KEY`，详见[配置文档](../../configuration.md)），**离线转写和任务接口**要求携带 Bearer Token，否则返回 `401`：
 
 ```bash
-curl -H "Authorization: Bearer sk-your-key-here" http://127.0.0.1:8765/v2/tasks
+curl -H "Authorization: Bearer $ASR_API_KEY" http://127.0.0.1:8765/v2/tasks
 ```
 
 - `GET /health`、`GET /capabilities` 不要求认证（探活用）。

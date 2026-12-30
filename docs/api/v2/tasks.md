@@ -154,6 +154,8 @@ GET /v2/tasks/{task_id}
 | `punc_enabled` | 保留原含义。standard 和 remote 表示本地标点恢复模型已加载，vLLM 表示原生标点能力。实际文本可能已自带标点 |
 | `warnings` | 可选、去重的参数名数组。`with_words`、`with_punc`、`diarize` 等表示请求未完全满足，也可能是已启用的步骤运行失败。结合[装配声明](basics.md#按模式选择能力)及分段判断。正常未命中声纹仍保留匿名标签。两个声纹阈值沿用同一提示 `speaker_id_threshold/margin` |
 
+词可能满足 `start == end`。保留该词的文字，回听时使用所在段的时间，因为该词没有独立的音频区间。需要保留空格和标点时，使用 `segments[].text`，直接拼接词数组可能丢失这些信息。
+
 standard 识别部分失败时，`warnings` 包含 `asr`，失败段保留 `[识别失败]` 及时间范围，`full_text` 仅包含成功的正文。若发生识别错误且没有可用正文，任务失败，同步接口返回 500。正常静音仍返回成功的空结果。
 
 开启说话人分离（`enable_speaker`）后 `result` 增量字段（关闭时不出现，语义详见[说话人管理](speakers.md#说话人分离与声纹识别)）：
@@ -176,9 +178,17 @@ standard 识别部分失败时，`warnings` 包含 `asr`，失败段保留 `[识
 - 提交时可加表单参数 `scene_preset`（`balanced`/`live`/`music`）按请求覆盖场景判定预设。
 
 ```json
-"segments": [{"start": 0.31, "end": 11.76, "text": "...", "scene": "speech",
-              "scene_scores": {"speech": 0.62, "music": 0.31, "singing": 0.03}}],
-"audio_events": [{"label": "Speech", "start_ms": 0, "end_ms": 25920, "confidence": 0.897}]
+{
+  "segments": [
+    {
+      "start": 0.31, "end": 11.76, "text": "...", "scene": "speech",
+      "scene_scores": {"speech": 0.62, "music": 0.31, "singing": 0.03}
+    }
+  ],
+  "audio_events": [
+    {"label": "Speech", "start_ms": 0, "end_ms": 25920, "confidence": 0.897}
+  ]
+}
 ```
 
 ## 取消 / 删除任务

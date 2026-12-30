@@ -67,7 +67,7 @@ All parameters are passed through `bash start.sh <args>`. Config-file key = long
 
 ### Far-field Noise Filtering
 
-Reduces false triggers from far-field sounds and ambient noise. `--vad-speech-noise-thres` tunes VAD sensitivity (offline + real-time unified); `--stream-noise-filter` enables real-time segment-level energy/SNR gating (real-time only, off by default).
+Raising `--vad-speech-noise-thres` makes FSMN more selective. This setting applies to offline and realtime paths using FSMN. Local vLLM uses Silero. The optional `--stream-noise-filter` gates realtime segments by energy and signal-to-noise ratio and is off by default.
 
 | Parameter | Values | Default | Description |
 |-----------|--------|---------|-------------|
@@ -137,7 +137,7 @@ When enabled, the service reuses the same audio to additionally output general A
 >
 > **Singing limitation**: PANNs often emits only `Music` (not `Singing`, singing-bucket score near zero) for **accompanied singing**, which threshold/weight tuning cannot recover; so offline and per-sentence realtime use the fact that **ASR already transcribed lyrics = vocals present**, splitting speech/singing by `--scene-speech-min` (disable via `--no-scene-lyrics-aware`). The realtime **continuous `scene` message** has no per-segment text and still decides by model scores, so accompanied singing may still read as `music` there — use `final.scene` for per-sentence scenes.
 >
-> YAMNet is a non-recommended lightweight fallback (lower accuracy than PANNs, unavailable in vLLM mode).
+> PANNs is the default tagging engine. YAMNet is an optional lightweight alternative. Local vLLM ignores `--enable-audio-tagging`. Check `audio_tagging` in `GET /v2/capabilities` before sending requests.
 
 ### vLLM Native Streaming (only `--serve-mode vllm`)
 
@@ -298,7 +298,7 @@ vLLM uses **Silero VAD** to check for speech. To upgrade, run `venv-vllm/bin/pyt
 - **Diarization** uses Silero to locate speech. The service merges adjacent spans when one continuous energy interval covers a brief pause. When the speakers differ, the service keeps the midpoint of the low-energy interval if it falls inside the speech gap. Otherwise it splits at the midpoint of the speech gap. Words are aligned within each chunk and reported relative to the start of the recording. Clear speaker changes within a sentence trigger a split at a word boundary. Without word timing, segment times cover the input chunks and may include silence. Untimed segments spanning multiple speakers have no label and trigger a `diarize` warning. Disabling both options yields one segment.
 - **Punctuation** comes from Qwen3-ASR. It may be absent on individual chunks. `with_punc=false` preserves existing punctuation and adds `with_punc` to `warnings` for speech.
 - **Word timestamps**: `--vllm-enable-align` (on by default) via ForcedAligner, same as standard; `--no-vllm-align` disables it to save VRAM.
-  - ⚠️ **Long-audio alignment OOM**: the aligner is a standalone transformers model in the main process and its VRAM is **not counted in `gpu_memory_utilization`** (which only bounds the vLLM EngineCore subprocess). `transcribe` chunks internally at ≤180s, but by default (`max_inference_batch_size=-1`) it feeds **all** of a file's chunks into the aligner forward at once — long audio (e.g. 30 min ≈ 10 chunks) stacks activations and hits `CUDA out of memory` (short audio is a single chunk and is unaffected). Remedies (recommended order): ① **`--vllm-infer-batch-size`** (now defaults to `4`) aligns batch-by-batch, peak VRAM drops linearly with batch size, stays on GPU and is fastest — drop to `1` if long audio still OOMs; ② `--vllm-align-device cpu` to run the aligner on CPU (no GPU contention, slower but safe); ③ lower `--gpu-memory-utilization` to leave more GPU headroom; ④ `--no-vllm-align` to drop word timestamps.
+  - **GPU memory.** `--gpu-memory-utilization` controls the vLLM engine. The aligner in the main process needs separate memory. With word timestamps enabled, the service caps each chunk at 180 seconds. The model batch limit (`--vllm-infer-batch-size`) defaults to 4. If memory runs low, reduce `vllm_offline_chunk_sec` or move the aligner to the CPU with `--vllm-align-device cpu`.
 - **Long recordings** and speaker turns exceeding `vllm_offline_chunk_sec` (default 180 seconds) are split at low-energy boundaries. The chunks preserve all samples but may change recognition context. Progress updates per chunk and cancellation takes effect between chunks.
 - **Speaker diarization/ID**: with `--enable-speaker` (plus `--enable-speaker-db` for the voiceprint DB), offline `segments[].speaker` / `speaker_name` / `speakers` match standard. CAM++ extracts voiceprints on the CPU. If speech is too brief to yield any speaker windows, the service keeps the transcript, reports a `diarize` warning, and skips enrollment. When disabled, `diarize`/`identify_speakers` are recorded in `warnings`. Requires extra deps `scipy`/`scikit-learn`/`modelscope` (or a pre-mounted CAM++ model dir); see [requirements-vllm.txt](../asr-service/requirements-vllm.txt). Realtime streaming still has no speaker labels.
 > For high-fidelity with FSMN segmentation / CT-Transformer punctuation / realtime speakers, use `standard` mode.

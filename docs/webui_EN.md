@@ -61,6 +61,8 @@ Tap **Settings** to adjust the next job. In the transcript, use **Filter** to na
 
 Check `word_timestamps` in [capabilities](api/v2/basics_EN.md#capabilities) for files or `stream.word_timestamps` for realtime. Check the request options, `warnings` and each segment’s `words`. Even with alignment available, individual segments may lack word times. You can still seek by sentence and export subtitles. Edited sentences use segment timing.
 
+A word can be present but have identical start and end times. It remains visible in the transcript. Use the sentence to play that part of the recording.
+
 ## Why does text appear after a pause
 
 Use **Session settings** to adjust noise filtering, segmentation and speaker options when available. Settings lock at the start of each session. File and session options apply to that request or session only. The WebUI cannot switch the loaded model.

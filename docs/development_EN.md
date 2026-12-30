@@ -2,7 +2,7 @@
 
 [中文](development.md) | **English**
 
-For contributors: dev environment, testing, end-to-end smoke, key code conventions. For architecture and pipeline see [Architecture](architecture_EN.md); for the full parameter table see [Configuration](configuration_EN.md).
+Start with [Contributing](../CONTRIBUTING.md#english) for AI-assisted work, test data and PR evidence. This guide covers the development environment, tests and release process. See [Architecture](architecture_EN.md) and [Configuration](configuration_EN.md) for the request flow and settings.
 
 ## Call the offline pipeline from Python
 
@@ -82,7 +82,7 @@ See the [architecture guide](architecture_EN.md) to choose an entry point and [A
 
 ## 1. Dev environment
 
-- **Python 3.12** (strict, matching `setup.ps1`/`setup.bat`).
+- Use **Python 3.12** for the development environment below. The Linux and Windows installers check for 3.12. See [deployment](deployment_EN.md#system-requirements) for the macOS installer.
 - Recommended virtualenv:
 
 ```bash
@@ -126,6 +126,17 @@ venv/bin/python -m pytest tests/unit/api/test_compat_openai.py::test_json_defaul
 
 > Tests go through `TestClient` (direct ASGI), not the real uvicorn HTTP/WS stack — so green unit tests don't guarantee real sockets work (see the proxy gotcha in §6). Validate the real path with the E2E in §4.
 
+### Fixed corpus regression
+
+Run **Quick** for daily checks and **Benchmark** before release. The [contribution guide](../CONTRIBUTING.md#run-and-compare) covers the data, cache, prerequisites and comparison reports. Retain the [engineering regression](baselines/README.md#当前分支回归) for interface parity and fault injection. Run these commands from the repository root.
+
+```bash
+asr-service/venv/bin/python -B -m unittest discover -s docs/baselines/corpus -v
+asr-service/venv/bin/python docs/baselines/corpus/run.py quick --prepare-only
+```
+
+Preparation only validates the inputs. For inference, use [the standard GPU wrapper or a running v2 service](baselines/README.md#固定语料回归). Compare each backend against its own passing baseline. Check `warnings` and skipped cases even when the command succeeds.
+
 ## 4. End-to-end smoke (E2E)
 
 `scripts/e2e/` provides an isolated-venv one-shot smoke that drives a running service with real clients, validating `/compat/*` against upstream SDK/protocol contracts (the "actual SDK fields/encoding, WS handshake" that unit mocks can't cover).
@@ -156,7 +167,7 @@ All startup params are defined **once** in `ARG_SPECS` (`app/utils/arg_schema.py
 
 ### 5.2 Documentation
 
-- Public docs live under `docs/`, **bilingual**: Chinese base name + English `_EN` suffix.
+- Pair public pages in `docs/` with an English `_EN.md` file. Keep `CONTRIBUTING.md` at the repository root in one file, English first and Chinese second.
 - Help scans both READMEs and Markdown directly under `docs`, `docs/api`, `docs/api/v2` and `docs/api/compat`. Set navigation order and short titles in `_NAV_ORDER` and `_NAV_TITLES` in `app/web/docs_site.py`. Include bundled media in `docker/Dockerfile.web`.
 - The home page reads the agent prompt from the localized README and the full skill from `skills/qwen3-asr-service/SKILL.md` at the repository root. Keep the URL and prompt in separate `text` code blocks.
 
@@ -181,14 +192,16 @@ Realtime compat reuses the shared skeleton `app/api/compat/ws_bridge.py` (`run_c
 
 ## 6. Running the service locally
 
+Set `ASR_API_KEY` to a temporary test key in your shell before starting the server.
+
 ```bash
 cd asr-service
-venv/bin/python -m app.main --web --enable-stream \
-  --enable-openai-api --enable-dashscope-api --compat-fetch-allow-private --api-key sk-xxx
+venv/bin/python -m app.main --host 127.0.0.1 --web --enable-stream \
+  --enable-openai-api --enable-dashscope-api --api-key "$ASR_API_KEY"
 ```
 
 - `--web` mounts `/web-ui`, `/web-ui/stream`, `/web-ui/speakers` and `/web-ui/docs`.
-- Compat realtime WS needs `--enable-stream` in standard mode (under vLLM mode `--serve-mode vllm` it auto-mounts with the compat switches, no `--enable-stream`); DashScope offline needs `--compat-fetch-allow-private` (allow downloading local audio URLs).
+- For compatibility WebSockets, enable streaming in standard mode. vLLM mounts them with the compatibility switches. Use `--compat-fetch-allow-private` only for isolated tests where DashScope must fetch a file from a private address.
 
 > ⚠️ **HTTP proxy gotcha**: if the environment sets `http_proxy`/`all_proxy`, clients reaching `127.0.0.1` get intercepted by the proxy (shows up as 503 / WebSocket handshake failure). When connecting to a local service, bypass it: `export NO_PROXY=127.0.0.1,localhost` (the E2E tool does this automatically).
 
