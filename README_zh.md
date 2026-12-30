@@ -10,73 +10,103 @@
 
 **中文** | [English](README.md)
 
-基于 Qwen3-ASR 的简单、快速、高效语音识别 API 服务。开箱即用，离线长音频与实时流式转写一体，支持说话人分离 / 声纹库识别，并提供多功能、美观实用的 Web UI。Linux / macOS / Windows 多平台兼容，支持 Docker 容器部署，支持 GPU（CUDA）和 CPU（OpenVINO INT8）双模式推理。
+把采访、会议和长录音转成带时间的文字与字幕。可以在浏览器里按说话人筛选、回听和校对，也可以用 HTTP、WebSocket 或 Python 接入自己的应用。服务支持本机 CPU、NVIDIA GPU 和独立部署的识别模型。
 
-## 特性
+[快速开始](#快速开始) · [交给 AI Agent](#交给-ai-agent) · [界面预览](#预览) · [架构图解](docs/architecture.md) · [API v2](docs/api/v2.md) · [文档导航](#文档导航)
 
-- ⚡ **启动快、转写快** - 服务启动迅速；长音频转写耗时远低于音频时长，GPU 模式尤为显著，CPU 模式经 OpenVINO INT8 量化同样高效
-- **实时转写** - WebSocket 流式端点，麦克风/推流音频逐句返回结果
-- **vLLM 原生流式引擎** *（v2.1.0 新增，可选）* - 独立的纯 GPU 运行模式（`--serve-mode vllm`），句内实时 partial→final 增量解码 + 长音频逐块转写，详见 [vLLM 与 standard 差异](docs/vllm-vs-standard.md)
-- **说话人分离** - 离线/实时转写标注匿名说话人标签 A/B/C…（CAM++ 声纹模型，CPU 推理）
-- **声纹库识别** - 登记说话人后转写直接显示真名；未知说话人自动登记占位名，Web 管理页一键改名（speakers.db，强制鉴权）
-- **实时声纹登记 / speaker_id 回传** *（v2.4.0 新增）* - 按请求开关 `return_speaker_id`：离线 `segments[].speaker_id`、实时 `final.speaker_id` 回传声纹库 UUID，供客户端跨会话记忆同一声纹；实时支持经 WebSocket `enroll` 消息登记当前说话人（`enroll.ack` 回 UUID），服务端 `stream_speaker_auto_enroll` 可选自动登记（默认关）
-- **音频标注** *（v2.3.0 新增，可选）* - 通用音频事件标注（AudioSet 全类，PANNs 527 类 / YAMNet 521 类）+ 派生场景（静音/说话/唱歌/音乐/其他）：离线结果加 `audio_events` 与每段 `scene`，实时流推 `scene` 消息，另有只打标不转写的 `POST /v2/audio/tag`。可开关、双引擎、场景映射可配置。`--enable-audio-tagging` 启用。（YAMNet 为非推荐的轻量备选：精度低于 PANNs，需额外安装可选依赖（`pip install -r requirements-yamnet.txt`），且 vLLM 模式不可用。）
-- **远场过滤 / 参数可调** - 实时段级能量/SNR 门控减少远场与环境音误触发；说话人、断句、输出等参数支持按请求/会话动态覆盖
-- **OpenAI / DashScope 兼容接口** - 改 base_url 即对接 OpenAI / 阿里云 DashScope 生态（离线 + 实时），无需改动业务代码
-- **异步任务 + 持久化** - 提交后轮询结果，任务结果跨重启可查（tasks.db）
-- **Web UI** - 预览示例稿、批量转写、按句回听、校对和导出字幕，支持实时转写、声纹管理与离线帮助。可随服务启动或独立部署
-- **灵活配置** - YAML 配置文件 / 命令行参数 / 环境变量四层优先级
-- **开箱即用** - 一键安装部署，自动下载模型，首次启动自动生成配置文件
-- **长语音支持** - 1s ~ 4 小时音频文件，自动 VAD 切片处理
-- **多格式支持** - WAV / MP3 / FLAC / M4A / AAC / OGG 等
-- **时间戳支持** - 句子级 / 单词级时间戳（GPU 模式）
-- **准确分句** *（v2.2.0 新增）* - 按标点 + 停顿 + 说话人切换重组句子，与处理切块时长解耦（不再按固定时长拦腰切句）
-- **自动标点** - 集成 CT-Transformer 标点恢复模型
-- **API 认证** - 可选的 Bearer Token 认证
-- **交互式管理** - CLI 管理脚本，支持 Docker / venv 双模式一键管理
+![文件转写工作台，左侧导入或试听合成示例，右侧选择用途、语种和分段时长](docs/images/start.webp)
 
 ## 快速开始
 
-> 依赖：Python 3.10+、ffmpeg；GPU 模式需 NVIDIA GPU + CUDA 12.1+（详见[部署指南](docs/deployment.md)）。
+已有服务时，直接打开管理员提供的 `/web-ui`。点**查看示例稿**可练习回听、编辑和导出，无需上传录音。点**用示例测试服务**并确认才会创建一条共享任务。
 
-**推荐**：在仓库根目录运行交互式管理脚本（Docker / venv 统一入口，向导式安装与启停）：
+### 安装一体服务
 
-```bash
-bash manage.sh          # Linux / macOS；Windows 用 PowerShell 运行 .\manage.ps1
-```
+在仓库根目录运行 `bash manage.sh`（Linux / macOS）或 `.\manage.ps1`（Windows PowerShell），按向导选择 Docker 或 Python 虚拟环境。具体环境要求和手动安装见[部署指南](docs/deployment.md)。已有 v1 环境升级时请先更新依赖，保留原有配置和数据。
 
-> 也可手动分步执行（进入应用目录）：
-> ```bash
-> cd asr-service
-> bash setup.sh        # 初始化环境
-> bash start.sh        # 启动服务（自动检测设备、下载模型、生成 config.yaml）
-> ```
+也可以从当前源码构建 CPU 镜像。以下命令需要 Docker，无需显卡。首次启动会下载所需模型，模型和任务数据分别保存在命名卷中。
 
 ```bash
-# 验证
-curl http://127.0.0.1:8765/v2/health
+docker build -f docker/Dockerfile.cpu -t qwen3-asr:local-cpu .
+docker run -d --name qwen-asr -p 127.0.0.1:8765:8765 \
+  -v qwen-models:/app/models -v qwen-data:/app/data \
+  qwen3-asr:local-cpu --no-config --web --enable-stream --enable-task-store --model-size 0.6b
+docker logs --tail 30 qwen-asr
 ```
 
-> ⚠️ **从 v1 升级**：若此前已安装过 v1 的虚拟环境，v2 新增了依赖（说话人分离、声纹库、文档中心等），需更新依赖后再启动。重新执行 `bash setup.sh`，提示是否重建 venv 时选 `N` 保留原环境即可——脚本仍会安装/更新 `requirements.txt` 中的新依赖。
-
-浏览器打开 `http://127.0.0.1:8765/web-ui`，点击**查看示例稿**即可练习回听和校对，不会提交任务。要测试实际识别，选**用示例测试服务**并确认，或上传自己的录音。已有 ASR 服务时可[独立部署网页](docs/webui.md#独立网页)，仅需 API 时启动加 `--no-web`。
-
-Docker 方式：
+在宿主机上检查就绪状态和实际功能。等 `status` 为 `ready` 后，打开 `http://127.0.0.1:8765/web-ui`。
 
 ```bash
-docker run -d --gpus all -p 8765:8765 \
-  -v ./asr-service/models:/app/models \
-  --name qwen3-asr-service \
-  lancelrq/qwen3-asr-service:latest --web
+curl -fsS http://127.0.0.1:8765/v2/health
+curl -fsS http://127.0.0.1:8765/v2/capabilities
 ```
 
-> Windows 部署、CPU/ARM64 模式、docker-compose、局域网访问、API 认证等：见 [部署指南](docs/deployment.md)。
+[Docker 部署](docs/deployment.md#docker-部署)提供已发布镜像、GPU、vLLM、CPU 网关和 Compose 说明。`latest` 系列跟随镜像发布，体验当前分支改动请从源码构建。只需 API 时用 `--no-web`，已有 ASR 时可[单独安装网页](docs/webui.md#独立网页)。
+
+### 第一次调用 API
+
+在仓库根目录提交附带的英文合成对话。下面使用新建的回环服务。启用鉴权后，为业务请求添加 `-H "Authorization: Bearer $ASR_API_KEY"`。服务使用 remote 模式时，音频片段会发往配置的上游。
+
+```bash
+curl -fsS http://127.0.0.1:8765/v2/asr/sync \
+  -F file=@asr-service/app/web/assets/example/review.wav -F language=en
+```
+
+同步响应直接读取 `full_text` 和 `segments`。若有 `warnings`，按段检查词时间和说话人。长录音用任务接口，保存任务号后续查，避免重复提交。
+
+| 我想做什么 | 入口 | 结果 |
+| --- | --- | --- |
+| 立即拿到短录音的文字 | [`POST /v2/asr/sync`](docs/api/v2/transcription.md#同步转写) | 直接返回正文，无历史记录，离线名额忙时返回 503 |
+| 后台转写、查看进度 | [`POST /v2/asr`](docs/api/v2/transcription.md#提交-asr-任务) | 用 `task_id` 查询 [`GET /v2/tasks/{task_id}`](docs/api/v2/tasks.md)，完成后读取 `result` |
+| 边说边看 | [`WS /v2/asr/stream`](docs/api/v2/transcription.md#实时转写) | 根据后端返回临时文字或整句定稿 |
+| 在 Python 进程中加载引擎 | [`open_offline()`](docs/development.md#在-python-中调用离线流程) | `transcribe()` 直调或 `submit()` 排队，适合复用一个实例 |
+
+## 交给 AI Agent
+
+复制下面一段给能读取仓库和执行命令的 Agent。指定要安装的机器，也可以直接给出已有服务的根地址。
+
+```text
+请使用 https://github.com/LanceLRQ/qwen3-asr-service 的 skills/qwen3-asr-service/SKILL.md。
+优先读取当前工作副本。没有副本时使用仓库的 main，若尚未包含此文件则查找 integration/asr-webui。
+在我指定的目标机上操作，未指定时先问我。已有服务只需接入。
+先检查已有服务和硬件。若尚未安装，请安装适合这台机器的版本，开启网页和实时转写，仅监听回环地址。
+用项目的 review.wav 验证转写，给我访问地址、实际可用功能和启停命令。保留已有数据，不展示密钥。
+```
+
+可直接[打开完整 Skill](skills/qwen3-asr-service/SKILL.md) 复制内容。要长期使用，复制 `skills/qwen3-asr-service/` 到 Agent 的技能目录。以 Codex 为例，在仓库根目录执行以下命令，已有同名文件会保留。
+
+```bash
+dest="${CODEX_HOME:-$HOME/.codex}/skills/qwen3-asr-service"
+mkdir -p "$dest"
+[ -e "$dest/SKILL.md" ] || cp -n skills/qwen3-asr-service/SKILL.md "$dest/SKILL.md"
+```
+
+接入已有服务时可直接说「用 `$qwen3-asr-service` 连接我提供的 `ASR_URL`，把 `meeting.wav` 转成 TXT 和 SRT，检查说话人和词时间，保留任务号。只调用现有服务。」密钥通过受信任的运行环境提供。
+
+## 特性
+
+| 需求 | 建议选择 |
+| --- | --- |
+| 本机文件识别 | `standard` 在 CPU 用 OpenVINO，在 CUDA 上用 Transformers。可处理 WAV、MP3、FLAC、M4A 等，按人声切片，再结合停顿、标点和换人位置分句 |
+| 句中增量 | [本地 vLLM](docs/vllm-vs-standard.md) 或配置了独立流式上游的 remote。需要实时词时间或说话人时选具备相应能力的 standard |
+| 识别模型单独部署 | [remote 网关](docs/architecture.md#模型跑在哪里)保留本地切片、可选对齐和分人，将语音块交给上游识别 |
+| 区分说话人 | `--enable-speaker` 生成匿名标签。识别已登记身份还需要[声纹库](docs/api/v2/speakers.md)、鉴权和匹配请求，授权后可回传 `speaker_id` |
+| 识别环境声音 | 可选 PANNs 或 YAMNet 标注事件和场景。只需事件时用 [`POST /v2/audio/tag`](docs/api/v2/transcription.md#音频标注) |
+| 复用现有客户端 | 可分别启用 [OpenAI 和 DashScope 兼容接口](docs/api/compat.md)，支持文件和实时转写。先核对协议、支持的字段和能力 |
+
+模型和设备在启动时确定。网页可调整本次文件或会话的参数。要了解请求从哪里进入、哪些组件参与、结果为什么有时缺少时间戳，见[项目架构图解](docs/architecture.md)。
 
 ## 预览
 
-| 离线转写 | 实时转写 |
-| :---: | :---: |
-| ![离线转写](docs/images/offline.webp) | ![实时转写](docs/images/online.webp) |
+**文件校对**　时间轴、说话人筛选和导出。图中为随包参考稿，用于体验编辑功能。
+
+![示例稿按 A、B、A 排列，时间轴与稿件详情并排显示](docs/images/offline.webp)
+
+**实时转写**　将同一份合成对话连续播放两遍模拟推流。图中为服务实际返回的定稿、场景得分和词数。匿名说话人标签由模型判断，可能与参考稿不同。
+
+![实时转写工作区展示推流进度、分项得分和会话设置](docs/images/online.webp)
+
+[查看手机界面与操作说明](docs/webui.md#手机上的操作) · [示例录音来源和许可](asr-service/app/web/assets/example/README.md)
 
 ## 文档导航
 
@@ -89,14 +119,15 @@ docker run -d --gpus all -p 8765:8765 \
 | [vLLM 与 standard 差异](docs/vllm-vs-standard.md) | vLLM 引擎相对默认 standard 模式的功能差异（选型与升级参考） |
 | [API 文档 v2（默认）](docs/api/v2.md) | 离线批处理、健康检查 / 能力查询、实时转写 WebSocket 协议 |
 | [API 文档 v1（兼容）](docs/api/v1.md) | 旧客户端兼容说明与版本演进约定 |
-| [兼容接口](docs/api/compat.md) | OpenAI / 阿里云 DashScope drop-in 兼容（离线 + 实时），改 base_url 即接入 |
-| [架构说明](docs/architecture.md) | 项目结构、处理流程、关键设计 |
+| [兼容接口](docs/api/compat.md) | OpenAI、DashScope 文件接口与实时协议的支持范围和差异 |
+| [架构说明](docs/architecture.md) | 从请求到模型的三张图、能力来源、分句和代码地图 |
 | [开发指南](docs/development.md) | 开发环境、测试、端到端冒烟、单一 schema / 文档 / 兼容层扩展约定 |
+| [Agent Skill](skills/qwen3-asr-service/SKILL.md) | 安装、配置、验证、转写、导出和排错 |
 | [第三方声明](THIRD_PARTY_NOTICES.md) | 内置模型与依赖的许可与署名声明 |
 
 ---
 
-如果这个项目对你有帮助，欢迎给 [GitHub 仓库](https://github.com/LanceLRQ/qwen3-asr-service) 和 [Docker Hub](https://hub.docker.com/r/lancelrq/qwen3-asr-service) 点个 ⭐，你的支持是项目持续更新的动力！
+如果这个项目对你有帮助，欢迎给 [GitHub 仓库](https://github.com/LanceLRQ/qwen3-asr-service) 和 [Docker Hub](https://hub.docker.com/r/lancelrq/qwen3-asr-service) 点个星，你的支持是项目持续更新的动力！
 
 ## Star History
 

@@ -12,7 +12,7 @@ COPY docs/*.md /docs/
 COPY docs/api/*.md /docs/api/
 COPY docs/api/v2/*.md /docs/api/v2/
 COPY docs/api/compat/*.md /docs/api/compat/
-COPY docs/images/offline.webp docs/images/online.webp /docs/images/
+COPY docs/images/*.webp docs/images/*.svg /docs/images/
 
 EXPOSE 8766
 ENTRYPOINT ["python", "-m", "uvicorn", "app.web.standalone:create_app", "--factory", "--host", "0.0.0.0", "--port", "8766"]

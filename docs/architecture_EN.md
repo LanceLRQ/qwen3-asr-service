@@ -1,131 +1,106 @@
-# Qwen3-ASR Service Architecture
+# Qwen3-ASR Service architecture
 
-[中文](architecture.md) | **English**
+[中文](architecture.md) | **English** · [Deployment](deployment_EN.md) · [API v2](api/v2_EN.md) · [Web UI](webui_EN.md)
+
+Follow a meeting recording from the browser to the transcript. The server accepts a file, schedules work, finds speech, transcribes it and places words and speakers on a timeline. **The entry point determines how you receive the result. The serving mode determines where recognition runs. The loaded components determine what extra information is available.**
 
 ## How an integration reaches the model
 
-The standard and vLLM modes load Qwen3-ASR locally. Standard uses Transformers on GPU or OpenVINO on CPU. The vLLM mode loads its own CUDA engine. OpenAI and DashScope compatibility expose inbound APIs. Each protocol has its own enable switch. The Web UI is optional (`--web` / `--no-web`).
+![Direct and queued calls share one offline inference slot. WebSocket connections have separate session state.](images/architecture-en.svg)
 
-The HTTP service and [Python entry point](development_EN.md#call-the-offline-pipeline-from-python) share offline engine setup and request validation. Standard and remote use `ASRPipeline.run`. Local vLLM uses `run_vllm_offline`. Each set of engines handles one offline inference at a time.
+### Four ways to submit the same file
 
-- `POST /v2/asr/sync` and `service.transcribe` return the transcription directly without creating a task. A busy slot returns HTTP 503 or raises `OfflineBusy`, respectively.
-- `POST /v2/asr` and `service.submit` queue a task. Its `result` has the same structure after completion. OpenAI-compatible synchronous transcription still submits a task, waits and converts the result to OpenAI format.
+| Use case | Call | Read the result | When busy |
+| --- | --- | --- | --- |
+| Short recording, caller can wait | `POST /v2/asr/sync` | HTTP 200 body with `full_text` and `segments` | 503 if the slot is taken, 504 if the wait times out |
+| Longer recording, progress or cancellation | `POST /v2/asr` | Save `task_id`, poll `GET /v2/tasks/{task_id}` and read `result` on completion | Bounded queue |
+| Direct processing inside Python | `service.transcribe(path)` | Dictionary with the synchronous response structure | Raises `OfflineBusy` |
+| Python task management | `service.submit(path)` | `service.tasks.wait_done(id, timeout=30)` returns `None` if still waiting | Queue in that instance |
 
-Python callers own their input files. The service cleans up HTTP uploads. A timeout or disconnect requests cooperative cancellation. The slot and uploaded file are released only after in-flight inference exits.
+[Native HTTP](api/v2/transcription_EN.md) and [Python](development_EN.md#call-the-offline-pipeline-from-python) share request validation and engine assembly. `open_offline()` loads engines in the calling process. Reuse the instance for multiple files. Direct Python calls need no task thread or task database. To use an existing server, use an HTTP client.
 
-Remote mode sends each VAD chunk to the HTTP transcription service. It accepts plain text, the Qwen language prefix and verified word times in chunk-relative seconds. `--remote-word-timestamps` requests word times from a compatible upstream. `--remote-enable-align` adds local alignment for missing or invalid chunks. Standard and remote share the whole-utterance VAD path. Remote incremental decoding requires a separate `--remote-stream-url` service. Local vLLM uses its native decoder. See [capabilities by mode](api/v2/basics_EN.md#choosing-capabilities-by-mode).
+**One offline slot per set of engines.** Direct calls try to acquire the slot immediately. A queued worker can wait. Cancellation, timeout or disconnect asks the pipeline to skip subsequent work. In-flight inference must exit before the slot is released. The service cleans up uploaded copies. Python callers own their input files and must keep them until processing ends.
 
-## Project Structure
+### Where the Web UI and compatible protocols fit
 
-```
-asr-service/
-├── app/
-│   ├── main.py                    # Service entry (argument parsing + serve-mode assembly)
-│   ├── offline.py                 # Python offline entry point and task lifecycle
-│   ├── config.py                  # Global configuration
-│   ├── api/
-│   │   ├── routes.py              # Offline batch routes (v1/v2 factory)
-│   │   ├── common_routes.py       # health / capabilities shared routes
-│   │   ├── ws_routes.py           # Real-time transcription WebSocket endpoint
-│   │   ├── speaker_routes.py      # Voiceprint DB management/recognition (/v2/speakers*)
-│   │   ├── schemas.py             # Request/response data models
-│   │   ├── ws_schemas.py          # Real-time envelope message models
-│   │   └── compat/                # OpenAI / DashScope compat layer (/compat/*, see Dev Guide)
-│   │       ├── openai_routes.py / openai_ws_routes.py        # OpenAI offline + realtime
-│   │       ├── dashscope_routes.py / dashscope_ws_routes.py  # DashScope offline + realtime
-│   │       ├── ws_bridge.py       # Shared realtime-WS skeleton (adapter-driven translation)
-│   │       └── mappers.py / errors.py / fetch.py / schemas.py # mapping / error envelopes / SSRF download / models
-│   ├── engines/
-│   │   ├── qwen_asr_engine.py     # Qwen3-ASR recognition engine (GPU)
-│   │   ├── openvino_asr_engine.py # OpenVINO ASR engine (CPU)
-│   │   ├── processor_numpy.py     # Pure NumPy Mel extraction + BPE decoding
-│   │   ├── remote_asr_engine.py   # Remote HTTP language and word-time conversion
-│   │   ├── vad_engine.py          # FSMN-VAD voice activity detection engine
-│   │   ├── streaming_vad_engine.py # Per-session VAD state and millisecond events
-│   │   └── punc_engine.py         # CT-Transformer punctuation engine
-│   ├── pipeline/
-│   │   ├── asr_pipeline.py        # ASR pipeline orchestration
-│   │   ├── offline_auxiliary.py   # Offline speaker labels and missing-output checks
-│   │   └── audio_preprocessor.py  # ffmpeg format conversion
-│   ├── runtime/
-│   │   ├── device.py              # Device detection and selection
-│   │   ├── capabilities.py        # Feature sources and per-mode controls
-│   │   ├── assembly.py            # Shared offline engine setup for HTTP and Python
-│   │   ├── offline.py             # Shared inference slot for direct calls and tasks
-│   │   ├── task_manager.py        # Task queue management
-│   │   ├── task_store.py          # Offline task persistence (tasks.db)
-│   │   └── stream_session.py      # Real-time session (online VAD segmentation)
-│   ├── web/
-│   │   ├── views.py               # Web UI routes (pages + docs center)
-│   │   ├── page.py                # Page loading
-│   │   ├── docs_site.py           # Docs center (server-side Markdown rendering)
-│   │   ├── docs_template.html     # Docs center page template
-│   │   ├── index.html             # Offline transcription demo page (Vue 3 + Naive UI)
-│   │   ├── stream.html            # Real-time transcription test page (Vue 3 + Naive UI)
-│   │   └── assets/                # Frontend static assets (vendored Vue/Naive UI UMD + page JS + AudioWorklet)
-│   └── utils/
-│       ├── logger.py              # Logging configuration
-│       ├── arg_schema.py          # Single startup-parameter schema (argparse/config file)
-│       ├── config_file.py         # config.yaml discovery/bootstrap/validation/merge
-│       ├── model_manager.py       # Model download management
-│       └── openvino_model_downloader.py  # OpenVINO model download
-├── models/                        # Model storage (auto-downloaded, not committed)
-├── data/                          # Task persistence database (tasks.db, not committed)
-├── cache/                         # Runtime cache (uploads, audio segments)
-├── logs/                          # Log files
-├── scripts/                       # Dev/research scripts
-│   └── e2e/                       # Compat-API end-to-end smoke (isolated venv, one-shot run.sh)
-├── setup.sh / setup.ps1           # Environment initialization
-├── start.sh / start.ps1           # Service startup
-├── config.example.yaml            # Config template (auto-copied to config.yaml on first run)
-└── requirements.txt               # Dependencies
+- **Web UI** submits files sequentially and polls tasks. The task queue shows records visible to the current credentials. Live transcription connects to `/v2/asr/stream`. Both use the public v2 interface.
+- **OpenAI** file transcription queues a task, waits and converts the result. Even SSE starts after transcription. For realtime, consume deltas as provisional text and use the completed transcript as authoritative.
+- **DashScope** file recognition accepts URLs, downloads each recording and submits child tasks. Use the compatible task ID for status and result URLs. Paraformer and Qwen have separate realtime message formats.
+- **Older clients** can keep using [v1 task routes](api/v1_EN.md). Native synchronous transcription is exclusive to v2. Each [compatibility adapter](api/compat_EN.md) has its own switch, identifiers and response contract.
 
-# Project root
-├── manage.sh / manage.ps1                # Interactive management script (Compose / venv / start service)
-├── docker/                         # Docker assets directory (centralized, keeps root clean)
-│   ├── Dockerfile / Dockerfile.cpu     # GPU / CPU image build
-│   ├── docker-compose.yml / *.cpu.yml  # Docker Compose orchestration
-│   ├── build.sh                        # Image build script
-│   └── DOCKERHUB.md                    # Docker Hub page copy
-└── .dockerignore                   # Build-context filter (must sit at root with the context)
-```
+## Where recognition runs
 
-## Processing Pipeline
+| Startup mode | Main model | File pipeline | Choose it for |
+| --- | --- | --- | --- |
+| `standard` + CUDA | Local Transformers | `ASRPipeline.run` | GPU inference, whole utterances or word timings |
+| `standard` + CPU | Local OpenVINO | `ASRPipeline.run` | CPU hosts that need sentence timings |
+| `vllm` | Local vLLM on CUDA | `run_vllm_offline` | Incremental live text or an isolated vLLM runtime |
+| `remote` | Independent HTTP service | `ASRPipeline.run` | Local segmentation and post-processing with recognition in another process or host |
 
-**GPU mode:**
+Choose `--serve-mode` at startup. Model, device and upstream addresses belong to the service process. Individual requests can select language, segmentation and available features. Switching the main model requires a restart or routing to another instance. A standalone UI can be upgraded independently.
 
-```
-Audio File → ffmpeg convert (16kHz WAV) → VAD segmentation → Segment merge → ASR recognition → [Punctuation] → Output
-                                          (FSMN-VAD)         (≤5s)          (Qwen3-ASR)       (CT-Transformer)
-                                                                                ↓
-                                                                     [Optional] Alignment (ForcedAligner)
-```
+![A CPU gateway receives a file, checks the upstream model ID, sends WAV chunks and processes the returned text locally.](images/gateway-en.svg)
 
-**CPU mode (OpenVINO):**
+**Check the direction of each HTTP call.** `--enable-openai-api` accepts OpenAI-compatible clients. `--serve-mode remote` sends audio to an upstream recognizer. At startup the gateway calls `GET /models` under `remote_base_url` (typically ending in `/v1`) and checks `remote_model`. It then uploads WAV chunks to `POST /audio/transcriptions`. A chat-only endpoint cannot serve this workflow.
 
-```
-Audio File → ffmpeg convert (16kHz WAV) → VAD segmentation → Segment merge → ASR recognition → [Punctuation] → Output
-                                          (FSMN-VAD          (≤5s)          (OpenVINO          (CT-Transformer
-                                           ONNX)                              INT8)               ONNX)
-                                                                ↓
-                                              NumPy Mel extraction → audio_encoder
-                                                                   → thinker_embeddings
-                                                                   → decoder autoregressive decoding
-                                                                   → BPE decode
-```
+The gateway still needs FFmpeg and local FSMN speech detection weights. Load alignment, speaker and punctuation models as needed. `ASR_API_KEY` authenticates callers to the gateway. `ASR_REMOTE_API_KEY` authenticates the gateway to the file backend. Confirm the recordings may go to that upstream. See [CPU gateway setup](deployment_EN.md#cpu-gateway-with-an-independent-file-transcription-server).
 
-**Real-time transcription (`WS /v2/asr/stream`):**
+## Processing pipeline
 
-```
-Client audio frames (PCM16) → online VAD chunking (200ms) → speech segmentation → in-memory offline decoding (shared ASR engine) → per-sentence final results
-                                                            (silence-based splits / 12s long-sentence fallback)
-```
+### Why model chunks and subtitle lines differ
 
-Offline and real-time share the same model engines (VAD/ASR/punctuation); the real-time side is isolated from offline contention via session-level buffering and admission control (session count / decoding concurrency caps).
+1. **Normalize audio.** FFmpeg converts the file to mono 16 kHz audio. Standard and remote use FSMN to find speech and merge spans into bounded chunks. Local vLLM checks for speech with Silero and also uses energy detection for speaker spans when diarization is enabled.
+2. **Recognize chunks.** Each engine normalizes its output into `ASRResult` with text, optional language, chunk ID and word times relative to the chunk start. The remote engine converts upstream text and timing formats.
+3. **Fill gaps.** Keep existing punctuation. Restore it only where needed. Check word order, text coverage and timing bounds per chunk. For remote recognition, `--remote-word-timestamps` requests upstream timings and `--remote-enable-align` fills missing or invalid chunks locally. The switches are independent.
+4. **Restore the recording timeline.** A word 1.2 seconds into a chunk that begins at 38 seconds starts at 39.2 seconds in the transcript. Punctuation, pauses, word boundaries and speaker turns guide sentence breaks. A sentence can span chunks, and a chunk can contain several sentences.
+5. **Label and assemble.** CAM++ embeddings help distinguish anonymous speakers. Matching a name requires the voiceprint library, authentication and an identification request. Sound events can overlap speech. Use `POST /v2/audio/tag` for tagging alone. Inspect actual segment fields and `warnings`.
 
-## Key Design Decisions
+### Did the result include everything requested?
 
-- **Engine pattern**: each model (ASR/VAD/punctuation/alignment) is wrapped in an independent engine; load failures degrade by importance (VAD/ASR failures abort startup, punctuation failure degrades to disabled).
-- **v1/v2 route factories** keep task endpoints under both prefixes and register native synchronous transcription only in v2.
-- **Task queue**: a single worker thread processes serially with a thread pool providing true timeouts; optional write-through persistence ([tasks.db](configuration_EN.md#offline-task-persistence-tasksdb)) — persistence failures never affect task execution.
-- **Configuration chain**: a single startup-parameter schema drives argparse, config.yaml validation and the example file simultaneously, eliminating default-value drift (see the [configuration reference](configuration_EN.md)).
+Read `GET /v2/capabilities` first. Top-level flags describe offline transcription. Check `stream` for live features. Within `features`, `native` describes backend support (`null` means unknown), `auxiliary` names a supporting component and `can_disable` indicates whether a caller can turn the feature off. Then inspect `warnings`, `segments[].words` and `segments[].speaker` in the [result](api/v2/tasks_EN.md#result-structure).
+
+In an [archived CPU gateway experiment](baselines/s7-acceptance/README.md), the upstream returned plain text for a three-line English conversation. Every request specified `with_words=true` and `diarize=true`. The counts apply only to that recording.
+
+| Components loaded on the gateway | Timed words | Speaker sequence | Warnings |
+| --- | ---: | --- | --- |
+| Neither | 0 | None | `with_words`, `diarize` |
+| Aligner only | 18 | None | `diarize` |
+| Diarization only | 0 | A → B → A | `with_words` |
+| Both | 18 | A → B → A | None |
+
+**Silence, missing features and inference failures differ.** Silence can produce an empty successful transcript. Missing timings or speaker labels can leave text intact with warnings. In standard mode, partial chunk failure preserves successful segments and marks failed spans with an `asr` warning in native results. OpenAI file transcription reports an error. Total failure returns 500 for native sync, upstream failure returns 502 and queued jobs enter `failed`.
+
+### When does live text appear?
+
+![Event order for the same speech. A whole-utterance session waits for a final while incremental sessions first revise partial text.](images/stream-en.svg)
+
+The diagram shows order, not elapsed time. After `session.created`, send `start` and audio frames. Replace provisional text with the latest `partial` for that utterance and commit it on `final`. After sending `stop`, keep reading until `session.closed` to receive the last utterance. File timestamps use seconds. Native live utterance boundaries use milliseconds.
+
+| `stream.backend` | Output | Limits |
+| --- | --- | --- |
+| `vad-offline` | `final` after endpoint detection | Standard can include word timings and speaker labels when configured. Remote reuses the file backend without either live feature |
+| `vllm-native` | `partial` and `final` | Local vLLM incremental decoding without live word timings or speaker labels |
+| `remote-qwen-streaming` | `partial` and `final` | Additional `--remote-stream-url`, one session per upstream demo, automatic language detection, no live word timings or speaker labels |
+
+Streaming bypasses the file queue but can share models and hardware with offline work. Check `stream.enabled`, `stream.partial_results` and the session capabilities. Unsupported parameters can trigger `params_ignored`. See the [live protocol](api/v2/transcription_EN.md#real-time-transcription) and [capability matrix](api/v2/basics_EN.md#choosing-capabilities-by-mode).
+
+## Project structure
+
+Start in [asr-service/app](../asr-service/app). These modules can run in a single process.
+
+| Question | Start here | Follow |
+| --- | --- | --- |
+| Which settings won? | [main.py](../asr-service/app/main.py), [utils](../asr-service/app/utils) | `arg_schema.py` defines options, `config_file.py` merges configuration, `validation.py` checks requests |
+| How do Python and HTTP load engines? | [offline.py](../asr-service/app/offline.py), [runtime/assembly.py](../asr-service/app/runtime/assembly.py) | Engine selection, context exit and resource cleanup |
+| Who shapes responses? | [api](../asr-service/app/api) | `routes.py`, `ws_routes.py`, `common_routes.py` and protocol adapters under `compat/` |
+| What manages waiting, cancellation and expiry? | [runtime](../asr-service/app/runtime) | `offline.py` owns admission, `task_manager.py` the queue, `task_store.py` SQLite |
+| How do text, times and speakers come together? | [pipeline](../asr-service/app/pipeline), [engines](../asr-service/app/engines) | `asr_pipeline.py`, `sentence_segmenter.py`, `offline_auxiliary.py` and `asr_result.py`. Also see `runtime/vllm_offline.py` |
+| Where do partials come from? | [Stream sessions](../asr-service/app/runtime) | `stream_session.py`, `vllm_stream_session.py`, `remote_stream_session.py` |
+| How can the UI run independently? | [web](../asr-service/app/web) | `mount.py` registers routes, `standalone.py` runs the web host, `assets/` loads features on demand. Markdown loads on first help access |
+
+## Key design decisions
+
+- **Three UI options.** Bundled mode serves UI and API on the same port. `--no-web` disables the UI. The CPU `--target api` build also removes the web files and docs. A standalone UI uses a same-origin proxy to route `/web-ui` to the web host and `/v2/` to ASR, including WebSocket upgrades. See [deployment and rollback](webui_EN.md#deployment).
+- **Task history and browser edits have different lifetimes.** With persistence enabled, `data/tasks.db` stores results. Unfinished jobs become failed on restart. `/web-ui?task=TASK_ID` reloads the server record. It cannot restore the local playback file or unsaved edits.
+- **Model weights and identity data are separate.** `models/` stores weights. `data/speakers.db` stores voiceprint records. Back up configuration and data before replacing images. Protect the library and any retained enrollment audio. `GET /v2/policy` describes retention and enrollment settings.
+- **Verification scope.** See the [offline example](../asr-service/examples/offline.py), [gateway example](../asr-service/examples/gateway.py) and [regression records](baselines/README.md). Cold starts on the incremental remote backend can delay the first partial beyond the first pause. Test again after a speech warm-up. [Ascend NPU validation](baselines/s7-acceptance/ascend.md) is pending.

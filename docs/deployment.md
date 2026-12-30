@@ -2,27 +2,17 @@
 
 **中文** | [English](deployment_EN.md)
 
-接入独立部署的 Qwen3-ASR HTTP 服务，见[远端离线部署与验证](baselines/s2-remote/README.md)。
+第一次使用可按[一体服务快速开始](../README_zh.md#安装一体服务)运行 CPU 容器，也可以把 [Agent Skill](../skills/qwen3-asr-service/SKILL.md) 交给自己的 Agent。已有服务可以[只部署网页](webui.md#独立网页)或直接调用 [HTTP API](api/v2.md)。
 
-远端整句实时可复用同一配置，在服务启动命令后加 `--enable-stream`，按客户端需要添加 `--enable-openai-api` 或 `--enable-dashscope-api`。本地 VAD 切出语音段后，上游逐段转写。客户端在结束时发送协议规定的结束信号以接收尾句。
+## 三种运行模式
 
-远端整句模式的词级对齐和说话人标注仅用于离线任务；实时会话的能力见 `GET /v2/capabilities` 中的 `stream`。三种实时协议的延迟与断连实测见[实时验收](baselines/s4-realtime/README.md)。替换识别模型的配置和结果见 [PocketSphinx 英文离线验收](baselines/s4-second-model/README.md)。
+| `--serve-mode` | 识别在哪里执行 | 实时文字 | 文件词时间 |
+| --- | --- | --- | --- |
+| `standard` | 本机 CUDA 或 CPU OpenVINO | `--enable-stream` 开启整句返回 | CUDA 加载对齐器后可用，本地 CPU 提供句级时间 |
+| `vllm` | 本机 CUDA，独立镜像 | 默认开启句中增量 | 可选 vLLM 对齐器 |
+| `remote` | 本地切片，HTTP 上游识别 | `--enable-stream` 开启整句返回，句中增量另接流式上游 | 上游提供或网关对齐 |
 
-### 远端增量部署与验收矩阵
-
-在上游 Qwen ASR 环境运行 `qwen-asr-demo-streaming --host 127.0.0.1 --port 8000`。网关保留离线 API 基址和模型配置，加上 `--enable-stream --remote-stream-url http://127.0.0.1:8000`。分机部署时填写网关可访问的 demo 地址，只填 origin，省略 API 路径。原生和兼容端点共享一个实时会话名额，每个 demo 实例应专供一个网关进程使用。
-
-客户端通过 `/compat/dashscope/api-ws/v1/realtime` 接入 Qwen 实时协议。网关通过 `/api/start`、`/api/chunk` 和 `/api/finish` 调用独立的 HTTP demo。该上游仅自动识别语种，请在可信网络部署。见[四协议验收步骤](baselines/s7-acceptance/realtime.md)。
-
-| remote 网关配置 | 预期 `stream.backend` | 验收项 |
-|---|---|---|
-| 关闭实时，demo 地址可填可不填 | `null` | 离线请求使用 `remote_base_url`。 |
-| 开启实时，省略 demo 地址 | `vad-offline` | 每个 VAD 段返回一个 final。 |
-| 开启实时，提供 demo 地址 | `remote-qwen-streaming` | 原生先返回 partial，再返回 final。核对 `partial_results=true`、`max_sessions=1`，实时词时间和说话人标注均关闭。 |
-
-按需打开两个兼容开关，在 `GET /v2/capabilities` 核对 `compat.realtime_protocols`、`compat.realtime_partial` 和 `stream.language_hint`。保持第一条连接时，第二条并发连接应被拒绝；关闭第一条后，新连接应能接入。三个配置下均应能通过独立的离线上游完成离线转写。
-
-实测上游版本、三种协议的逐事件记录和积压实验见[远端增量验收](baselines/s4-upstream/README.md)。 独立 demo 刚启动时，首条增量可能晚于句末。只在完成有声预热后按句中增量验收，见 [S7 冷热对照](baselines/s7-acceptance/README.md)。
+先选运行模式，再决定网页如何部署。三种模式都可随服务提供网页，也都可以 `--no-web` 启动。见[架构图解](architecture.md)和[分模式能力矩阵](api/v2/basics.md#按模式选择能力)。模型配置在启动时生效，单次请求只能使用已装配的能力。
 
 ## 目录
 
@@ -42,10 +32,7 @@
 
 ## 系统要求
 
-- Python 3.10+
-- ffmpeg（必须）
-- NVIDIA GPU + CUDA 12.1+（GPU 模式需要）
-- OpenVINO >= 2024.0（CPU 模式需要，pip install 自动安装）
+ASR 容器已包含 Python、FFmpeg 和对应运行依赖。独立网页宿主无需推理依赖或 FFmpeg。使用源码安装时，Linux 的 `setup.sh` 检查 Python 3.12，macOS 脚本检查 3.10 或 Homebrew 3.12。识别主机需安装 FFmpeg。CUDA 部署需匹配的 NVIDIA GPU 和驱动，GPU 容器还需容器运行时支持。
 
 ```bash
 # 安装 ffmpeg (Ubuntu/Debian)
@@ -57,18 +44,7 @@ nvidia-smi
 
 ### GPU 模式 PyTorch 版本要求
 
-| CUDA 版本 | PyTorch 版本 |
-|-----------|-------------|
-| CUDA 12.4 | `torch==2.6.0+cu124` |
-| CUDA 12.1 | `torch==2.5.1+cu121` |
-
-安装示例（CUDA 12.4）：
-
-```bash
-pip install torch==2.6.0+cu124 torchaudio==2.6.0+cu124 --index-url https://download.pytorch.org/whl/cu124
-```
-
-> 注意：`qwen-asr` 需要 PyTorch 2.6+ 或 2.5.1+cu121，`funasr==1.3.1` 才能正常工作。
+standard 模式以 [requirements-api.txt](../asr-service/requirements-api.txt) 为准，当前锁定 torch 和 torchaudio 2.6.0、torchvision 0.21.0。安装后在目标环境执行 `python -m pip check` 核对依赖。vLLM 请使用独立环境和它自己的依赖清单。
 
 ## Linux 部署
 
@@ -82,7 +58,7 @@ bash setup.sh
 ### 2. 启动服务
 
 ```bash
-# 默认模式（自动检测显存选择模型；首次启动自动生成 config.yaml 并下载模型）
+# 默认模式（首次启动按模板生成 config.yaml，模板指定 0.6b）
 bash start.sh
 
 # GPU 全功能模式（1.7B 模型 + 对齐）
@@ -134,55 +110,58 @@ Windows 可使用 Python Embeddable Package 实现独立便携部署：
 
 ## 启用 API 认证
 
-设置 API 密钥后，所有接口（除 `/health`、`/capabilities` 外）需要携带 Bearer Token：
+启用密钥后，提交任务、查询历史和策略等受保护的请求需携带 Bearer Token。`GET /v2/health` 和 `GET /v2/capabilities` 免认证，声纹库必须配置密钥。实时鉴权见[协议说明](api/v2/transcription.md#鉴权)。
+
+用运行环境提供 `ASR_API_KEY`。优先级由高到低为命令行、YAML、支持的环境变量、内置默认值。普通模板含 `api_key: ""`，使用环境变量时请去掉这一行，或在全新实例用 `--no-config` 跳过配置。Docker 在镜像名前加 `-e ASR_API_KEY`，GPU 和 vLLM 的 Compose 示例还需显式启用环境变量转发。
+
+配置后先匿名访问 `/v2/policy`，预期 401，再带认证头访问，预期 200。匿名也返回 200 表示接口允许匿名访问。旧服务请先检查 `task_history.policy`。
 
 ```bash
-# 通过启动参数设置
-bash start.sh --api-key sk-your-key-here
-
-# 或通过环境变量设置
-export ASR_API_KEY=sk-your-key-here
-bash start.sh
-
-# 或写入 config.yaml 的 api_key 键（注意该文件勿提交版本库）
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8765/v2/policy
+curl -fsS -H "Authorization: Bearer $ASR_API_KEY" http://127.0.0.1:8765/v2/policy
 ```
 
-调用方式见 [API 文档 · 认证](api/v2/basics.md#认证)。
-
 ## Docker 部署
+
+以下命令从仓库根目录执行。[发布镜像](https://hub.docker.com/r/lancelrq/qwen3-asr-service/tags)随版本标签构建，分支推送或介绍页更新不会重新构建它们。请固定包含所需接口的版本或摘要。使用当前检出的代码时，按表中命令构建。
+
+| 目标 | 发布标签 | 当前源码构建命令 |
+| --- | --- | --- |
+| standard 显卡版，NVIDIA amd64 | `latest` 或 `X.Y.Z` | `docker build -f docker/Dockerfile -t qwen-asr:gpu .` |
+| 本地 CPU 或 remote 网关，amd64 和 arm64 | `latest-cpu` 或 `X.Y.Z-cpu` | `docker build -f docker/Dockerfile.cpu -t qwen-asr:cpu .` |
+| 本地 vLLM，NVIDIA amd64 | `latest-vllm` 或 `X.Y.Z-vllm` | `docker build -f docker/Dockerfile.vllm -t qwen-asr:vllm .` |
+| CPU 纯 API，不含网页文件 | 本地构建 | `docker build -f docker/Dockerfile.cpu --target api -t qwen-asr:api .` |
+| 独立网页宿主 | 本地构建 | `docker build -f docker/Dockerfile.web -t qwen-asr:web .` |
 
 ### 使用预构建镜像
 
 ```bash
-# 拉取镜像
-docker pull lancelrq/qwen3-asr-service:latest
-
-# 启动容器（GPU 模式）
-docker run -d --gpus all \
-  -p 8765:8765 \
-  -v ./asr-service/models:/app/models \
-  -v ./asr-service/logs:/app/logs \
-  -v ./asr-service/data:/app/data \
-  --name qwen3-asr-service \
+docker run -d --gpus all --name qwen-asr -p 127.0.0.1:8765:8765 \
+  -v qwen-models:/app/models -v qwen-data:/app/data \
   lancelrq/qwen3-asr-service:latest \
-  --model-size 0.6b --device auto --web
+  --no-config --model-size 0.6b --web --enable-stream --enable-task-store
 ```
 
-`/app/data` 存放任务持久化库 `tasks.db` 与声纹库 `speakers.db`，挂出以跨容器重建保留（compose 已默认挂载）。CPU / ARM64 镜像（`latest-cpu` / `latest-arm64`）与更多数据卷说明见 [Docker Hub 页面](https://hub.docker.com/r/lancelrq/qwen3-asr-service)。
+使用本地构建时把镜像名换成 `qwen-asr:gpu`。CPU 主机去掉 `--gpus all`，使用 `qwen-asr:cpu` 或 `lancelrq/qwen3-asr-service:latest-cpu`，两种 CPU 架构共用同一标签。`/app/models` 保存权重，`/app/data` 保存任务库和声纹库，文件日志可挂载 `/app/logs`。重建容器保留卷，升级前仍需备份。见[独立网页与纯 API 的运行命令](webui.md#部署方式)。
 
 ### 使用 docker-compose
 
-```bash
-# 直接启动（使用 docker/docker-compose.yml 中的默认配置）
-docker compose -f docker/docker-compose.yml up -d
+三个编排文件都会挂载 `asr-service/config.yaml`。首次启动前确保它是**普通文件**。如果此前被挂载成了目录，先核对内容再处理。检查配置后任选一种部署。下例保留已有配置并将 CPU 服务端口绑定到回环地址。
 
-# 停止
-docker compose -f docker/docker-compose.yml down
+```bash
+[ -e asr-service/config.yaml ] || cp -n asr-service/config.example.yaml asr-service/config.yaml
+export ASR_CPU_BIND=127.0.0.1:8765
+docker compose -f docker/docker-compose.cpu.yml config --quiet
+docker compose -f docker/docker-compose.cpu.yml up -d
 ```
 
-`docker/docker-compose.yml` 中可配置启动参数、API 密钥、端口映射等，详见文件内注释。CPU 版编排见 `docker/docker-compose.cpu.yml`。
+使用自建 CPU 镜像时，在 `up` 前执行 `export ASR_CPU_IMAGE=qwen-asr:cpu`。GPU 编排 `docker/docker-compose.yml` 和 `docker/docker-compose.vllm.yml` 默认分别向所有网卡发布 8765、8766。启动前限制暴露范围并配置鉴权。并行运行多个实例时要隔离可写数据目录和端口。停止上述 CPU 服务用 `docker compose -f docker/docker-compose.cpu.yml down`。
 
 ### CPU 网关接独立文件转写服务
+
+![网关切片和处理结果，上游识别语音](images/gateway.svg)
+
+接入独立部署的 Qwen3-ASR HTTP 服务，见[远端离线部署与验证](baselines/s2-remote/README.md)。
 
 从干净的仓库根目录构建。先启动提供 `GET /v1/models` 和 `POST /v1/audio/transcriptions` 的服务，确认别名为 `qwen3-asr`。示例假设上游监听宿主机上容器可达的地址，已导出网关密钥 `ASR_API_KEY` 与上游密钥 `ASR_REMOTE_API_KEY`，且已备好 FSMN。分机部署请换成可达的上游基址，含 `/v1`。同一 Compose 网络也可用服务名。容器内 `127.0.0.1` 只指向网关。
 
@@ -223,12 +202,34 @@ curl -fsS http://127.0.0.1:8765/v2/capabilities
 
 [复现实验和验收范围](baselines/s7-acceptance/README.md) · [昇腾待联调清单](baselines/s7-acceptance/ascend.md)
 
+### 远端整句实时
+
+远端整句实时可复用同一配置，在服务启动命令后加 `--enable-stream`，按客户端需要添加 `--enable-openai-api` 或 `--enable-dashscope-api`。本地 VAD 切出语音段后，上游逐段转写。客户端在结束时发送协议规定的结束信号以接收尾句。
+
+远端整句模式的词级对齐和说话人标注仅用于离线任务；实时会话的能力见 `GET /v2/capabilities` 中的 `stream`。三种实时协议的延迟与断连实测见[实时验收](baselines/s4-realtime/README.md)。替换识别模型的配置和结果见 [PocketSphinx 英文离线验收](baselines/s4-second-model/README.md)。
+
+### 远端增量部署与验收矩阵
+
+在上游 Qwen ASR 环境运行 `qwen-asr-demo-streaming --host 127.0.0.1 --port 8000`。网关保留离线 API 基址和模型配置，加上 `--enable-stream --remote-stream-url http://127.0.0.1:8000`。分机部署时填写网关可访问的 demo 地址，只填 origin，省略 API 路径。原生和兼容端点共享一个实时会话名额，每个 demo 实例应专供一个网关进程使用。
+
+客户端通过 `/compat/dashscope/api-ws/v1/realtime` 接入 Qwen 实时协议。网关通过 `/api/start`、`/api/chunk` 和 `/api/finish` 调用独立的 HTTP demo。该上游仅自动识别语种，请在可信网络部署。见[四协议验收步骤](baselines/s7-acceptance/realtime.md)。
+
+| remote 网关配置 | 预期 `stream.backend` | 验收项 |
+|---|---|---|
+| 关闭实时，demo 地址可填可不填 | `null` | 离线请求使用 `remote_base_url`。 |
+| 开启实时，省略 demo 地址 | `vad-offline` | 每个 VAD 段返回一个 final。 |
+| 开启实时，提供 demo 地址 | `remote-qwen-streaming` | 原生先返回 partial，再返回 final。核对 `partial_results=true`、`max_sessions=1`，实时词时间和说话人标注均关闭。 |
+
+按需打开两个兼容开关，在 `GET /v2/capabilities` 核对 `compat.realtime_protocols`、`compat.realtime_partial` 和 `stream.language_hint`。保持第一条连接时，第二条并发连接应被拒绝；关闭第一条后，新连接应能接入。三个配置下均应能通过独立的离线上游完成离线转写。
+
+实测上游版本、三种协议的逐事件记录和积压实验见[远端增量验收](baselines/s4-upstream/README.md)。 独立 demo 刚启动时，首条增量可能晚于句末。只在完成有声预热后按句中增量验收，见 [S7 冷热对照](baselines/s7-acceptance/README.md)。
+
 ### vLLM 原生流式镜像（独立）
 
-vLLM 模式（路线 A，逐句 partial→final 渐进流式 + 与 standard 同契约的离线 `/v2/asr`）为 **GPU 专用的独立镜像**，基于 vLLM 官方镜像 `vllm/vllm-openai` 派生，不与默认镜像合并——standard 用户不下载 vLLM 重型 CUDA kernels，vllm 用户不下载 OpenVINO/funasr。能力差异（含离线分段/标点/说话人的取舍）与参数见 [配置文档：vLLM 原生流式模式](configuration.md#vllm-原生流式模式路线-a)。
+需要句中增量时选用独立的 vLLM 镜像，需 NVIDIA CUDA。实时转写恒开，离线仍用 `/v2/asr`。分段、标点和说话人能力见 [vLLM 配置](configuration.md#vllm-原生流式模式)。
 
 ```bash
-# 启动（独立端口 8766，与 standard asr 8765 并存）
+# 核对配置和数据卷后，启动在宿主机端口 8766
 docker compose -f docker/docker-compose.vllm.yml up -d
 
 # 停止
@@ -238,13 +239,16 @@ docker compose -f docker/docker-compose.vllm.yml down
 bash docker/build.sh   # 选择 "4) vLLM"
 ```
 
-> vLLM 引擎在独立 EngineCore 子进程持有 GPU，服务固定单 worker（容器内 PID 1 收割子进程）。模型用 HF 全精度 `models/asr/0.6b`/`1.7b`（与 standard 共用 `models/` 挂载）。
->
-> **离线词级时间戳 / 说话人所需模型**：`--vllm-enable-align`（默认开）需对齐器 `models/asr/aligner`（Qwen3-ForcedAligner，HF 直拉）；`--enable-speaker` 需声纹模型 `models/speaker/campplus`（CAM++，仅 ModelScope 提供）——`requirements-vllm.txt` 已含 `modelscope` 兜底自动下载，生产建议预挂该目录以免运行时联网。说话人聚类依赖 `scipy`/`scikit-learn`（同已含）。
->
-> ⚠️ **长音频对齐 OOM**：ForcedAligner 在主进程加载，显存**不计入 `--gpu-memory-utilization`**（该参数只约束 vLLM EngineCore 子进程）。`transcribe` 内部按 ≤180s 切块，但默认把一个文件的**全部块一次性**喂对齐器前向——长音频（如 30 分钟）激活叠加报 `CUDA out of memory`（短音频只 1 块、不受影响）。对策（按推荐序）：① `--vllm-infer-batch-size`（默认已改为 4）逐批对齐、峰值显存随批大小下降，长音频仍 OOM 则降到 1；② `--vllm-align-device cpu`（对齐器移 CPU，无 GPU 争用，较慢）；③ 降 `--gpu-memory-utilization` 留更多余量；④ `--no-vllm-align`。详见[配置文档](configuration.md#vllm-原生流式模式路线-a)。
+服务固定单个 worker，vLLM 的 EngineCore 在独立子进程运行。源码安装时进入 `asr-service/`，使用独立环境 `venv-vllm/bin/python -m app.main --serve-mode vllm`。
 
-> **兼容接口（OpenAI/DashScope）与离线说话人**：vLLM 模式同样支持 `--enable-openai-api`/`--enable-dashscope-api`（离线 + 实时 WS）与 `--enable-speaker`/`--enable-speaker-db`（离线说话人分离/识别，CAM++，语音区间用能量 VAD，弱于 standard 的 FSMN）。与 standard 的关键差异——vLLM 流式恒开，**实时兼容随兼容开关自动挂载、无需 `--enable-stream`**，且实时支持逐字增量（DashScope 中间结果干净直发 / OpenAI delta best-effort）。本地启动用独立环境（非默认 venv）：`venv-vllm/bin/python -m app.main --serve-mode vllm …`（Docker 已由上面的 compose 封装；vLLM 必 CUDA，非 GPU 设备直接退出）。能力与协议详见[兼容接口文档](api/compat.md)。
+| 资源 | 配置和检查 |
+| --- | --- |
+| 识别 | 挂载 `models/asr/0.6b` 或 `models/asr/1.7b`，由 Silero VAD 确认人声 |
+| 离线词时间 | `--vllm-enable-align` 默认开启，对齐模型放在 `models/align/0.6b`。以 `word_timestamps` 和实际分段为准 |
+| 离线说话人 | `--enable-speaker` 使用 `models/speaker/campplus` 下的 CAM++。要匹配身份还需鉴权和 `--enable-speaker-db` |
+| 兼容协议 | `--enable-openai-api` 或 `--enable-dashscope-api` 同时开启对应的实时路由，见[事件说明](api/compat.md) |
+
+**长录音对齐显存不足。** 对齐器运行在主进程，显存另计。`--gpu-memory-utilization` 只约束 EngineCore。`--vllm-infer-batch-size` 默认每批 4 块，设为 `-1` 才会一次处理全部块。先尝试降到 `1`，也可用 `--vllm-align-device cpu` 把对齐移至 CPU，或降低 EngineCore 的显存预算。不需要词时间时用 `--no-vllm-align`。
 
 #### vLLM 启动日志说明（常见现象，非故障）
 
@@ -299,47 +303,34 @@ bash manage.sh
 
 ## 验证服务
 
+在仓库根目录检查服务能力，仅向获准的识别服务发送随包合成对话。vLLM 编排请改用对应宿主机端口。启用鉴权时通过环境变量提供 `ASR_API_KEY`。
+
 ```bash
-curl http://127.0.0.1:8765/v2/health
+base=${ASR_URL:-http://127.0.0.1:8765}
+auth=()
+if [[ -n ${ASR_API_KEY:-} ]]; then
+  auth=(-H "Authorization: Bearer $ASR_API_KEY")
+fi
+curl -fsS "$base/v2/health"
+curl -fsS "$base/v2/capabilities"
+curl -fsS "${auth[@]}" "$base/v2/asr/sync" \
+  -F file=@asr-service/app/web/assets/example/review.wav -F language=en
 ```
 
-响应示例（GPU 模式）：
+| 核对项 | 通过条件 |
+| --- | --- |
+| 就绪 | `status=ready`，核对 `mode`、`device` 和 `asr_backend`。CPU 网关的识别后端应为 `remote` |
+| 功能 | 分别核对离线与 `stream` 字段，使用兼容接口时再核对 `compat` |
+| 实际录音 | 示例应返回非空 `full_text` 和带时间的 `segments`，使用词时间和说话人前先检查 `warnings` |
+| 网页与历史 | 开启网页时 `/web-ui` 可访问。确认允许创建测试任务后，用 `/web-ui/tasks` 重新打开该任务。实时另测最后一句是否完整 |
 
-```json
-{
-  "status": "ready",
-  "device": "cuda",
-  "model_size": "0.6b",
-  "align_enabled": true,
-  "punc_enabled": true,
-  "asr_backend": "qwen_asr",
-  "vad_backend": "pytorch",
-  "punc_backend": "pytorch"
-}
-```
-
-CPU 模式下 `asr_backend` 为 `openvino`、`vad_backend`/`punc_backend` 为 `onnx`。完整字段说明见 [API 文档 · 健康检查](api/v2/basics.md#健康检查)。
-
-## 三种运行模式
-
-| | GPU 全功能 | GPU 轻量 | CPU (OpenVINO) |
-|--|-----------|---------|---------|
-| ASR | Qwen3-ASR + CUDA | Qwen3-ASR + CUDA | **OpenVINO INT8** |
-| 推理框架 | PyTorch (transformers) | PyTorch (transformers) | **OpenVINO (纯 NumPy 预处理)** |
-| 对齐 | ForcedAligner | **关闭** | **强制关闭** |
-| VAD | FSMN-VAD (PyTorch) | FSMN-VAD (PyTorch) | FSMN-VAD (**ONNX**) |
-| 标点 | CT-Transformer (PyTorch) | CT-Transformer (PyTorch) | CT-Transformer (**ONNX**) |
-| 时间戳 | 单词级 | 句子级 | 句子级 |
-| 显存需求 | ~6-8GB | ~2-3GB | 无需 GPU，内存 ~4-6GB |
-| 模型来源 | ModelScope / HuggingFace | ModelScope / HuggingFace | **HuggingFace** |
-
-> `--device auto` 时，服务根据显存自动选择：>=6GB 用 1.7B，4-6GB 用 0.6B，<4GB 强制关闭对齐，无 GPU 回退 CPU（OpenVINO）。
+字段见[健康与能力查询](api/v2/basics.md)。省略 `model_size` 时 standard 在显存达到 6 GB 时选 1.7b，其他情况选 0.6b。本地 CPU 或显存低于 4 GB 时关闭本地 standard 对齐。
 
 ## CPU 模式说明
 
 本节只适用于本地 standard 模式。CPU 网关的远端转写和可选对齐见上方部署说明。
 
-- **INT8 量化模型**：相比 FP32 大幅减少内存占用和计算量
+- **模型精度**。使用下表的 INT8 权重。ARM64 运行时还会为 OpenVINO 指定 FP32 推理精度
 - **纯 NumPy 预处理**：Mel 特征提取和 BPE 解码完全由 NumPy 实现，不依赖 torch/transformers 做推理
 - **首次编译耗时**：OpenVINO 模型编译约 10-30 秒，仅在启动时执行一次
 - **模型自动下载**：首次启动自动从 HuggingFace 下载 OpenVINO 格式模型
@@ -359,7 +350,7 @@ CPU 模式使用的 OpenVINO 模型：
 | [一体部署](webui.md#一体部署) | `--web` 或 `web: true`。打开 `http://<host>:<port>/web-ui` |
 | [独立网页](webui.md#独立网页) | 用 `requirements-web.txt` 或 `docker/Dockerfile.web` 启动网页宿主，通过[同源代理](webui.md#同源代理)连接现有服务，支持[单独升级与回退](webui.md#升级与回退) |
 
-Vue 3、Naive UI 和样例随包提供，运行时无需 Node.js。可在 `/web-ui` [预览、提交和校对](webui.md#第一次转写)，在 `/web-ui/stream` 录音或模拟推流，在 `/web-ui/speakers` 管理声纹，在 `/web-ui/docs` 离线查看中英文帮助。只有选用增强解码才从公网下载 ffmpeg-wasm。
+Vue 3、Naive UI 和样例随包提供，运行时无需 Node.js。可在 `/web-ui` [预览、提交和校对](webui.md#第一次转写)，在 `/web-ui/tasks` 查找任务，在 `/web-ui/stream` 录音或模拟推流，在 `/web-ui/speakers` 管理声纹，在 `/web-ui/docs` 离线查看中英文帮助。只有选用增强解码才从公网下载 ffmpeg-wasm。
 
 > 服务还自带 Swagger UI 交互式接口调试页，地址 `http://<host>:<port>/docs`（FastAPI 自动生成，不受 `--web` 开关控制）。注意：该链接仅在服务运行时有效（在 GitHub 上浏览本文档时无法跳转），且其页面静态资源从公网 CDN 加载，离线环境下无法显示。
 

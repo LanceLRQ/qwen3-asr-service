@@ -4,6 +4,20 @@
 
 Open `/web-ui` on the service your administrator provided, or [choose a deployment](#deployment). The UI, realtime transcription and voiceprint database have separate switches. Available controls depend on the service capabilities.
 
+## Workspace tour
+
+![File import, the bundled example and the settings panel](images/start-en.webp)
+
+| Page | What to do | What to keep |
+| --- | --- | --- |
+| `/web-ui` | Import files, adjust settings, compare upload speed with server progress, review sentences and export | Download edits before reloading |
+| `/web-ui/tasks` | Search by filename or status, page through results and reopen a task | Save the task ID. Check retention before deleting shared history |
+| `/web-ui/stream` | Choose a microphone or file simulation, check final sentences and review each session | Wait for the last sentence and export before leaving |
+| `/web-ui/speakers` | Manage authorized voiceprints with a verified key | A transcript nickname stays in that transcript |
+| `/web-ui/docs` | Read the bilingual guides, diagrams and API reference | The OpenAPI playground at `/docs` belongs to the API service |
+
+**Upload and processing are separate.** The browser measures transferred bytes and speed during upload. The service reports queue state and processing progress after submission. A complete upload can still be waiting for inference.
+
 ## First transcription
 
 1. Play the bundled 10-second synthetic dialogue under **Sample recording**. Drag the waveform to seek and click **Preview transcript** to practice editing. This opens a fixed transcript without creating a task. **Test with example** uploads the sample and creates a shared task after confirmation.
@@ -27,6 +41,16 @@ Open **Task queue** (`/web-ui/tasks`) to see shared records available with your 
 
 Manage voiceprints at `/web-ui/speakers`. Before enrollment or sample addition, check consent, the target speaker and the audio retention policy. Renaming a speaker in a transcript leaves the voiceprint database unchanged. Voiceprint deletion is permanent. See [Speaker management](api/v2/speakers_EN.md).
 
+![Review a synthetic reference transcript on the timeline and filter segments by speaker](images/offline-en.webp)
+
+## On a phone
+
+| Import a recording | Review the transcript |
+| --- | --- |
+| ![Mobile file import and sample preview](images/mobile-en.webp) | ![Mobile playback, speaker labels and export controls](images/mobile-review-en.webp) |
+
+Tap **Settings** to adjust the next job. In the transcript, use **Filter** to narrow the list and **Details & export** to inspect the original or save a copy. Both screens show the bundled [synthetic sample](../asr-service/app/web/assets/example/README.md). Its A/B/A sequence comes from the reference script.
+
 ## Why are word timestamps missing
 
 `with_words` requests a start and end time for each word. If it appears in `result.warnings`, the service could not fully honor the request. Check coverage under **Details** and use **?** next to the warning for an explanation.
@@ -42,6 +66,10 @@ On `/web-ui/stream`, `stream.partial_results=false` means the service returns wh
 During streaming, select **Time** to reverse the order. **Filter** lets you search, select a speaker within a session, or hide speakers, events and scenes, and word counts. Hiding events also hides scene-only rows. **All originals TXT** keeps every confirmed line in the original order across sessions. Review and recognition details use the same event colors. Select the arrow to see category scores. Sounds can overlap, so their scores need not total 100%. In review, the percentage on the badge is the event confidence reported by the service.
 
 Recording requires HTTPS or a loopback address and microphone permission. Alternatively, stream a short file with browser decoding. Enhanced decoding downloads ffmpeg-wasm from a public CDN only when selected and falls back to native decoding on failure. Use the file page for long recordings. If realtime is unavailable, ask the administrator to check `stream.enabled` and WebSocket upgrades.
+
+![Live file simulation showing confirmed text and expanded event scores](images/online-en.webp)
+
+This recording repeats the bundled dialogue twice to show the live view in progress. Here the service labeled both utterances A. Compare with the reference transcript above. Short utterances can be grouped together. Anonymous labels describe this session and cannot establish a person's identity.
 
 ## API integration
 
@@ -111,7 +139,7 @@ python3 -m venv "$venv"
 "$venv/bin/python" -m uvicorn app.web.standalone:create_app --factory --host 127.0.0.1 --port 8767
 ```
 
-The image places `app/__init__.py` and all of `app/web/` under `/app`. Help reads both READMEs one level above it, Markdown files directly inside `docs/`, `docs/api/`, `docs/api/v2/`, `docs/api/compat/` and two screenshots in `docs/images/`. Preserve this layout and the bundled sample when copying files. Host port 8767 alone supports help and preview. Add the following proxy for transcription.
+The image places `app/__init__.py` and all of `app/web/` under `/app`. Help reads both READMEs one level above it, Markdown files directly inside `docs/`, `docs/api/`, `docs/api/v2/`, `docs/api/compat/` and the WebP screenshots and SVG diagrams in `docs/images/`. Preserve this layout and the bundled sample when copying files. Host port 8767 alone supports help and preview. Add the following proxy for transcription.
 
 ### Same-origin proxy
 

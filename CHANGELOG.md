@@ -17,6 +17,8 @@
 - 实时页的段级降噪可选择沿用默认值、开启或关闭。降噪或说话人分离关闭时，服务端通过 `params_ignored` 提示未生效的相关阈值和归簇参数。
 
 ### 新增
+- [Web UI](docs/webui.md) 支持独立部署、批量上传、任务队列和详情直达。文件和实时稿件可按时间排序、按说话人筛选、查看声音事件和分项得分。支持回听、校对、字幕导出及原始 JSON 树形查看。
+- 新增 [Agent Skill](skills/qwen3-asr-service/SKILL.md)，可交给自己的 Agent 安装、配置和验证服务，或使用已有 v2 服务转写录音。补充[架构图解](docs/architecture.md)与中英文界面截图。
 - 支持 `--serve-mode remote`。CPU 网关通过 `/v1/models` 和 `/v1/audio/transcriptions` 对接独立部署的识别服务，可在网关侧完成语音检测、标点恢复、词时间对齐和说话人分离。
 - Python 通过 `open_offline()` 创建服务，调用 `transcribe()` 同步转写或 `submit()` 提交任务。新增 [`POST /v2/asr/sync`](docs/api/v2/transcription.md)，直接返回完整结果，不创建任务记录。原有 `POST /v2/asr` 仍返回任务 ID。
 - [能力查询](docs/api/v2/basics.md)分别列出离线与实时能力、原生输出和可用的辅助模型。优先采用有效的原生结果，无法补齐时返回提示。

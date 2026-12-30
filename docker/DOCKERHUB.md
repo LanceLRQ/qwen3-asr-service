@@ -1,449 +1,155 @@
-**[English](#features)** | **[中文](#特性)**
+# Qwen3-ASR Service
 
----
+[English](#features) · [中文](#特性) · [GitHub](https://github.com/LanceLRQ/qwen3-asr-service) · [Tags](https://hub.docker.com/r/lancelrq/qwen3-asr-service/tags)
 
-A simple, fast and efficient speech recognition API service based on Qwen3-ASR. Offline long-form + real-time streaming transcription, speaker diarization / voiceprint identification, OpenAI / DashScope compatible APIs and a built-in Web UI; dual-mode inference on GPU (CUDA) and CPU (OpenVINO INT8).
+## Features
 
-### Supported tags and respective Dockerfile links
+Transcribe files, follow live speech and review timed segments in a browser. Use the native v2 API or enable the OpenAI and DashScope adapters. The same API can run recognition locally or delegate speech chunks to a separate model server.
 
-**GPU** (CUDA 12.1, requires NVIDIA GPU and nvidia-docker)
-- [`latest`, `2.4.2`](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docker/Dockerfile)
-- [`2.2.0`](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docker/Dockerfile) — previous release
+![File transcription and speaker timeline](https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/docs/images/offline-en.webp)
 
-**CPU** (multi-arch: amd64 + arm64, no GPU required — for standard Linux/Windows servers, Apple Silicon and ARM64 Linux servers)
-- [`latest-cpu`, `2.4.2-cpu`](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docker/Dockerfile.cpu) — multi-arch manifest; Docker auto-selects amd64 or arm64 by host
-- [`2.2.0-cpu`](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docker/Dockerfile.cpu) — previous release
+### Pick an image
 
-**vLLM** (GPU-native streaming, amd64, requires NVIDIA GPU and nvidia-docker) — *new in 2.1.0*
-- [`latest-vllm`, `2.4.2-vllm`](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docker/Dockerfile.vllm) — vLLM-native engine (based on `vllm/vllm-openai`); adds real-time incremental partial→final streaming
+| Published tag family | Linux platform | Runtime | Choose it for |
+| --- | --- | --- | --- |
+| [`latest`, `X.Y.Z`](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docker/Dockerfile) | amd64 | NVIDIA CUDA, Transformers | Local GPU, optional alignment and whole-utterance streaming |
+| [`latest-cpu`, `X.Y.Z-cpu`](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docker/Dockerfile.cpu) | amd64, arm64 | Python 3.12, CPU PyTorch, OpenVINO | Local CPU transcription or a CPU gateway to an independent model service |
+| [`latest-vllm`, `X.Y.Z-vllm`](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docker/Dockerfile.vllm) | amd64 | NVIDIA CUDA, vLLM | Incremental live text and offline transcription |
 
-> Note: separate `*-arm64` tags are deprecated since 2.0.2 — arm64 is now folded into the multi-arch `*-cpu` tag. Older `2.0.0-arm64` / `1.2.0-arm64` tags remain available for existing users.
-> The `*-vllm` image is an independent, optional GPU-only variant — it does not replace `latest`; standard mode behavior is unchanged. See [vLLM vs Standard](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/vllm-vs-standard_EN.md).
+Replace `X.Y.Z` with an available release. Pin a version or digest for repeatable upgrades. Both CPU architectures use `-cpu`. GPU images require a compatible NVIDIA driver and container GPU support.
 
-### Image tag comparison
+**This page tracks the source tree.** Publishing the description and releasing the images are separate steps. Older releases such as 2.4.2 predate the native sync endpoint, remote gateway and redesigned UI. To use unreleased features, [build the matching checkout](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/deployment_EN.md#docker-deployment). The standalone web host and CPU API-only target are source builds.
 
-| Tag | Base Image | Arch | Inference Engine | NVIDIA GPU | Image Size (compressed / on-disk) |
-|-----|-----------|------|-----------------|-----------|-----------|
-| `latest` / `2.4.2` | `nvidia/cuda:12.1.1-runtime-ubuntu22.04` | amd64 | PyTorch (CUDA) | Required | ~4.9GB / ~8-10GB |
-| `latest-cpu` / `2.4.2-cpu` | `ubuntu:22.04` | amd64 + arm64 (multi-arch) | OpenVINO (amd64: INT8 / arm64: FP32, selected at runtime) | Not required | ~2GB / ~3-4GB |
-| `latest-vllm` / `2.4.2-vllm` | `vllm/vllm-openai:v0.14.0` | amd64 | vLLM (CUDA, native streaming) | Required | ~9GB / very large |
+### Quick start
 
-### Features
+Pick one command in [Run a container](#run-a-container). These examples publish only on the host loopback interface. The first launch may take time to download weights. Check the logs, wait for `ready`, then open `http://127.0.0.1:8765/web-ui`. Preview uses a bundled reference. Testing with the sample uploads it to the service.
 
-- Long audio support from 1s to 4 hours with automatic VAD segmentation
-- Multiple formats: WAV / MP3 / FLAC / M4A / AAC / OGG / WMA / AMR / OPUS
-- Async task queue — submit and poll for results
-- Sentence-level and word-level timestamps (GPU mode)
-- **Accurate sentence segmentation** *(new in 2.2.0)* — sentences are reassembled by punctuation, pause and speaker change, decoupled from processing-chunk duration (no fixed-length mid-sentence cuts)
-- Optional punctuation restoration (CT-Transformer)
-- **Speaker diarization** with anonymous labels (A/B/C…), enabled via `--enable-speaker`
-- **Voiceprint library** for real-name speaker identification (`/v2/speakers*`), enabled via `--enable-speaker-db` (requires an API key)
-- **Real-time voiceprint enrollment / speaker_id return** *(new in 2.4.0)* — a per-request `return_speaker_id` switch returns voiceprint-DB UUIDs (offline `segments[].speaker_id`, real-time `final.speaker_id`) for cross-session client-side memory; real-time also supports an `enroll` WebSocket message to enroll the current speaker, with an optional server-side `stream_speaker_auto_enroll`
-- **Audio tagging** *(new in 2.3.0, optional)* — general audio event tagging (full AudioSet, PANNs 527-class / YAMNet 521-class) + derived scene (silence/speech/singing/music/other): offline results gain `audio_events` + per-segment `scene`, the realtime stream pushes `scene` messages, plus a tagging-only `POST /v2/audio/tag`. Enable with `--enable-audio-tagging`
-- **Real-time speech transcription** (WebSocket endpoint, enabled via `--enable-stream`)
-- **vLLM native-streaming engine** *(new in 2.1.0, optional)* — a separate GPU-only serving mode (`latest-vllm` image) with real-time incremental `partial`→`final` decoding within each sentence, plus long-audio chunked transcription; see [vLLM vs Standard](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/vllm-vs-standard_EN.md)
-- **OpenAI / DashScope compatible APIs** — drop-in `/compat/*` endpoints (offline + realtime), just change `base_url`; enabled via `--enable-openai-api` / `--enable-dashscope-api`
-- Task management: list, filter by status, cancel tasks, persisted task history (survives restarts)
-- Optional Bearer Token API authentication (OpenAI-compatible format)
-- YAML config file for unified parameter management (auto-generated on first startup)
-- Built-in Web UI for uploading audio, tracking progress, playing results, and exporting; bundled offline docs center at `/web-ui/docs`
+### Runtime and storage
 
-### Quick Start
+| Path or option | Behavior |
+| --- | --- |
+| `/app/models` | Persistent weights. A local CPU model uses OpenVINO. A remote gateway needs FSMN and any optional auxiliary weights |
+| `/app/data` | Task history (`tasks.db`) and optional voiceprints (`speakers.db`). Back up before upgrades. Use separate writable data volumes for independent servers |
+| `/app/logs` | Mount for persistent logs. Use `docker logs` for container output |
+| `/app/config.yaml` | Mount an existing file here and omit `--no-config`. CLI overrides YAML, then environment, then defaults. An empty `api_key` in YAML overrides the environment |
+| `--web`, `--no-web` | Serve or disable the UI. `--no-web` keeps the API and FastAPI `/docs` available |
+| `--enable-stream`, `--enable-task-store` | Enable native streaming and persistent task history. vLLM always streams |
+| `--enable-speaker`, `--enable-speaker-db` | Anonymous labels, then optional identity matching. The library also requires authentication |
+| `--enable-openai-api`, `--enable-dashscope-api` | Enable inbound adapters. Remote inference is a separate deployment choice |
 
-#### GPU Mode
+For shared deployments, configure authentication and a trusted HTTPS proxy with WebSocket upgrade support. Pass a preconfigured key with `-e ASR_API_KEY` before the image name. Send `Authorization: Bearer …` on protected requests. Health and capabilities are public. Check actual authentication with `GET /v2/policy` on supported releases.
+
+## Run a container
+
+Choose one command for a fresh install. 首次安装任选一条命令，示例使用相同的名称和端口。
+
+**CPU · amd64 / arm64**
 
 ```bash
-docker run -d --gpus all \
-  -p 8765:8765 \
-  -v /path/to/models:/app/models \
-  -v /path/to/logs:/app/logs \
-  -v /path/to/data:/app/data \
-  --name qwen3-asr-service \
-  lancelrq/qwen3-asr-service:latest
+docker run -d --name qwen-asr -p 127.0.0.1:8765:8765 \
+  -v qwen-models:/app/models -v qwen-data:/app/data \
+  lancelrq/qwen3-asr-service:latest-cpu \
+  --no-config --web --enable-stream --enable-task-store --model-size 0.6b
 ```
 
-#### CPU Mode (x86)
+**NVIDIA GPU · standard**
 
 ```bash
-docker run -d \
-  -p 8765:8765 \
-  -v /path/to/models:/app/models \
-  -v /path/to/logs:/app/logs \
-  -v /path/to/data:/app/data \
-  --name qwen3-asr-service \
-  lancelrq/qwen3-asr-service:latest-cpu
+docker run -d --gpus all --name qwen-asr -p 127.0.0.1:8765:8765 \
+  -v qwen-models:/app/models -v qwen-data:/app/data \
+  lancelrq/qwen3-asr-service:latest \
+  --no-config --web --enable-stream --enable-task-store --model-size 0.6b --enable-align
 ```
 
-#### ARM64 (Apple Silicon, ARM64 Linux servers)
-
-ARM64 is served by the same multi-arch `latest-cpu` tag — Docker automatically pulls the arm64 image on ARM64 hosts. Just use `latest-cpu` as in CPU mode above:
+**NVIDIA GPU · vLLM**
 
 ```bash
-docker run -d \
-  -p 8765:8765 \
-  -v /path/to/models:/app/models \
-  -v /path/to/logs:/app/logs \
-  -v /path/to/data:/app/data \
-  --name qwen3-asr-service \
-  lancelrq/qwen3-asr-service:latest-cpu
+docker run -d --gpus all --name qwen-asr -p 127.0.0.1:8765:8765 \
+  -v qwen-models:/app/models -v qwen-data:/app/data \
+  lancelrq/qwen3-asr-service:latest-vllm \
+  --no-config --web --enable-task-store --model-size 0.6b
 ```
 
-#### vLLM Mode (GPU-native streaming, new in 2.1.0)
+**Readiness · 检查就绪与能力**
 
 ```bash
-docker run -d --gpus all \
-  -p 8765:8765 \
-  -v /path/to/models:/app/models \
-  -v /path/to/logs:/app/logs \
-  -v /path/to/data:/app/data \
-  --name qwen3-asr-vllm \
-  lancelrq/qwen3-asr-service:latest-vllm
+docker logs --tail 30 qwen-asr
+curl -fsS http://127.0.0.1:8765/v2/health
+curl -fsS http://127.0.0.1:8765/v2/capabilities
 ```
 
-> The `latest-vllm` image bakes in `--serve-mode vllm` and requires an NVIDIA GPU (CUDA, amd64 only). It adds real-time incremental streaming and long-audio chunked transcription; see [vLLM vs Standard](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/vllm-vs-standard_EN.md) for the full feature differences and trade-offs. To run it alongside the standard image, map a different host port (e.g. `-p 8766:8765`).
+**File API · 文件转写**
 
-Models are downloaded automatically on first startup. Mount `/app/models` to persist them across restarts.
+Use an authorized local `audio.wav`. For long recordings submit once and replace `TASK_ID` with the returned `task_id`. 使用获准的本地录音。长录音只提交一次，将返回的任务编号填入 `TASK_ID`。
 
-> The CPU image does not require NVIDIA GPU or nvidia-docker.
+```bash
+curl -fsS http://127.0.0.1:8765/v2/asr -F file=@audio.wav
+curl -fsS http://127.0.0.1:8765/v2/tasks/TASK_ID
+```
+
+For a separate short clip on versions with native sync, use the direct result instead of polling. 支持原生同步的版本还可对短录音直接取结果，不创建任务。
+
+```bash
+curl -fsS http://127.0.0.1:8765/v2/asr/sync -F file=@short.wav
+```
 
 ### Docker Compose
 
-```yaml
-services:
-  asr:
-    image: lancelrq/qwen3-asr-service:latest
-    ports:
-      - "8765:8765"
-    # environment:
-    #   - ASR_API_KEY=sk-your-key-here
-    volumes:
-      - ./models:/app/models
-      - ./logs:/app/logs
-      - ./data:/app/data
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
-    command:
-      - --model-size=0.6b
-      - --device=auto
-      - --model-source=modelscope
-      - --enable-align
-      - --web
-      # - --enable-stream        # real-time WebSocket transcription
-      # - --enable-task-store     # offline task persistence (results survive restarts)
-      # - --enable-speaker        # speaker diarization (anonymous A/B/C… labels)
-      # - --enable-speaker-db     # voiceprint real-name identification (needs --api-key)
-      # - --enable-openai-api     # OpenAI-compatible /compat/openai/v1/* endpoints
-      # - --enable-dashscope-api  # DashScope-compatible /compat/dashscope/* endpoints
-    restart: unless-stopped
-```
+From the source root, prepare a regular `asr-service/config.yaml` file first. Inspect its settings before starting. The CPU example binds to loopback. The supplied GPU and vLLM Compose files publish host ports 8765 and 8766 on all interfaces by default. Review the bind address and authentication before using them.
 
-### Parameters
-
-All parameters are passed via `command`:
-
-| Parameter | Values | Default | Description |
-|-----------|--------|---------|-------------|
-| `--device` | `auto` / `cuda` / `cpu` | `auto` | Device selection, auto-detects GPU |
-| `--model-size` | `0.6b` / `1.7b` | Auto | ASR model size |
-| `--enable-align` / `--no-align` | - | Enabled | Forced alignment (word-level timestamps) |
-| `--use-punc` | - | Disabled | Punctuation restoration |
-| `--model-source` | `modelscope` / `huggingface` | `modelscope` | Model download source |
-| `--port` | Port number | `8765` | Listening port |
-| `--web` | - | Disabled | Enable Web UI (access `/web-ui`) |
-| `--max-segment` | Seconds | `5` | Max VAD segment merge duration |
-| `--api-key` | String | None | API key, enables Bearer Token authentication |
-| `--max-queue-size` | Number | `100` | Max task queue size |
-| `--enable-stream` | - | Disabled | Real-time endpoint `WS /v2/asr/stream` |
-| `--enable-task-store` | - | Disabled | Offline task persistence (results survive restarts) |
-| `--enable-speaker` | - | Disabled | Speaker diarization (anonymous A/B/C… labels) |
-| `--enable-speaker-db` | - | Disabled | Voiceprint library for real-name identification (requires `--enable-speaker` + API key) |
-| `--enable-openai-api` | - | Disabled | OpenAI-compatible endpoints `/compat/openai/v1/*` (realtime `WS /realtime` needs `--enable-stream`) |
-| `--enable-dashscope-api` | - | Disabled | DashScope-compatible endpoints `/compat/dashscope/*` (realtime `WS /inference` needs `--enable-stream`) |
-
-> The container always listens on `0.0.0.0` internally. Use `-p` to map the port for external access.
-> Full parameter table and YAML config-file usage: see the [configuration reference](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/configuration_EN.md).
-
-### Volumes
-
-| Container Path | Description |
-|---------------|-------------|
-| `/app/models` | Model files (auto-downloaded on first run, mount to persist) |
-| `/app/logs` | Service logs |
-| `/app/data` | SQLite databases: task persistence `tasks.db` and voiceprint library `speakers.db` — mount to keep them across container re-creation |
-
-### API Usage
-
-Full API documentation (parameters, response structures, error codes, WebSocket real-time protocol) is in the GitHub repository:
-
-- [API reference v2 (default version)](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/api/v2_EN.md) — split into sub-docs:
-  - [Basics & authentication](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/api/v2/basics_EN.md)
-  - [Transcription (offline batch + real-time stream)](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/api/v2/transcription_EN.md)
-  - [Task management](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/api/v2/tasks_EN.md)
-  - [Speaker diarization & voiceprint library](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/api/v2/speakers_EN.md)
-- [API reference v1 (legacy version)](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/api/v1_EN.md)
-- [Compatibility APIs (OpenAI / DashScope drop-in, offline + realtime)](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/api/compat_EN.md)
-- [Configuration reference (startup parameters / config.yaml / task persistence)](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/configuration_EN.md)
-- [vLLM vs Standard (vLLM-native streaming mode, feature differences & selection guide)](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/vllm-vs-standard_EN.md)
-
-Quick check:
+从源码仓库根目录执行。先准备好普通文件 `asr-service/config.yaml` 并核对设置。下方 CPU 示例仅发布到回环地址。仓库的 GPU、vLLM 编排默认分别向所有网卡发布 8765、8766，请先检查绑定地址与鉴权。
 
 ```bash
-# Health check
-curl http://localhost:8765/v2/health
-
-# Submit a task (add -H "Authorization: Bearer sk-your-key-here" when auth is enabled)
-curl -X POST http://localhost:8765/v2/asr -F "file=@audio.wav"
-
-# Query the result
-curl http://localhost:8765/v2/tasks/{task_id}
+[ -e asr-service/config.yaml ] || cp -n asr-service/config.example.yaml asr-service/config.yaml
+export ASR_CPU_BIND=127.0.0.1:8765
+docker compose -f docker/docker-compose.cpu.yml config --quiet
+docker compose -f docker/docker-compose.cpu.yml up -d
 ```
 
-### Mode Comparison
+[Compose files](https://github.com/LanceLRQ/qwen3-asr-service/tree/main/docker) · [Deployment and rollback](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/deployment_EN.md) · [Configuration](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/configuration_EN.md) · [Architecture](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/architecture_EN.md) · [Web UI](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/webui_EN.md) · [API v2](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/api/v2_EN.md) · [Agent Skill](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/skills/qwen3-asr-service/SKILL.md)
 
-| | GPU Mode | CPU Mode (amd64) | CPU Mode (arm64) |
-|--|---------|---------|-----------|
-| Image Tag | `latest` | `latest-cpu` | `latest-cpu` (same multi-arch tag) |
-| Inference Engine | PyTorch (CUDA) | OpenVINO (INT8) | OpenVINO (FP32) |
-| Alignment (word timestamps) | Supported | Not supported | Not supported |
-| VRAM / Memory | ~2-8GB VRAM | ~4-6GB RAM | ~4-6GB RAM |
-| Model Source | ModelScope / HuggingFace | HuggingFace | HuggingFace |
-| NVIDIA GPU | Required | Not required | Not required |
+## 特性
 
-> With `--device auto`, the service selects automatically: >=6GB VRAM uses 1.7B, 4-6GB uses 0.6B, no GPU falls back to CPU.
->
-> The above three columns are the **standard** image variants. The optional **vLLM** image (`latest-vllm`) is a distinct GPU-native streaming mode with its own segmentation, speaker and realtime behavior — see [vLLM vs Standard](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/vllm-vs-standard_EN.md).
+文件转写、实时推流和说话人校对共用 v2 服务。既可以在本机执行识别，也可以用 CPU 网关调用独立的模型服务。可按需开启 OpenAI 与 DashScope 兼容接口。
 
-### Source Code
+![使用随包合成对话模拟推流，查看实时定稿、说话人和场景得分](https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/docs/images/online.webp)
 
-[GitHub: qwen3-asr-service](https://github.com/LanceLRQ/qwen3-asr-service)
+### 选择镜像
 
-If you find this project helpful, please consider giving a ⭐ on [GitHub](https://github.com/LanceLRQ/qwen3-asr-service) and [Docker Hub](https://hub.docker.com/r/lancelrq/qwen3-asr-service) — it really helps!
+| 发布标签 | Linux 平台 | 运行环境 | 适用场景 |
+| --- | --- | --- | --- |
+| `latest`、`X.Y.Z` | amd64 | NVIDIA CUDA、Transformers | 本地 GPU、可选词级对齐、整句实时 |
+| `latest-cpu`、`X.Y.Z-cpu` | amd64、arm64 | Python 3.12、CPU PyTorch、OpenVINO | 本机 CPU 识别或 CPU 网关 |
+| `latest-vllm`、`X.Y.Z-vllm` | amd64 | NVIDIA CUDA、vLLM | 边说边出字，同时支持文件转写 |
 
----
+`X.Y.Z` 需替换为已有的版本号。生产部署建议固定版本或镜像摘要。两种 CPU 架构共用 `-cpu` 标签。显卡版需要匹配的 NVIDIA 驱动和容器 GPU 支持。
 
-基于 Qwen3-ASR 的简单、快速、高效语音识别 API 服务。离线长音频 + 实时流式转写，支持说话人分离 / 声纹库识别、OpenAI / DashScope 兼容接口与内置 Web UI；支持 GPU（CUDA）和 CPU（OpenVINO INT8）双模式推理。
-
-### Supported tags and respective Dockerfile links
-
-**GPU 版本**（CUDA 12.1，需要 NVIDIA GPU 和 nvidia-docker）
-- [`latest`, `2.4.2`](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docker/Dockerfile)
-- [`2.2.0`](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docker/Dockerfile) — 历史版本
-
-**CPU 版本**（多架构：amd64 + arm64，无需 GPU，适用于普通 Linux/Windows 服务器、Apple Silicon、ARM64 Linux 服务器）
-- [`latest-cpu`, `2.4.2-cpu`](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docker/Dockerfile.cpu) — 多架构 manifest，Docker 按本机架构自动选择 amd64 或 arm64
-- [`2.2.0-cpu`](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docker/Dockerfile.cpu) — 历史版本
-
-**vLLM 版本**（GPU 原生流式，amd64，需要 NVIDIA GPU 和 nvidia-docker）— *2.1.0 新增*
-- [`latest-vllm`, `2.4.2-vllm`](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docker/Dockerfile.vllm) — vLLM 原生引擎（基底 `vllm/vllm-openai`），新增实时逐句 partial→final 增量流式
-
-> 说明：自 2.0.2 起独立 `*-arm64` tag 已弃用，arm64 已并入多架构 `*-cpu` tag。历史 `2.0.0-arm64` / `1.2.0-arm64` 仍保留供存量用户使用。
-> `*-vllm` 镜像是独立、可选的纯 GPU 变体，不替代 `latest`；standard 模式行为不变。详见 [vLLM 与 standard 差异](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/vllm-vs-standard.md)。
-
-### 镜像版本对比
-
-| Tag | 基础镜像 | 架构 | 推理引擎 | NVIDIA GPU | 镜像体积（压缩 / 解压） |
-|-----|---------|------|---------|-----------|---------|
-| `latest` / `2.4.2` | `nvidia/cuda:12.1.1-runtime-ubuntu22.04` | amd64 | PyTorch (CUDA) | 需要 | ~4.9GB / ~8-10GB |
-| `latest-cpu` / `2.4.2-cpu` | `ubuntu:22.04` | amd64 + arm64（多架构） | OpenVINO（amd64: INT8 / arm64: FP32，运行时自选） | 不需要 | ~2GB / ~3-4GB |
-| `latest-vllm` / `2.4.2-vllm` | `vllm/vllm-openai:v0.14.0` | amd64 | vLLM（CUDA，原生流式） | 需要 | ~9GB / 体积较大 |
-
-### 特性
-
-- 支持 1s ~ 4 小时的长语音文件，自动 VAD 切片处理
-- 多格式支持：WAV / MP3 / FLAC / M4A / AAC / OGG / WMA / AMR / OPUS
-- 异步任务队列，提交后轮询结果
-- 句子级 / 单词级时间戳（GPU 模式）
-- **准确分句** *（2.2.0 新增）*：按标点 + 停顿 + 说话人切换重组句子，与处理切块时长解耦（不再按固定时长拦腰切句）
-- 可选标点恢复（CT-Transformer）
-- **说话人分离**：匿名标签（A/B/C…），`--enable-speaker` 开启
-- **声纹库识别**：真名识别接口 `/v2/speakers*`，`--enable-speaker-db` 开启（需配置 API 密钥）
-- **实时声纹登记 / speaker_id 回传** *（2.4.0 新增）*：按请求开关 `return_speaker_id` 回传声纹库 UUID（离线 `segments[].speaker_id`、实时 `final.speaker_id`），供客户端跨会话记忆声纹；实时另支持经 WebSocket `enroll` 消息登记当前说话人，服务端可选 `stream_speaker_auto_enroll` 自动登记
-- **音频标注** *（2.3.0 新增，可选）*：通用音频事件标注（AudioSet 全类，PANNs 527 类 / YAMNet 521 类）+ 派生场景（静音/说话/唱歌/音乐/其他）：离线结果加 `audio_events` 与每段 `scene`，实时流推 `scene` 消息，另有只打标不转写的 `POST /v2/audio/tag`。`--enable-audio-tagging` 开启
-- **实时语音转写**：WebSocket 端点，`--enable-stream` 开启
-- **vLLM 原生流式引擎** *（2.1.0 新增，可选）*：独立的纯 GPU 运行模式（`latest-vllm` 镜像），句内实时 `partial`→`final` 增量解码 + 长音频逐块转写，详见 [vLLM 与 standard 差异](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/vllm-vs-standard.md)
-- **OpenAI / DashScope 兼容接口**：drop-in `/compat/*` 端点（离线 + 实时），改 `base_url` 即接入，`--enable-openai-api` / `--enable-dashscope-api` 开启
-- 任务管理：列表查询、状态筛选、任务取消、历史任务持久化（跨重启可查）
-- 可选 Bearer Token API 认证（兼容 OpenAI 格式）
-- YAML 配置文件统一管理启动参数（首启自动生成）
-- 内置 Web UI，支持音频上传、进度展示、结果播放和导出；内置离线文档中心 `/web-ui/docs`
+**介绍页与镜像分别发布。** 2.4.2 等旧镜像没有新版原生同步、remote 网关和新版网页。体验尚未发布的功能，请[用对应源码构建](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/deployment.md#docker-部署)。独立网页和 CPU 纯 API 镜像需要从源码构建。
 
 ### 快速启动
 
-#### GPU 模式
+按上面的[容器命令](#run-a-container)选择一个版本。首次启动需下载模型。查看日志，等待健康检查返回 `ready`，然后打开 `http://127.0.0.1:8765/web-ui`。查看示例稿读取固定内容，用示例测试服务会上传录音。
 
-```bash
-docker run -d --gpus all \
-  -p 8765:8765 \
-  -v /path/to/models:/app/models \
-  -v /path/to/logs:/app/logs \
-  -v /path/to/data:/app/data \
-  --name qwen3-asr-service \
-  lancelrq/qwen3-asr-service:latest
-```
+### 配置与存储
 
-#### CPU 模式（x86）
+| 路径或参数 | 作用 |
+| --- | --- |
+| `/app/models` | 保存模型权重。本地 CPU 使用 OpenVINO，remote 网关仍需 FSMN 和启用的辅助模型 |
+| `/app/data` | 任务历史 `tasks.db` 和可选声纹库 `speakers.db`。升级前备份，不同服务实例分开挂载可写数据卷 |
+| `/app/logs` | 挂载后保留文件日志，容器输出可用 `docker logs` 查看 |
+| `/app/config.yaml` | 挂载已存在的配置文件，去掉 `--no-config`。优先级从高到低为命令行、YAML、环境变量、默认值。空 `api_key` 也会覆盖环境变量 |
+| `--web`、`--no-web` | 启用或关闭网页，关闭后仍可调用 API 和 FastAPI `/docs` |
+| `--enable-stream`、`--enable-task-store` | 启用实时接口与任务持久化。vLLM 始终开启实时转写 |
+| `--enable-speaker`、`--enable-speaker-db` | 分别启用匿名分人和声纹库，后者还需开启鉴权 |
+| `--enable-openai-api`、`--enable-dashscope-api` | 开启入站兼容接口，是否调用远端模型另行配置 |
 
-```bash
-docker run -d \
-  -p 8765:8765 \
-  -v /path/to/models:/app/models \
-  -v /path/to/logs:/app/logs \
-  -v /path/to/data:/app/data \
-  --name qwen3-asr-service \
-  lancelrq/qwen3-asr-service:latest-cpu
-```
+共享部署时配置鉴权和支持 WebSocket 升级的 HTTPS 代理。在镜像名前加 `-e ASR_API_KEY` 传入已设置的环境变量，受保护的请求携带 Bearer 认证头。健康与能力查询免认证，支持策略查询的版本可用 `GET /v2/policy` 验证密钥。
 
-#### ARM64（Apple Silicon、ARM64 Linux 服务器）
+### CPU 网关与独立网页 / Gateway and standalone UI
 
-ARM64 由多架构 `latest-cpu` tag 直接提供——在 ARM64 主机上 Docker 会自动拉取 arm64 镜像，直接按上面 CPU 模式使用 `latest-cpu` 即可：
+- **Remote** — Use the CPU image with `--serve-mode remote`. Set `ASR_REMOTE_BASE_URL` (including `/v1`), `ASR_REMOTE_API_KEY` and the matching `--remote-model`. Confirm audio may go upstream. Incremental streaming needs an additional `--remote-stream-url`. Check `stream.partial_results` separately from offline capabilities.
+- **CPU 网关**使用 CPU 镜像，配置 `--serve-mode remote`、含 `/v1` 的 `ASR_REMOTE_BASE_URL`、上游密钥 `ASR_REMOTE_API_KEY` 和正确的 `--remote-model`。确认音频允许转发。句中增量另需 `--remote-stream-url`，实际能力以 `stream.partial_results` 为准。
+- **Web only** — Build `docker/Dockerfile.web`. Route `/web-ui` to the web host and `/v2/` to ASR through one origin. For a CPU API image without the UI, build `docker/Dockerfile.cpu` with `--target api`.
+- **独立网页**用 `docker/Dockerfile.web` 构建，同源代理将 `/web-ui` 指向网页宿主，`/v2/` 指向识别服务。构建不包含网页文件的 CPU 镜像用 `docker/Dockerfile.cpu` 和 `--target api`。
 
-```bash
-docker run -d \
-  -p 8765:8765 \
-  -v /path/to/models:/app/models \
-  -v /path/to/logs:/app/logs \
-  -v /path/to/data:/app/data \
-  --name qwen3-asr-service \
-  lancelrq/qwen3-asr-service:latest-cpu
-```
-
-#### vLLM 模式（GPU 原生流式，2.1.0 新增）
-
-```bash
-docker run -d --gpus all \
-  -p 8765:8765 \
-  -v /path/to/models:/app/models \
-  -v /path/to/logs:/app/logs \
-  -v /path/to/data:/app/data \
-  --name qwen3-asr-vllm \
-  lancelrq/qwen3-asr-service:latest-vllm
-```
-
-> `latest-vllm` 镜像已内置 `--serve-mode vllm`，需要 NVIDIA GPU（CUDA，仅 amd64）。新增实时增量流式与长音频逐块转写，完整功能差异与取舍见 [vLLM 与 standard 差异](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/vllm-vs-standard.md)。如需与 standard 镜像并行运行，请映射不同的宿主端口（如 `-p 8766:8765`）。
-
-首次启动会自动下载模型文件，挂载 `/app/models` 目录可持久化模型避免重复下载。
-
-> CPU 镜像无需 NVIDIA GPU 和 nvidia-docker，开箱即用。
-
-### Docker Compose
-
-```yaml
-services:
-  asr:
-    image: lancelrq/qwen3-asr-service:latest
-    ports:
-      - "8765:8765"
-    # environment:
-    #   - ASR_API_KEY=sk-your-key-here
-    volumes:
-      - ./models:/app/models
-      - ./logs:/app/logs
-      - ./data:/app/data
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
-    command:
-      - --model-size=0.6b
-      - --device=auto
-      - --model-source=modelscope
-      - --enable-align
-      - --web
-      # - --enable-stream        # 实时 WebSocket 转写
-      # - --enable-task-store     # 离线任务持久化（结果跨重启可查）
-      # - --enable-speaker        # 说话人分离（匿名 A/B/C… 标签）
-      # - --enable-speaker-db     # 声纹库真名识别（需配合 --api-key）
-      # - --enable-openai-api     # OpenAI 兼容端点 /compat/openai/v1/*
-      # - --enable-dashscope-api  # DashScope 兼容端点 /compat/dashscope/*
-    restart: unless-stopped
-```
-
-### 启动参数
-
-所有参数均通过 `command` 传入：
-
-| 参数 | 取值 | 默认值 | 说明 |
-|------|------|--------|------|
-| `--device` | `auto` / `cuda` / `cpu` | `auto` | 运行设备，auto 自动检测 |
-| `--model-size` | `0.6b` / `1.7b` | 自动选择 | ASR 模型大小 |
-| `--enable-align` / `--no-align` | - | 启用 | 对齐模型（单词级时间戳） |
-| `--use-punc` | - | 关闭 | 标点恢复 |
-| `--model-source` | `modelscope` / `huggingface` | `modelscope` | 模型下载源 |
-| `--port` | 端口号 | `8765` | 监听端口 |
-| `--web` | - | 关闭 | 启用 Web UI（访问 `/web-ui`） |
-| `--max-segment` | 秒数 | `5` | VAD 切片合并最大时长 |
-| `--api-key` | 字符串 | 无 | API 密钥，启用 Bearer Token 认证 |
-| `--max-queue-size` | 数字 | `100` | 任务队列最大长度 |
-| `--enable-stream` | - | 关闭 | 实时转写端点 `WS /v2/asr/stream` |
-| `--enable-task-store` | - | 关闭 | 离线任务持久化（结果跨重启可查） |
-| `--enable-speaker` | - | 关闭 | 说话人分离（匿名 A/B/C… 标签） |
-| `--enable-speaker-db` | - | 关闭 | 声纹库真名识别（需 `--enable-speaker` + API 密钥） |
-| `--enable-openai-api` | - | 关闭 | OpenAI 兼容端点 `/compat/openai/v1/*`（实时 `WS /realtime` 需 `--enable-stream`） |
-| `--enable-dashscope-api` | - | 关闭 | DashScope 兼容端点 `/compat/dashscope/*`（实时 `WS /inference` 需 `--enable-stream`） |
-
-> 容器内部固定监听 `0.0.0.0`，通过 `-p` 映射端口即可从外部访问。
-> 完整参数表与 YAML 配置文件用法见 [配置文档](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/configuration.md)。
-
-### 数据卷
-
-| 容器路径 | 说明 |
-|---------|------|
-| `/app/models` | 模型文件（首次启动自动下载，建议挂载持久化） |
-| `/app/logs` | 服务日志 |
-| `/app/data` | SQLite 数据库：任务持久化库 `tasks.db` 与声纹库 `speakers.db`——挂出以跨容器重建保留 |
-
-### API 使用
-
-完整接口文档（参数、响应结构、错误码、WebSocket 实时协议）见 GitHub 仓库：
-
-- [API 文档 v2（默认版本）](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/api/v2.md) —— 按功能拆分为子文档：
-  - [基础接口与认证](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/api/v2/basics.md)
-  - [转写（离线批处理 + 实时推流）](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/api/v2/transcription.md)
-  - [任务管理](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/api/v2/tasks.md)
-  - [说话人分离与声纹库](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/api/v2/speakers.md)
-- [API 文档 v1（兼容版本）](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/api/v1.md)
-- [兼容接口（OpenAI / DashScope drop-in，离线 + 实时）](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/api/compat.md)
-- [配置文档（启动参数 / config.yaml / 任务持久化）](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/configuration.md)
-- [vLLM 与 standard 差异（vLLM 原生流式模式的功能差异与选型参考）](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/vllm-vs-standard.md)
-
-快速验证：
-
-```bash
-# 健康检查
-curl http://localhost:8765/v2/health
-
-# 提交任务（启用认证时加 -H "Authorization: Bearer sk-your-key-here"）
-curl -X POST http://localhost:8765/v2/asr -F "file=@audio.wav"
-
-# 查询结果
-curl http://localhost:8765/v2/tasks/{task_id}
-```
-
-### 运行模式对比
-
-| | GPU 模式 | CPU 模式 (amd64) | CPU 模式 (arm64) |
-|--|---------|---------|-----------|
-| 镜像 Tag | `latest` | `latest-cpu` | `latest-cpu`（同一多架构 tag） |
-| 推理引擎 | PyTorch (CUDA) | OpenVINO (INT8) | OpenVINO (FP32) |
-| 对齐（字级时间戳） | 支持 | 不支持 | 不支持 |
-| 显存/内存需求 | ~2-8GB 显存 | ~4-6GB 内存 | ~4-6GB 内存 |
-| 模型来源 | ModelScope / HuggingFace | HuggingFace | HuggingFace |
-| NVIDIA GPU | 需要 | 不需要 | 不需要 |
-
-> `--device auto` 时根据显存自动选择：>=6GB 用 1.7B，4-6GB 用 0.6B，无 GPU 回退 CPU。
->
-> 上表三列为 **standard** 镜像的运行变体。可选的 **vLLM** 镜像（`latest-vllm`）是独立的 GPU 原生流式模式，分段、说话人与实时行为不同——详见 [vLLM 与 standard 差异](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/vllm-vs-standard.md)。
-
-### 源码
-
-[GitHub: qwen3-asr-service](https://github.com/LanceLRQ/qwen3-asr-service)
-
-如果这个项目对你有帮助，欢迎给 [GitHub 仓库](https://github.com/LanceLRQ/qwen3-asr-service) 和 [Docker Hub](https://hub.docker.com/r/lancelrq/qwen3-asr-service) 点个 ⭐，你的支持是项目持续更新的动力！
+[部署与回退](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/deployment.md) · [配置手册](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/configuration.md) · [架构图解](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/architecture.md) · [网页使用](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/webui.md) · [API v2](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/api/v2.md) · [兼容协议](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/api/compat.md) · [复制 Agent Skill](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/skills/qwen3-asr-service/SKILL.md)
