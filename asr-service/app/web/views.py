@@ -16,6 +16,7 @@ def _page(content: str) -> HTMLResponse:
 def build_web_router(repo_root: Path) -> APIRouter:
     router = APIRouter(prefix="/web-ui", default_response_class=HTMLResponse)
 
+    @router.get("/tasks")
     @router.get("")
     def web_ui():
         return _page(load_page("index"))

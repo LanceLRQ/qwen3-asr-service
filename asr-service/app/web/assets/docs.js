@@ -25,22 +25,141 @@ if (docLang !== locale.value && docAlt && (location.pathname === '/web-ui/docs' 
   mountApp({
     setup() {
       const home = /\/docs(?:\/readme(?:_zh)?)?\/?$/.test(location.pathname)
-      return { topics, tr, docLink, home }
+      const { ref, computed, onMounted, onBeforeUnmount, nextTick } = Vue
+      const hash = ref(location.hash)
+      const panel = computed(() => !home || (hash.value && hash.value !== '#examples') ? 'article' :
+        hash.value === '#examples' ? 'examples' : 'start')
+      const pages = [
+        ['start', '#', tr('快速帮助', 'Quick help')],
+        ['examples', '#examples', tr('接入示例', 'Examples')],
+        ['article', '#project', tr('项目说明', 'Overview')],
+      ]
+      const endpoints = [
+        [tr('文件转写', 'Transcribe a file'), 'POST', '/v2/asr', 'transcription'],
+        [tr('查询任务', 'Get a task'), 'GET', '/v2/tasks/{task_id}', 'tasks'],
+        [tr('实时转写', 'Live transcription'), 'WS', '/v2/asr/stream', 'transcription', '实时转写', 'real-time-transcription'],
+        [tr('声音事件', 'Sound events'), 'POST', '/v2/audio/tag', 'transcription', '音频标注', 'audio-tagging'],
+      ]
+      const source = ref('file')
+      const content = ref(null)
+      const directory = ref(null)
+      const chapters = ref([])
+      const query = ref('')
+      const empty = ref(false)
+      const compact = matchMedia('(max-width: 960px)')
+      const mobile = ref(compact.matches)
+      function layout() {
+        mobile.value = compact.matches
+        query.value = ''
+      }
+      function search() {
+        const term = query.value.trim().toLocaleLowerCase()
+        const links = directory.value.querySelectorAll('a')
+        for (const link of links) link.hidden = !link.textContent.toLocaleLowerCase().includes(term)
+        empty.value = !Array.from(links).some(link => !link.hidden)
+      }
+      function jump(anchor) {
+        if (hash.value === anchor) locate()
+        else location.hash = anchor
+      }
+      function locate() {
+        hash.value = location.hash
+        nextTick(() => {
+          const target = content.value.querySelector(':target')
+          if (target) target.scrollIntoView()
+          else if (panel.value !== 'article' || !hash.value || hash.value === '#project') content.value.scrollTop = 0
+        })
+      }
+      onMounted(() => {
+        chapters.value = Array.from(content.value.querySelectorAll('h2[id],h3[id]'), heading => ({
+          hash: '#' + encodeURIComponent(heading.id), label: heading.textContent,
+        }))
+        compact.addEventListener('change', layout)
+        window.addEventListener('hashchange', locate)
+        locate()
+      })
+      onBeforeUnmount(() => {
+        compact.removeEventListener('change', layout)
+        window.removeEventListener('hashchange', locate)
+      })
+      return { tr, topics, docLink, home, panel, pages, endpoints, source, content, directory, mobile, jump, query, empty, search, chapters, hash }
     },
     template: `
-      <section v-if="home" class="help-start stack">
-        <h2 class="panel-title"><a-icon name="docs" size="18"></a-icon>{{ tr('快速帮助', 'Quick help') }}</h2>
-        <nav class="help-topics" :aria-label="tr('快速帮助', 'Quick help')">
-          <a v-for="[zh, en, hash] in topics" :key="hash" :href="docLink('webui') + '#' + tr(zh, hash)">
-            {{ tr(zh, en) }} <a-icon name="arrow"></a-icon>
-          </a>
-        </nav>
-        <div class="actions">
-          <a class="btn primary" href="/web-ui">{{ tr('文件转写', 'Transcribe') }}</a>
-          <a class="btn quiet" :href="docLink('deployment') + '#web-ui'">{{ tr('部署', 'Deployment') }}</a>
-          <a class="btn quiet" :href="docLink('configuration')">{{ tr('配置', 'Configuration') }}</a>
-        </div>
-        <tool-panel kind="examples" source="file"></tool-panel>
-      </section>`,
+      <div class="docs-layout">
+        <main class="docs-content">
+          <header class="docs-heading spread">
+            <h1 v-if="home">{{ tr('帮助与接入', 'Help & integration') }}</h1>
+            <a v-else class="btn quiet" :href="docLink('readme')"><a-icon name="back"></a-icon>{{ tr('快速帮助', 'Quick help') }}</a>
+            <button v-if="mobile" class="btn docs-menu" @click="directory.showModal()" aria-haspopup="dialog">
+              <a-icon name="list"></a-icon>{{ tr('目录', 'Docs') }}</button>
+          </header>
+          <div v-if="home || chapters.length" class="docs-tools spread">
+            <nav v-if="home" class="help-tabs actions" :aria-label="tr('帮助与接入', 'Help & integration')">
+              <a v-for="[id, url, name] in pages" :key="id" :href="url" :aria-current="panel === id ? 'page' : null">{{ name }}</a>
+            </nav>
+            <select class="field" v-if="panel === 'article' && chapters.length" :aria-label="tr('跳转章节', 'Jump to section')"
+              :value="chapters.some(c => c.hash === hash) ? hash : ''" @change="jump($event.target.value)">
+              <option disabled value="">{{ tr('跳转章节', 'Jump to section') }}</option>
+              <option v-for="item in chapters" :key="item.hash" :value="item.hash">{{ item.label }}</option>
+            </select>
+          </div>
+          <div ref="content" class="docs-scroll">
+            <div v-if="panel === 'start'" class="help-start">
+              <section>
+                <div class="spread">
+                  <h2>{{ tr('转写指南', 'Transcription guide') }}</h2>
+                  <a class="btn primary" href="/web-ui"><a-icon name="offline"></a-icon>{{ tr('文件转写', 'Transcribe') }}</a>
+                </div>
+                <nav class="help-topics" :aria-label="tr('快速帮助', 'Quick help')">
+                  <a v-for="([zh, en, anchor], index) in topics" :key="anchor" :href="docLink('webui') + '#' + tr(zh, anchor)">
+                    <a-icon :name="['play','history','mic','api'][index]" size="18"></a-icon>
+                    <span>{{ tr(zh, en) }}</span><a-icon name="arrow"></a-icon>
+                  </a>
+                </nav>
+              </section>
+              <section>
+                <div class="spread">
+                  <h2>{{ tr('常用接口', 'Common endpoints') }}</h2>
+                  <a class="btn quiet" :href="docLink('api/v2')">API v2 <a-icon name="arrow"></a-icon></a>
+                </div>
+                <a class="endpoint" v-for="[label, method, path, slug, zh, en] in endpoints" :key="path"
+                  :href="docLink('api/v2/' + slug) + (zh ? '#' + tr(zh, en) : '')">
+                  <strong>{{ method }}</strong><code>{{ path }}</code><span>{{ label }}</span><a-icon name="arrow"></a-icon>
+                </a>
+              </section>
+              <nav class="guide-links actions">
+                <a class="btn" :href="docLink('deployment') + '#web-ui'"><a-icon name="chip"></a-icon>{{ tr('部署', 'Deployment') }}</a>
+                <a class="btn" :href="docLink('configuration')"><a-icon name="sliders"></a-icon>{{ tr('配置', 'Configuration') }}</a>
+                <a class="btn" :href="docLink('troubleshooting')">{{ tr('调优与排错', 'Troubleshooting') }}</a>
+              </nav>
+            </div>
+            <div v-else-if="panel === 'examples'" class="help-examples">
+              <label class="actions">{{ tr('接入方式', 'Use case') }}
+                <select class="field" v-model="source">
+                  <option value="file">{{ tr('文件转写', 'File transcription') }}</option>
+                  <option value="live">{{ tr('实时转写', 'Live transcription') }}</option>
+                  <option value="events">{{ tr('声音事件', 'Sound events') }}</option>
+                </select>
+              </label>
+              <tool-panel kind="examples" :key="source" :source="source" open></tool-panel>
+            </div>
+            <div v-show="panel === 'article'"><slot></slot></div>
+          </div>
+        </main>
+        <component :is="mobile ? 'dialog' : 'aside'" class="docs-index" ref="directory" aria-labelledby="docs-title"
+          @click.self="mobile && directory.close()">
+          <header class="spread">
+            <h2 id="docs-title">{{ tr('文档目录', 'Documentation') }}</h2>
+            <button v-if="mobile" class="iconbtn" :aria-label="tr('关闭', 'Close')" @click="directory.close()"><a-icon name="close"></a-icon></button>
+          </header>
+          <div class="reader-search actions">
+            <a-icon name="search"></a-icon>
+            <input type="search" class="field" v-model="query" @input="search" :aria-label="tr('搜索文档标题', 'Find a document')"
+              :placeholder="tr('搜索文档标题', 'Find a document')">
+          </div>
+          <p v-if="empty && query" role="status" class="note">{{ tr('没有匹配的文档', 'No matching documents') }}</p>
+          <slot name="navigation"></slot>
+        </component>
+      </div>`,
   })
 }

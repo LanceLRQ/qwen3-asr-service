@@ -51,8 +51,7 @@ export function normalizeTranscript(raw, source = 'file', enrollments) {
 // 句间、片头、片尾保留独立行，未标时间的事件放到末尾，不改变原稿段号或导出顺序。
 export function alignEvents(rows, timedRows, events) {
   // 事件时间是整数毫秒。消除秒转毫秒的浮点尾差，保留原稿时间供回听与导出。
-  const groups = rows.map(row => ({ index: row.index, events: [] }))
-  const before = new Map()
+  const slots = rows.map(row => ({ index: row.index, start: row.start, events: [] }))
   let cursor = 0
   for (const event of events) {
     const start = event.start
@@ -63,22 +62,34 @@ export function alignEvents(rows, timedRows, events) {
     const next = valid && timedRows[cursor]
     const from = next && Math.round(next.start)
     if (next && (from <= start || (event.end != null && from < event.end))) {
-      groups[next.index].events.push(event)
+      slots[next.index].events.push(event)
     } else {
-      const at = next ? next.index : rows.length
-      if (!before.has(at)) before.set(at, [])
-      before.get(at).push(event)
+      slots.push({ start: valid ? start : null, events: [event] })
     }
   }
-  const slots = [], positions = []
-  for (let i = 0; i <= rows.length; i++) {
-    for (const event of before.get(i) || []) slots.push({ events: [event] })
-    if (i < rows.length) {
-      positions.push(slots.length)
-      slots.push(groups[i])
-    }
-  }
-  return { slots, positions }
+  return slots
+}
+
+// 只改变显示顺序。行号仍指向原稿，搜索、跟随和虚拟滚动都使用同一份映射。
+export function projectReader(slots, rows, speaker, showEvents, descending) {
+  const view = slots.filter(({ index }) => index == null
+    ? showEvents && speaker == null
+    : speaker == null || (rows[index].speaker || '') === speaker)
+  const direction = descending ? -1 : 1
+  view.sort((a, b) => {
+    if (a.start == null || b.start == null) return (a.start == null) - (b.start == null)
+    return (a.start - b.start) * direction
+  })
+  const positions = [], order = [], ranks = []
+  let count = 0
+  view.forEach(({ index, events }, i) => {
+    count += events.length
+    if (index == null) return
+    positions[index] = i
+    ranks[index] = order.length
+    order.push(index)
+  })
+  return { slots: view, positions, order, ranks, count }
 }
 
 // 草稿跟随本页的具体任务。以段号改字、以本稿标签改名，绝不替换正文中的同名字符串。

@@ -107,17 +107,12 @@ export default {
           </select>
         </div>
       </div>
-      <p v-if="!options" class="note">{{ tr('通用示例，没有本次请求的参数快照。', 'Generic example. No request snapshot is available.') }}</p>
+      <p v-if="!options" class="note">{{ tr('通用示例，未保存原参数。', 'Generic example. No request snapshot is available.') }}</p>
       <p v-if="customPreset" class="note">{{ tr('自定义场景名未写入示例，请核实后补充。', 'Review and add the custom scene preset separately.') }}</p>
       <p v-if="options?.identify_speakers" class="notice">{{ tr('示例含声纹匹配，可能自动登记。再次提交前请确认授权。', 'Voiceprint matching may auto-enroll speakers. Check consent before sending audio again.') }}</p>
-      <p v-if="live">{{ tr('Python 3.11+ 和 websockets 16，使用 16 kHz 单声道 PCM16 WAV。只输出定稿，等待正常结束。', 'Python 3.11+ and websockets 16. Use a mono 16 kHz PCM16 WAV. Print finals and wait for a normal close.') }}</p>
-      <p v-else-if="tag">{{ tr('只标注声音事件，无转写任务或历史。', 'Sound events only. No task or transcript history.') }}</p>
-      <p v-else>{{ sync ? tr('同步返回结果，没有任务号或历史。', 'Synchronous result. No task ID or history.') :
-        tr('提交一次，按任务号查询到终态。', 'Submit once and poll the task ID until it finishes.') }}</p>
-      <p class="note">{{ tr('用 ASR_URL 指定服务根地址，ASR_AUDIO 指定音频路径。需要鉴权时设置 ASR_API_KEY。', 'Set ASR_URL to the service origin, ASR_AUDIO to the file path and ASR_API_KEY if authentication is required.') }}</p>
       <button v-if="failed" class="btn" @click="load">{{ tr('重试读取示例', 'Retry loading example') }}</button>
       <template v-else-if="code">
-        <textarea id="request-code" class="field" rows="12" spellcheck="false" ref="input" readonly :value="code"
+        <textarea id="request-code" class="field" rows="10" wrap="off" spellcheck="false" ref="input" readonly :value="code"
           :aria-label="tr('接入代码', 'Integration code')"></textarea>
         <div class="actions">
           <button class="btn" id="copy-code" @click="copy">{{ tr('复制代码', 'Copy code') }}</button>
@@ -126,11 +121,19 @@ export default {
         </div>
       </template>
       <p v-else role="status">{{ tr('正在读取示例…', 'Loading example…') }}</p>
-      <p v-if="!live && !tag" class="note">{{ tr('HTTP 客户端连接已运行的服务。Python 的 open_offline 会在调用进程内加载模型。', 'HTTP clients use an existing service. Python open_offline loads models in the caller process.') }}
-        <a :href="docLink('development')">{{ tr('开发指南', 'Development') }}</a></p>
-      <p v-if="service.caps?.compat?.openai === true" class="note"><a :href="docLink('api/compat/openai')">OpenAI</a>
-        · {{ tr('转写返回 text 或 verbose_json，不能直接按原生任务号读取。', 'Transcription returns text or verbose_json, not a native task ID.') }}</p>
-      <p v-if="service.caps?.compat?.dashscope === true" class="note"><a :href="docLink('api/compat/dashscope')">DashScope</a>
-        · {{ tr('文件模式使用 output.task_id 和 output.task_status，按兼容接口取结果。', 'File mode uses output.task_id and output.task_status with its own result endpoint.') }}</p>
+      <details class="example-help">
+        <summary>{{ tr('运行说明与兼容接口', 'Usage and compatible APIs') }}</summary>
+        <p v-if="live">{{ tr('Python 3.11+ 和 websockets 16，使用 16 kHz 单声道 PCM16 WAV。只输出定稿，等待正常结束。', 'Python 3.11+ and websockets 16. Use a mono 16 kHz PCM16 WAV. Print finals and wait for a normal close.') }}</p>
+        <p v-else-if="tag">{{ tr('只标注声音事件，无转写任务或历史。', 'Sound events only. No task or transcript history.') }}</p>
+        <p v-else>{{ sync ? tr('同步返回结果，没有任务号或历史。', 'Synchronous result. No task ID or history.') :
+          tr('提交一次，按任务号查询到终态。', 'Submit once and poll the task ID until it finishes.') }}</p>
+        <p class="note">{{ tr('用 ASR_URL 指定服务根地址，ASR_AUDIO 指定音频路径。需要鉴权时设置 ASR_API_KEY。', 'Set ASR_URL to the service origin, ASR_AUDIO to the file path and ASR_API_KEY if authentication is required.') }}</p>
+        <p v-if="!live && !tag" class="note">{{ tr('HTTP 客户端连接已运行的服务。Python 的 open_offline 会在调用进程内加载模型。', 'HTTP clients use an existing service. Python open_offline loads models in the caller process.') }}
+          <a :href="docLink('development')">{{ tr('开发指南', 'Development') }}</a></p>
+        <p v-if="service.caps?.compat?.openai === true" class="note"><a :href="docLink('api/compat/openai')">OpenAI</a>
+          · {{ tr('转写返回 text 或 verbose_json，不能直接按原生任务号读取。', 'Transcription returns text or verbose_json, not a native task ID.') }}</p>
+        <p v-if="service.caps?.compat?.dashscope === true" class="note"><a :href="docLink('api/compat/dashscope')">DashScope</a>
+          · {{ tr('文件模式使用 output.task_id 和 output.task_status，按兼容接口取结果。', 'File mode uses output.task_id and output.task_status with its own result endpoint.') }}</p>
+      </details>
     </div>`,
 }

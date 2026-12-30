@@ -29,6 +29,7 @@ async function visit(page, fixture, segments, options = {}) {
 }
 
 async function download(page, format) {
+  await page.locator('.export-trigger').click()
   const waiting = page.waitForEvent('download')
   await page.locator('[data-export="' + format + '"]').click()
   const result = await waiting
@@ -159,7 +160,7 @@ test('纯事件列表按窗口渲染，手机可在详情与事件间往返', as
   await expect(page.locator('.event-label').last()).toHaveText('声999')
   expect(await page.locator('.event-row').count()).toBeLessThan(50)
   await page.getByRole('button', { name: '详情与导出' }).click()
-  await expect(page.locator('[data-export=txt]')).toBeInViewport()
+  await expect(page.locator('.export-trigger')).toBeInViewport()
   await page.getByRole('button', { name: '返回事件' }).click()
   await expect(page.locator('.events-title')).toBeInViewport()
 })
@@ -182,7 +183,8 @@ test('稿件工具桌面支持键盘切换，手机纵向展开，示例和 JSON
   await tabs.nth(1).press('Home')
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(tabs).toHaveCount(0)
-  await expect(page.locator('.reader-tools details[open]')).toHaveCount(0)
+  await page.locator('.reading-pane .details-link').click()
+  await expect(page.locator('.reader-tools details[open]')).toHaveCount(1)
   await page.locator('#panel-raw summary').click()
   await expect(json).toBeVisible()
   await page.setViewportSize({ width: 1440, height: 900 })
@@ -248,6 +250,7 @@ test('千句稿只渲染附近段落，搜索和导出使用全部句子', async
 
 test('非法时间明确指出段号，TXT 仍保留全部正文', async ({ page, fixture }) => {
   await visit(page, fixture, [example[0], { text: '没有时间' }])
+  await page.locator('.export-trigger').click()
   await page.locator('[data-export="vtt"]').click()
   await expect(page.locator('.export-issues')).toContainText('2')
   await expect(page.locator('.export-issues')).toContainText('缺少')
@@ -257,6 +260,7 @@ test('非法时间明确指出段号，TXT 仍保留全部正文', async ({ page
 test('空识别不给出虚构正文，仍能核对 JSON', async ({ page, fixture }) => {
   await visit(page, fixture, [])
   await expect(page.locator('.reader')).toContainText('没有检测到可转写的语音')
+  await page.locator('.export-trigger').click()
   await expect(page.locator('[data-export=srt]')).toHaveCount(0)
   await expect(page.locator('[data-export=json]')).toBeVisible()
 })
@@ -338,6 +342,7 @@ test('越界与重叠词按句回落，零时长不连带删除其他合法词',
 
 test('千条缺口和字幕错误均分页且可定位', async ({ page, fixture }) => {
   await visit(page, fixture, Array.from({ length: 1000 }, () => ({ text: '[识别失败]' })), { warnings: ['asr'] })
+  await page.locator('.export-trigger').click()
   await page.locator('[data-export=srt]').click()
   const problems = page.locator('.export-issues')
   await expect(problems).toContainText('1000')
@@ -363,4 +368,92 @@ test('稿件已加载、API 离线，首次复制和下载只按需获取格式�
   expect((await download(page, 'srt')).text).toContain('谢谢。')
   expect(fixture.calls.slice(start).filter(path => path.startsWith('/v2/'))).toEqual([])
   expect(fixture.calls.filter(path => path.endsWith('/export.js'))).toHaveLength(1)
+})
+
+test('按说话人筛选、隐藏事件和时间倒序共用可见行，下载仍按原序', async ({ page, fixture }) => {
+  const segments = [{ ...example[0], scene: 'music' }, ...example.slice(1), { text: '未标注' }]
+  const events = [{ label: '风声', start_ms: 500, end_ms: 850 }, { label: '掌声', start_ms: 3200, end_ms: 3900 }]
+  await visit(page, fixture, segments, { audio_events: events })
+  const lines = page.locator('.timeline .line-text')
+  const trigger = page.locator('.filter-trigger')
+  const speaker = page.locator('#reader-speaker')
+  const close = () => page.getByRole('button', { name: '完成', exact: true }).click()
+  await expect(page.locator('.event-only')).toHaveCount(1)
+  await page.locator('.reader-columns button').click()
+  await expect(lines).toHaveText(['谢谢。', 'B 回答。', 'A 先说。', '未标注'])
+  await trigger.click()
+  await page.locator('.events-toggle input').uncheck()
+  await close()
+  await expect(page.locator('.reader-columns, .event-only, .events-cell')).toHaveCount(0)
+  await expect(lines).toHaveCount(4)
+  await trigger.click()
+  await speaker.selectOption('A')
+  await close()
+  await expect(lines).toHaveText(['谢谢。', 'A 先说。'])
+  await page.getByRole('button', { name: '下一句', exact: true }).click()
+  await expect(page.locator('.current .line-text')).toHaveText('A 先说。')
+  await lines.last().press('ArrowUp')
+  await expect(lines.first()).toBeFocused()
+  const search = page.locator('.reader-search input')
+  await search.fill('回答')
+  await expect(page.locator('.reader-search [role=status]')).toHaveText('0 处')
+  await search.fill('先说')
+  await search.press('Enter')
+  await expect(page.locator('.current .line-text')).toHaveText('A 先说。')
+  const txt = (await download(page, 'txt')).text
+  expect(txt).toMatch(/A 先说。[\s\S]*B 回答。[\s\S]*谢谢。[\s\S]*未标注/)
+  await trigger.click()
+  await speaker.selectOption({ label: '未区分' })
+  await close()
+  await expect(lines).toHaveText(['未标注'])
+  await trigger.click()
+  await page.getByRole('button', { name: '重置', exact: true }).click()
+  await close()
+  await expect(lines).toHaveText(segments.map(row => row.text))
+  await expect(page.locator('.event-only')).toHaveCount(1)
+  await expect(trigger).toHaveAttribute('aria-pressed', 'false')
+})
+
+test('桌面和手机的详情中间独立滚动，摘要与底部操作保持固定', async ({ page, fixture }) => {
+  const segments = Array.from({ length: 1600 }, (_, i) => ({
+    text: '访谈第' + i + '段', start: 2 * i, end: 2 * i + 1, speaker: i % 2 ? 'B' : 'A',
+  }))
+  await page.setViewportSize({ width: 1440, height: 740 })
+  await visit(page, fixture, segments)
+  await page.locator('.filter-trigger').click()
+  await page.locator('#reader-speaker').selectOption('A')
+  await page.keyboard.press('Escape')
+  await page.locator('.sort-order').click()
+  await expect(page.locator('.line-text').first()).toHaveText('访谈第1598段')
+  const find = page.locator('.reader-search input')
+  await find.fill('访谈第0段')
+  await find.press('Enter')
+  await expect(page.locator('.current .line-text')).toHaveText('访谈第0段')
+  expect(await page.locator('.line-text').count()).toBeLessThan(50)
+  for (const [width, height] of [[1440, 740], [1440, 510], [390, 740]]) {
+    await page.setViewportSize({ width, height })
+    const sheet = width === 390 || height === 510
+    if (sheet) await page.locator('.reading-pane .details-link').click()
+    if (width === 390) {
+      await page.locator('#panel-raw summary').click()
+    } else {
+      await page.locator('#tab-raw').click()
+      await expect(page.locator('.speaker-jump').first()).toBeHidden()
+    }
+    const bounds = () => page.locator('.inspector-heading,.delivery').evaluateAll(nodes =>
+      nodes.map(el => el.getBoundingClientRect().y))
+    const before = await bounds()
+    await expect(page.locator('.inspector .json-pre')).toBeVisible()
+    expect(await page.locator('.reader-tools').evaluate(el => {
+      el.scrollTop = 700
+      return el.scrollTop
+    })).toBeGreaterThan(0)
+    expect(await bounds()).toEqual(before)
+    await expect(page.locator('.export-trigger')).toBeInViewport({ ratio: 1 })
+    await page.locator('.import-trigger').click()
+    await expect(page.locator('#reuse-file')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.inspector')).toBeVisible()
+    if (sheet) await page.locator('.inspector .details-link').click()
+  }
 })

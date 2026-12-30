@@ -6,10 +6,17 @@ export function useReaderWindow(slots) {
   const top = ref(0)
   const height = ref(0)
   // 显示行包含独立事件，与原稿段号分开计数。用树状数组累计实测高度与预估值的差，单行换行不用重建整张偏移表。
-  const count = slots.length
   const estimate = 64
-  const sizes = new Uint32Array(count)
-  const delta = shallowRef(new Float64Array(count + 1))
+  const delta = shallowRef()
+  let count, sizes
+  // 排序、筛选会改变槽位，旧行高不能沿用到另一句。
+  watch(slots, next => {
+    count = next.length
+    sizes = new Uint32Array(count)
+    delta.value = new Float64Array(count + 1)
+    top.value = 0
+    if (viewport.value) viewport.value.scrollTop = 0
+  }, { immediate: true, flush: 'sync' })
   function offset(index) {
     const tree = delta.value
     let y = index * estimate
@@ -29,7 +36,7 @@ export function useReaderWindow(slots) {
     const start = Math.max(0, indexAt(top.value) - 4)
     const end = Math.min(count, indexAt(top.value + height.value) + 5)
     return {
-      start, rows: slots.slice(start, end),
+      start, rows: slots.value.slice(start, end),
       style: { paddingTop: offset(start) + 'px', paddingBottom: offset(count) - offset(end) + 'px' },
     }
   })

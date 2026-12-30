@@ -372,7 +372,9 @@ mountApp({
     watch(() => current.value?.data?.result, result => {
       if (result && !Reader.value) loadReader()
     })
-    watch(locale, () => { document.title = tr('文件转写', 'Transcribe') + ' · Qwen3-ASR' }, { immediate: true })
+    watch([locale, () => tasks.history.open], () => {
+      document.title = (tasks.history.open ? tr('服务任务', 'Service tasks') : tr('文件转写', 'Transcribe')) + ' · Qwen3-ASR'
+    }, { immediate: true })
     const transfer = computed(() => current.value?.transfer)
     const uploaded = computed(() => {
       const t = transfer.value
@@ -397,13 +399,13 @@ mountApp({
       transfer, uploaded, processing, percent, size, peak, audioSrc, dirtyChange, Reader, loadReader, loadFailed }
   },
   template: `
-    <main class="file-page stack" :class="{ reviewing: current?.data?.result, 'task-page': !configuring }">
+    <main class="file-page stack" :class="{ reviewing: !history.open && current?.data?.result, 'task-page': !configuring, 'queue-page': history.open }">
       <div v-if="service.keyPending" class="notice spread" role="status">
         {{ tr('其他页面已更改密钥。本页暂用原凭据，已暂停后续上传。切换前请下载校对稿。', 'Key changed elsewhere. This page keeps its original credentials and pauses new uploads. Download edits before switching.') }}
         <button class="btn" id="sync-key" :disabled="uploading" @click="syncStoredKey(false)">{{ tr('同步密钥', 'Apply key change') }}</button>
       </div>
       <input type="file" id="audio-input" multiple @cancel="reuseSource = null" accept="audio/*,.amr,.wma,.opus" hidden ref="picker" @change="pick($event.target.files)">
-      <div class="spread page-title">
+      <div v-if="!history.open" class="spread page-title">
         <div class="actions file-heading">
           <button v-if="current" class="iconbtn" :aria-label="tr('返回文件转写', 'Back to files')" @click="home"><a-icon name="back" size="20"></a-icon></button>
           <h1 v-if="configuring">{{ tr('新建转写', 'New transcription') }}</h1>
@@ -421,32 +423,59 @@ mountApp({
             @click="$refs.options.scrollIntoView({ block: 'start' }); $refs.options.focus({ preventScroll: true })">
             <a-icon name="sliders"></a-icon><span>{{ tr('设置', 'Settings') }}</span>
           </button>
-          <button class="btn" :aria-label="tr('服务任务', 'Service tasks')" :aria-expanded="history.open"
-            @click="history.open = !history.open; history.open && $nextTick(() => $refs.historyPanel?.scrollIntoView({ block: 'start' }))">
+          <button class="btn" :aria-label="tr('服务任务', 'Service tasks')" @click="history.open = true">
             <a-icon name="history"></a-icon><span>{{ tr('服务任务', 'Service tasks') }}</span></button>
         </div>
       </div>
-      <section v-if="history.open" ref="historyPanel" class="task-dock">
-        <div class="stack history">
-          <form class="actions" @submit.prevent="searchHistory">
-            <select v-model="history.filter" :aria-label="tr('任务状态', 'Task status')">
-              <option value="">{{ tr('不限状态', 'All states') }}</option>
-              <option v-for="status in statuses" :value="status" :key="status">{{ statusText({ status }) }}</option>
-            </select>
+      <section v-if="history.open" class="history">
+        <header class="spread queue-heading">
+          <div class="actions">
+            <button class="iconbtn" :aria-label="tr('返回文件转写', 'Back to files')" @click="history.open = false"><a-icon name="back" size="20"></a-icon></button>
+            <h1>{{ tr('服务任务', 'Service tasks') }}</h1>
+            <field-help field="retention" :label="tr('保留策略', 'Retention')" :text="policyText +
+              (service.policy?.task_result_ttl_seconds != null ? tr(' 内存结果保留秒数', ' In-memory retention (s)') + ' · ' + service.policy.task_result_ttl_seconds +
+                tr('，清理间隔', ', cleanup interval (s)') + ' · ' + service.policy.task_cleanup_interval_seconds : '')"></field-help>
+          </div>
+          <button class="btn primary" @click="history.open = false; home()"><a-icon name="upload"></a-icon>{{ tr('新建转写', 'New transcription') }}</button>
+        </header>
+        <form class="actions queue-filter" @submit.prevent="searchHistory">
+          <select class="field" v-model="history.filter" :aria-label="tr('任务状态', 'Task status')">
+            <option value="">{{ tr('不限状态', 'All states') }}</option>
+            <option v-for="status in statuses" :value="status" :key="status">{{ statusText({ status }) }}</option>
+          </select>
+          <label class="reader-search actions">
+            <a-icon name="search"></a-icon>
             <input id="history-query" type="search" class="field" v-model.trim="history.search" maxlength="255"
-              :aria-label="tr('文件名', 'File name')" :placeholder="paged ? tr('搜索服务历史', 'Search service history') : tr('搜索已加载文件', 'Search loaded names')">
-            <button class="btn" :disabled="history.loading">{{ tr('搜索', 'Search') }}</button>
-            <button class="btn quiet" type="button" :disabled="history.loading" @click="loadHistory">{{ tr('刷新', 'Refresh') }}</button>
-          </form>
-          <p class="note">{{ policyText }} {{ tr('这里显示当前凭据可见的共享任务。', 'Shared tasks accessible with your credentials.') }}</p>
-          <p v-if="service.policy?.task_result_ttl_seconds != null" class="note">
-            {{ tr('内存结果保留秒数', 'In-memory retention (s)') }} · {{ service.policy.task_result_ttl_seconds }}
-            {{ tr('清理间隔', 'Cleanup interval (s)') }} · {{ service.policy.task_cleanup_interval_seconds }}
-          </p>
-          <p v-if="history.issue" role="alert">{{ explain(history.issue) }}</p>
-          <p v-if="history.notice" role="status">{{ history.notice }}</p>
-          <p v-if="!history.issue && !history.loading && !rows.length">{{ tr('暂无任务', 'No tasks') }}</p>
-          <div class="spread">
+              :aria-label="tr('文件名', 'File name')" :placeholder="paged ? tr('按文件名搜索', 'Search by filename') : tr('搜索已加载文件', 'Search loaded names')">
+          </label>
+          <button class="btn" :disabled="history.loading">{{ tr('搜索', 'Search') }}</button>
+          <button class="btn quiet" type="button" :disabled="history.loading" @click="loadHistory"><a-icon name="refresh"></a-icon>{{ tr('刷新', 'Refresh') }}</button>
+        </form>
+        <p v-if="history.issue" role="alert">{{ explain(history.issue) }}
+          <button v-if="history.issue.status === 401" class="btn" @click="openKey">{{ tr('更新密钥', 'Update key') }}</button>
+        </p>
+        <p v-if="history.notice" role="status">{{ history.notice }}</p>
+        <div class="history-list" :aria-busy="history.loading" tabindex="0">
+          <div class="queue-labels" aria-hidden="true">
+            <span>{{ tr('文件名 / 任务编号', 'Recording / Task ID') }}</span><span>{{ tr('创建时间', 'Created') }}</span>
+            <span>{{ tr('状态', 'Status') }}</span><span>{{ tr('操作', 'Action') }}</span>
+          </div>
+          <p v-if="!history.issue && !history.loading && !rows.length" class="queue-empty">
+            {{ history.filename || history.filter ? tr('没有符合条件的任务', 'No matching tasks') : tr('暂无任务', 'No tasks') }}</p>
+          <div v-for="job in rows" :key="job.id" class="history-row">
+            <a class="task-row" :href="taskUrl(job.id)" :aria-disabled="job.deleting" :aria-current="job === current ? 'true' : null"
+              @click.exact.prevent="openJob(job)">
+              <span class="queue-name">{{ job.name || job.id }}<small v-if="job.name">{{ job.id }}</small></span>
+              <time>{{ job.created ? fmtDate(job.created) : '—' }}</time>
+              <span class="queue-status" :class="job.status">{{ statusText(job) }}
+                <template v-if="job.status === 'processing' && Number.isFinite(job.progress)"> · {{ percent(job.progress) }}</template>
+              </span>
+            </a>
+            <button class="iconbtn delete-history" v-if="job.canDelete && !active(job)" :disabled="job.deleting" @click="deleteJob(job)"
+              :aria-label="tr('删除历史', 'Delete history')" :title="tr('删除历史', 'Delete history')"><a-icon name="trash"></a-icon></button>
+          </div>
+        </div>
+        <footer class="spread queue-footer">
             <span v-if="!history.loading" class="note" id="history-count">{{ paged ?
               tr('第 ' + (history.previous.length + 1) + ' 页 · ' + rows.length + ' 条', 'Page ' + (history.previous.length + 1) + ' · ' + rows.length + ' items') :
               tr('已加载 ' + history.rows.length + ' 条，仅在已加载记录中搜索文件名', history.rows.length + ' loaded. File search covers loaded items only.') }}</span>
@@ -455,18 +484,9 @@ mountApp({
               <button id="history-prev" class="btn" :disabled="!history.previous.length || history.loading" @click="changePage(false)">{{ tr('上一页', 'Previous') }}</button>
               <button id="history-next" class="btn" :disabled="!history.next || history.loading" @click="changePage(true)">{{ tr('下一页', 'Next') }}</button>
             </div>
-          </div>
-          <div class="history-list">
-            <div v-for="job in rows" :key="job.id" class="history-row">
-              <button class="btn task-row" :disabled="job.deleting" :aria-pressed="job === current" @click="openJob(job)">
-                <span>{{ job.name || job.id }}<small v-if="job.name">{{ job.id }}</small></span><span>{{ fmtDate(job.created) }} · {{ statusText(job) }}</span>
-              </button>
-              <button class="btn quiet delete-history" v-if="job.canDelete && !active(job)" :disabled="job.deleting" @click="deleteJob(job)">{{ tr('删除历史', 'Delete history') }}</button>
-            </div>
-          </div>
-        </div>
+        </footer>
       </section>
-      <div class="workspace file-studio" @dragover.prevent @drop.prevent="pick($event.dataTransfer.files)">
+      <div v-else class="workspace file-studio" @dragover.prevent @drop.prevent="pick($event.dataTransfer.files)">
         <div class="main-col stack">
           <section v-if="!current" class="welcome stack">
             <button type="button" class="drop" :class="{ dragging }" :disabled="exampleBusy"
@@ -629,7 +649,9 @@ mountApp({
                   <p v-if="current.preview" class="note">{{ tr('固定示例稿，不代表当前服务能力。', 'Fixed example. Does not represent this service’s capabilities.') }}
                     <a :href="license" target="_blank" rel="noopener">{{ tr('示例来源与许可', 'Example and license') }}</a>
                   </p>
-                  <reuse-file v-if="current.id" :job="current" @choose="useWithNewFile"></reuse-file>
+                  <template v-if="current.id" #reuse="{ close }">
+                    <reuse-file :job="current" @choose="close(); useWithNewFile($event)"></reuse-file>
+                  </template>
                 </component>
                 <button v-else-if="loadFailed" class="btn" @click="loadReader">{{ tr('重试加载稿件', 'Reload reader') }}</button>
               </template>
@@ -807,7 +829,7 @@ mountApp({
           </form>
         </aside>
       </div>
-      <div v-if="recent.length && (recent.length > 1 || recent[0] !== current)" class="recent">
+      <div v-if="!history.open && recent.length && (recent.length > 1 || recent[0] !== current)" class="recent">
         <strong>{{ tr('本标签页', 'This tab') }}</strong>
         <button v-for="job in recent" :key="job.local" class="btn" :aria-pressed="job === current" @click="openJob(job)">
           {{ job.name || job.id }} · {{ statusText(job) }}</button>

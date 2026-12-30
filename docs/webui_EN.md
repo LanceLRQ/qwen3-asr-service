@@ -11,6 +11,8 @@ Open `/web-ui` on the service your administrator provided, or [choose a deployme
 3. Set the purpose, language and segment length in **Settings** before or after you click **Choose audio**. Choosing **Service default** omits the corresponding field. Listen, review the upload and retention policy, then click **Transcribe**. A batch shares one set of options and uploads sequentially. Confirm permission to send the recording to this service and any upstream provider. Pausing further uploads leaves submitted tasks running.
 4. Drag the segment timeline to seek when audio and timing data are available. Click a sentence to play it. Use the edit button, double-click or press F2 to edit. Download the original or edited version as TXT, SRT or VTT. Batch export uses originals. Raw JSON may include filenames and identities. **Edits and local speaker names stay on this page. Download them before reloading or leaving.**
 
+Use **Filter** to show one speaker or hide events and scenes. You can reverse the time order. Exports keep all segments in their original order. Speaker counts are in **Details**. On mobile, open **Details & export** first.
+
 On desktop, hover over the waveform logo and click to collapse or expand the sidebar. Files and settings scroll independently. On a phone, tap **Settings** to jump to the controls. Stop recording from the header.
 
 Use **Choose** beside **Language** to search 30 languages by Chinese or English name or by code. Select the default to clear a hint. The top menu changes the interface language only. Hover over, focus or tap **?** to see what a setting does, its range and limitations. Press Escape to dismiss.
@@ -19,7 +21,7 @@ When you save a key, revisit the page or sync a device key, the UI checks `GET /
 
 If another tab changes or clears a remembered key while an upload is in progress or you have unsaved edits, the file page pauses new uploads. It keeps the original credentials for pending results. Wait for the upload to finish, note the task ID and download your edits before clicking **Apply key change**. Confirm any remaining uploads again after switching.
 
-Open **Service tasks** to see shared records available with your credentials. If submission returned no ID, check the list before resubmitting. With an ID, query the existing task. Leaving the page keeps submitted tasks running. Historical transcripts may lack playback audio. Deletion removes the archived record for everyone with access.
+Open **Task queue** (`/web-ui/tasks`) to see shared records available with your credentials. If submission returned no ID, check the list before resubmitting. With an ID, query the existing task. Leaving the page keeps submitted tasks running. Reloading `/web-ui?task=TASK_ID` queries the same task. A missing or expired task displays a notice. To play back the recording, use **Import and reuse** to link the local audio again. Deletion removes the archived record for everyone with access.
 
 Manage voiceprints at `/web-ui/speakers`. Before enrollment or sample addition, check consent, the target speaker and the audio retention policy. Renaming a speaker in a transcript leaves the voiceprint database unchanged. Voiceprint deletion is permanent. See [Speaker management](api/v2/speakers_EN.md).
 

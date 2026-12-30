@@ -14,14 +14,11 @@
     <n-global-style></n-global-style>
     <header class="appbar"><app-bar></app-bar></header>
     <div class="container">
-      <div class="docs-layout">
-        <!-- v-pre：导航与正文为服务端渲染 HTML，跳过 Vue 编译（文档内容可能含 {{ }} 等模板语法示例） -->
-        <nav class="docs-sidebar" v-pre>__DOC_NAV__</nav>
-        <div class="docs-content">
-          <app-body></app-body>
-          <main class="markdown-body" v-pre>__DOC_BODY__</main>
-        </div>
-      </div>
+      <app-body>
+        <!-- 服务端渲染的导航与正文跳过 Vue 编译，文档中可能含 {{ }} 等模板语法。 -->
+        <template #navigation><nav class="docs-sidebar" v-pre>__DOC_NAV__</nav></template>
+        <article class="markdown-body" v-pre>__DOC_BODY__</article>
+      </app-body>
     </div>
   </n-config-provider>
 </div>

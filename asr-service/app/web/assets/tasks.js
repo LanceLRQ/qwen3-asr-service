@@ -1,7 +1,7 @@
 import './common.js'
 
 const { reactive, ref, computed, watch, onMounted, onBeforeUnmount, markRaw } = Vue
-const { tr, apiKey, service, request, ready, loadPolicy, recordFailure } = window.AsrCommon
+const { tr, taskPage, apiKey, service, request, ready, loadPolicy, recordFailure } = window.AsrCommon
 
 export const active = job => ['pending', 'processing'].includes(job?.status)
 export function statusText(job) {
@@ -57,7 +57,7 @@ export function taskNote(job) {
 export function useTasks() {
   const recent = reactive([])
   const batches = reactive([])
-  const history = reactive({ open: false, rows: [], loading: false, issue: null, filter: '', search: '',
+  const history = reactive({ open: taskPage, rows: [], loading: false, issue: null, filter: '', search: '',
     filename: '', cursor: '', previous: [], next: '', notice: '' })
   const current = ref(null)
   const canUpload = computed(() => ready.value && service.auth !== 'denied' && !service.keyPending)
@@ -157,6 +157,11 @@ export function useTasks() {
       if (job.status === 'not_found') remember()
     } catch (error) {
       if (version !== generation || byId.get(job.id) !== job) return
+      if (error.status === 404) {
+        Object.assign(job, { status: 'not_found', issue: null, data: null, canDelete: false })
+        remember()
+        return
+      }
       if (error.status === 401) pauseQueue()
       job.issue = error.status === 401 ? error : 'query'
       if (error.status !== 401) schedule(job, 3500)
@@ -260,6 +265,7 @@ export function useTasks() {
   }
   function openJob(job) {
     if (job.deleting) return
+    history.open = false
     current.value = job
     if (job.id && (!job.data || active(job) || job.issue)) poll(job)
   }
@@ -388,10 +394,11 @@ export function useTasks() {
       if ((job === current.value || recent.includes(job)) && (active(job) || job.issue === 'query' || job.status === 'checking')) poll(job)
     }
   }
-  watch(() => [history.open, history.filter, paged.value], () => {
-    if (history.open) loadPolicy()
-    firstPage()
-  })
+  watch(taskPage, open => {
+    if (open) loadPolicy()
+    loadHistory()
+  }, { immediate: true })
+  watch([() => history.filter, paged], firstPage)
   watch(() => service.auth === 'denied' || service.keyPending, blocked => { if (blocked) pauseQueue() }, { flush: 'sync' })
   function restore(id) {
     const job = create({ id, status: 'checking' })
@@ -439,15 +446,48 @@ export function useTasks() {
       poll(job)
     }
     if (ids.length) remember()
-    Object.assign(history, { open: false, rows: [], issue: null, loading: false, filter: '', search: '',
+    Object.assign(history, { rows: [], issue: null, loading: false, filter: '', search: '',
       filename: '', cursor: '', previous: [], next: '', notice: '' })
+    if (history.open) loadHistory()
   }, { flush: 'sync' })
+  // 只将服务端编号写入地址。共享链接不加入本标签页的提交历史。
+  const taskUrl = id => id ? '/web-ui?task=' + encodeURIComponent(id) : '/web-ui'
+  const taskScope = () => sessionStorage.getItem('asr_task_scope')
+  function readLocation() {
+    history.open = location.pathname === '/web-ui/tasks'
+    if (history.open) return
+    const id = new URLSearchParams(location.search).get('task')
+    if (!id) {
+      if (current.value?.id) current.value = null
+      return
+    }
+    if (window.history.state && window.history.state.taskScope !== taskScope()) {
+      window.history.replaceState(null, '', taskUrl())
+      current.value = null
+      return
+    }
+    window.history.replaceState({ taskScope: taskScope() }, '', taskUrl(id))
+    if (id === '.' || id === '..' || /[\/\\]/.test(id)) {
+      current.value = create({ id, status: 'not_found' })
+      return
+    }
+    if (!byId.has(id)) byId.set(id, create({ id, status: 'checking' }))
+    openJob(byId.get(id))
+  }
+  watch([taskPage, () => current.value?.id, () => service.credentialChange], ([queue, id, version], [, , previous]) => {
+    const url = queue ? '/web-ui/tasks' : taskUrl(id)
+    const state = !queue && id ? { taskScope: taskScope() } : null
+    if (version !== previous) window.history.replaceState(state, '', url)
+    else if (url !== location.pathname + location.search) window.history.pushState(state, '', url)
+  })
   function resumePage(event) {
     if (event.persisted) visibility()
   }
   onMounted(() => {
     const ids = JSON.parse(sessionStorage.getItem('asr_recent') || '[]')
     ids.forEach(restore)
+    readLocation()
+    window.addEventListener('popstate', readLocation)
     document.addEventListener('visibilitychange', visibility)
     window.addEventListener('pagehide', pause)
     window.addEventListener('pageshow', resumePage)
@@ -458,7 +498,8 @@ export function useTasks() {
     document.removeEventListener('visibilitychange', visibility)
     window.removeEventListener('pagehide', pause)
     window.removeEventListener('pageshow', resumePage)
+    window.removeEventListener('popstate', readLocation)
   })
-  return { current, recent, history, choose, openJob, submit, canUpload, poll, cancel, canCancel, loadHistory, rows, paged,
+  return { current, recent, history, taskUrl, choose, openJob, submit, canUpload, poll, cancel, canCancel, loadHistory, rows, paged,
     batches, chooseFiles, enqueue, runBatch, remove, searchHistory, changePage, removeHistory }
 }

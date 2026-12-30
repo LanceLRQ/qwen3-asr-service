@@ -192,7 +192,7 @@ test('独立标签页继续使用自己的密钥和编号，清除时不影响�
   await other.goto(url)
   await saveKey(other, 'new-fixture-key', true)
   await page.reload()
-  await expect(page.locator('.recent')).toContainText('已完成')
+  await expect(page.locator('.reader')).toContainText('本页稿件')
   expect(authorized).toEqual([true, true])
   await page.getByRole('button', { name: 'API Key', exact: true }).click()
   await expect(page.locator('#access-key')).toHaveValue('sample-only')
@@ -234,7 +234,7 @@ test('刷新恢复归档任务时历史库暂不可读，保留原编号并可�
   await expect(page.locator('.reader')).toContainText('归档原稿')
   unavailable = true
   await page.reload()
-  await page.locator('.recent button').click()
+  await expect(page).toHaveURL(url + '?task=archive')
   await expect(page.locator('.result-panel')).toContainText('已保留任务号')
   expect(await page.evaluate(() => sessionStorage.getItem('asr_recent'))).toBe('["archive"]')
   unavailable = false
@@ -384,8 +384,9 @@ test('列表先于 POST 返回同一编号时，终态和详情仍属于同一�
   await page.getByRole('button', { name: '服务任务', exact: true }).click()
   await expect(page.locator('.task-row').first()).toContainText('处理中')
   release()
-  await expect(page.locator('main')).toContainText('唯一任务')
   await expect(page.locator('.task-row').first()).toContainText('已完成')
+  await page.locator('.task-row').first().click()
+  await expect(page.locator('main')).toContainText('唯一任务')
   expect(fixture.calls.filter(x => x === '/v2/asr')).toHaveLength(1)
 })
 
@@ -404,6 +405,7 @@ test('从服务任务打开另一项后，标签页恢复能看到上一项终�
   await page.locator('.task-row').filter({ hasText: 'first.wav' }).click()
   await expect(page.getByRole('button', { name: '取消任务', exact: true }).first()).toBeDisabled()
   await expect(page.locator('main')).toContainText('仅能查询进度')
+  await page.getByRole('button', { name: '服务任务', exact: true }).click()
   await page.locator('.task-row').filter({ hasText: 'next.wav' }).click()
   await expect(page.locator('main')).toContainText('正文two')
   rows[0].status = 'completed'
@@ -413,6 +415,7 @@ test('从服务任务打开另一项后，标签页恢复能看到上一项终�
       document.dispatchEvent(new Event('visibilitychange'))
     }
   })
+  await page.getByRole('button', { name: '服务任务', exact: true }).click()
   const first = page.locator('.task-row').filter({ hasText: 'first.wav' })
   await expect(first).toContainText('已完成')
   await first.click()
@@ -436,4 +439,52 @@ test('共享历史详情重新鉴权后只查原编号，不存成本页最近�
   expect(await page.evaluate(() => sessionStorage.getItem('asr_recent') || '')).not.toContain('shared')
   expect(fixture.calls.filter(x => x === '/v2/tasks/shared')).toHaveLength(2)
   expect(fixture.calls).not.toContain('/v2/asr')
+})
+
+test('独立任务页支持前进后退，链接刷新只查询原编号，任务过期后留在原地址', async ({ page, fixture }) => {
+  const row = { task_id: 'old-001', wav_name: '资料.wav', status: 'completed' }
+  let missing = false
+  fixture.respond = path => {
+    if (path === '/v2/tasks') return { json: { total: 1, tasks: [row] } }
+    if (path === '/v2/tasks/old-001') return missing ? { status: 404, json: {} } :
+      { json: { ...row, result: { segments: [{ text: '链接稿件' }] } } }
+  }
+  const detail = url + '?task=old-001'
+  await page.goto(url + '/tasks')
+  await expect(page.locator('.task-row')).toHaveAttribute('href', '/web-ui?task=old-001')
+  await expect(page.locator('.drop,.result-panel')).toHaveCount(0)
+  await page.locator('#history-query').fill('资料')
+  await page.locator('#history-query').press('Enter')
+  await page.locator('.task-row').click()
+  await expect(page).toHaveURL(detail)
+  await expect(page.locator('.history')).toHaveCount(0)
+  await expect(page.locator('.reader')).toContainText('链接稿件')
+  await page.goBack()
+  await expect(page).toHaveURL(url + '/tasks')
+  await expect(page.locator('#history-query')).toHaveValue('资料')
+  await page.goForward()
+  await expect(page.locator('.reader')).toContainText('链接稿件')
+  await page.reload()
+  await expect(page).toHaveURL(detail)
+  await expect(page.locator('.reader')).toContainText('链接稿件')
+  expect(fixture.calls.filter(path => path === '/v2/tasks/old-001')).toHaveLength(2)
+  expect(await page.evaluate(() => sessionStorage.getItem('asr_recent') || '')).not.toContain(row.task_id)
+  missing = true
+  await page.reload()
+  await expect(page.locator('.result-panel')).toContainText('任务不存在或已过期')
+  await expect(page).toHaveURL(detail)
+  expect(fixture.calls).not.toContain('/v2/asr')
+})
+
+test('从外部打开含特殊字符的任务地址，异常路径不会被当成查询接口', async ({ page, fixture }) => {
+  const id = 'session +#?&'
+  fixture.respond = path => {
+    if (path === '/v2/tasks/' + encodeURIComponent(id)) return { json: { task_id: id, status: 'not_found' } }
+  }
+  for (const task of [id, '..', 'x/y']) {
+    await page.goto(url + '?task=' + encodeURIComponent(task))
+    await expect(page.locator('.result-panel')).toContainText('任务不存在或已过期')
+    await expect(page.locator('.drop')).toHaveCount(0)
+  }
+  expect(fixture.calls.filter(path => path.startsWith('/v2/tasks'))).toEqual(['/v2/tasks/' + encodeURIComponent(id)])
 })

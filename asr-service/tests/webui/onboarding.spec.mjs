@@ -116,7 +116,7 @@ for (const [name, path] of Object.entries({ files: '', live: '/stream', speakers
           if (name === 'help' && lang === 'zh') expect(fixture.calls).toContain('/web-ui/docs/readme_zh')
           expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
           await expect(page.locator('html')).toHaveAttribute('lang', lang === 'zh' ? 'zh-CN' : 'en')
-          const selector = { files: '.drop', live: '#micStart', speakers: '.library-refresh', help: '.docs-sidebar a' }[name]
+          const selector = { files: '.drop', live: '#micStart', speakers: '.library-refresh', help: '.help-topics a' }[name]
           const action = page.locator(selector).first()
           await expect(action).toBeVisible()
           await action.scrollIntoViewIfNeeded()
@@ -247,6 +247,7 @@ for (const [purpose, field, wire] of [['meeting', 'diarize', 'diarize'], ['subti
       if (n === 2) await page.getByText('保留文件，重新设置').click()
       if (n === 3) {
         const picker = page.waitForEvent('filechooser')
+        await page.locator('.import-trigger').click()
         await page.locator('#reuse-file').click()
         await (await picker).setFiles({ ...audio, name: 'copy.wav' })
       }

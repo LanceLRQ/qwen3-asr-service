@@ -16,7 +16,7 @@ const uiVersion = versions.match(/^WEB_UI_VERSION = "([^"]+)"/m)[1]
 const prefix = '/web-ui/assets/v/' + stamp + '/'
 const render = html => html.replace('__WEB_UI_VERSION__', uiVersion).replace('__ASSET_VERSION__', stamp)
   .replaceAll('/web-ui/assets/', prefix)
-const pages = { '/web-ui': 'index.html', '/web-ui/stream': 'stream.html', '/web-ui/speakers': 'speakers.html' }
+const pages = { '/web-ui': 'index.html', '/web-ui/tasks': 'index.html', '/web-ui/stream': 'stream.html', '/web-ui/speakers': 'speakers.html' }
 
 // 所有页面、资源、API 和 WS 均拦截。只读固定样本，无需服务或硬件。
 export const test = base.extend({

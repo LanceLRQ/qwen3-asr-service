@@ -1,6 +1,6 @@
 // 重试入口时也更换依赖的 URL，绕开浏览器缓存的模块加载失败。
 const retry = new URL(import.meta.url).search
-const [{ documentFor, timed, alignEvents }, { useReaderWindow }] = await Promise.all([
+const [{ documentFor, timed, alignEvents, projectReader }, { useReaderWindow }] = await Promise.all([
   import('./manuscript.js' + retry), import('./reader-window.js' + retry),
 ])
 
@@ -24,17 +24,28 @@ export default {
     const doc = documentFor(props.job)
     const rows = computed(() => doc.read(true))
     const timedRows = doc.rows.filter(timed).sort((a, b) => a.start - b.start)
-    const { slots, positions } = alignEvents(doc.rows, timedRows, doc.events)
+    const aligned = alignEvents(doc.rows, timedRows, doc.events)
+    const speaker = ref(null)
+    const showEvents = ref(true)
+    const descending = ref(false)
+    const filters = ref(null)
+    const projection = computed(() => projectReader(aligned, doc.rows, speaker.value, showEvents.value, descending.value))
+    const slots = computed(() => projection.value.slots)
+    const canHideEvents = doc.rows.length && (doc.events.length || doc.rows.some(row => row.scene && row.scene !== 'speech'))
+    const sortable = aligned.some(slot => slot.start != null) && aligned.length > 1
+    const sortLabel = computed(() => descending.value ? tr('时间倒序', 'Latest first') : tr('时间正序', 'Earliest first'))
     const { viewport, windowed, top, reveal, measure } = useReaderWindow(slots)
     const limits = reactive(new Map())
     const visible = computed(() => windowed.value.rows.map(({ index, events }, i) => {
       const limit = limits.get(index) || 3
+      if (!showEvents.value) events = []
+      else if (descending.value && events.length > 1) events = events.slice().reverse()
       return {
         slot: windowed.value.start + i, row: rows.value[index], events: events.slice(0, limit),
         remaining: Math.max(0, events.length - limit), expanded: limit > 3,
       }
     }))
-    const paired = doc.rows.length > 0 && doc.events.length > 0
+    const paired = computed(() => showEvents.value && doc.rows.length > 0 && projection.value.count > 0)
     const view = ref(props.job.purpose === 'subtitles' ? 'subtitles' : 'segments')
     const modes = computed(() => [
       ['segments', tr('分段稿', 'Segments')], ['text', tr('全文', 'Text')], ['subtitles', tr('字幕', 'Subtitles')],
@@ -64,6 +75,8 @@ export default {
     function changeLayout() {
       desktop.value = media.matches
       rawOpen.value = false
+      filters.value?.close()
+      actions.value?.close()
     }
     media.addEventListener('change', changeLayout)
     onBeforeUnmount(() => media.removeEventListener('change', changeLayout))
@@ -71,7 +84,14 @@ export default {
     const changed = computed(() => !!(doc.edits.size || doc.aliases.size))
     const dirty = computed(() => changed.value && doc.state.version !== doc.state.saved)
     watch(dirty, value => emit('dirty', props.job, value), { immediate: true })
-    const selected = ref(0)
+    const selected = ref(projection.value.order[0] ?? -1)
+    const rank = computed(() => projection.value.ranks[selected.value] ?? -1)
+    watch([speaker, descending], () => {
+      selected.value = projection.value.order[0] ?? -1
+    }, { flush: 'sync' })
+    watch(showEvents, () => nextTick(() => {
+      if (rank.value >= 0) reveal(projection.value.positions[selected.value])
+    }))
     const following = ref(true)
     const playing = ref(-1)
     const player = ref(null)
@@ -81,7 +101,7 @@ export default {
     const query = ref('')
     const matches = computed(() => {
       const q = query.value.trim().toLocaleLowerCase()
-      return q ? rows.value.filter(row => (row.label + ' ' + row.text).toLocaleLowerCase().includes(q)) : []
+      return q ? projection.value.order.map(index => rows.value[index]).filter(row => (row.label + ' ' + row.text).toLocaleLowerCase().includes(q)) : []
     })
     const foundIndices = computed(() => new Set(matches.value.map(row => row.index)))
     const hover = ref(null)
@@ -108,8 +128,47 @@ export default {
     }
     const speakerLimit = ref(8)
     const voices = Array.from(speakers, ([speaker, indices]) => ({ speaker, indices }))
+    const hasUnknown = doc.rows.some(row => !row.speaker)
+    const reader = ref(null)
+    const inspector = ref(null)
+    const docked = ref(false)
+    // 矮窗口没有双栏的可用高度，避免长 JSON 把底部操作挤出视口。
+    const resize = new ResizeObserver(() => {
+      const wide = reader.value.getBoundingClientRect().width >= 966 && innerHeight >= 540
+      if (wide !== docked.value) {
+        actions.value?.close()
+        filters.value?.close()
+        rawOpen.value = false
+        docked.value = wide
+      }
+    })
+    watch(reader, el => {
+      if (el) {
+        resize.observe(el)
+        resize.observe(document.documentElement)
+      }
+    })
+    onBeforeUnmount(() => resize.disconnect())
     function jump(indices) {
-      select(indices.find(i => i > selected.value) ?? indices[0], true)
+      const previous = selected.value
+      speaker.value = null
+      const { ranks } = projection.value
+      const next = indices.slice().sort((a, b) => ranks[a] - ranks[b])
+      select(next.find(i => ranks[i] > ranks[previous]) ?? next[0], true)
+    }
+    const actions = ref(null)
+    const menu = ref('')
+    function popup(dialog, trigger) {
+      const box = trigger.getBoundingClientRect()
+      dialog.showModal()
+      const left = Math.max(8, Math.min(box.right - dialog.offsetWidth, innerWidth - dialog.offsetWidth - 8))
+      const top = box.bottom + 6 + dialog.offsetHeight <= innerHeight ? box.bottom + 6 : Math.max(8, box.top - dialog.offsetHeight - 6)
+      dialog.style.setProperty('--left', left + 'px')
+      dialog.style.setProperty('--top', top + 'px')
+    }
+    function openActions(mode, trigger) {
+      menu.value = mode
+      nextTick(() => popup(actions.value, trigger))
     }
     // 当前句直接按原文定位。补齐标点和空格，词串与原文对不上时保留独立的逐词回听。
     const wordRuns = computed(() => {
@@ -156,15 +215,21 @@ export default {
     function select(index, focus = false, play = true) {
       const row = rows.value[index]
       if (!row) return
+      if (projection.value.positions[index] == null) {
+        if (!focus) return
+        speaker.value = null
+      }
+      if (focus && !docked.value) inspector.value?.close()
       selected.value = index
-      reveal(positions[index], focus, play || focus)
+      reveal(projection.value.positions[index], focus, play || focus)
       if (play && timed(row)) seek(row.start)
     }
     function search(back = false) {
       const found = matches.value
       if (!found.length) return
-      const target = back ? found.findLast(row => row.index < selected.value) || found.at(-1)
-        : found.find(row => row.index > selected.value) || found[0]
+      const { ranks } = projection.value
+      const target = back ? found.findLast(row => ranks[row.index] < rank.value) || found.at(-1)
+        : found.find(row => ranks[row.index] > rank.value) || found[0]
       select(target.index)
     }
     function updateTime() {
@@ -189,7 +254,7 @@ export default {
       if (props.src) following.value = false
     }
     // 模式切换会同时改变整个可见窗口的行高，按渲染后的实际位置重新定位。
-    watch(view, () => nextTick(() => reveal(positions[selected.value], false, true)))
+    watch(view, () => nextTick(() => reveal(projection.value.positions[selected.value], false, true)))
     watch(() => props.src, () => {
       playbackError.value = false
       paused.value = true
@@ -279,9 +344,14 @@ export default {
     const info = ref('')
     const copying = ref('')
     const exporting = ref(false)
+    const formats = doc.rows.length ? ['txt', 'srt', 'vtt', 'json'] : doc.events.length ? ['txt', 'json'] : ['json']
+    const formatNames = computed(() => ({
+      txt: tr('纯文本', 'Plain text'), srt: tr('字幕', 'Subtitles'), vtt: tr('网页字幕', 'Web captions'), json: tr('原始数据', 'Raw response'),
+    }))
     let attempts = 0
     async function deliver(format) {
       if (exporting.value) return
+      actions.value?.close()
       exporting.value = true
       copying.value = info.value = ''
       issues.value = []
@@ -314,13 +384,15 @@ export default {
     }
     watch(() => doc.state.version, () => { issues.value = []; info.value = copying.value = '' })
     return { tr, fmtBytes, timed, clock, stamp, hover, paused, volume, muted, wordRuns, voices, speakerLimit, jump, foundIndices, sceneLabel, sceneDetails, spkIdx, doc, rows, view, modes, moveTab, rawOpen, rawText,
+      formats, formatNames, reader, inspector, docked, filters, actions, menu, popup, openActions,
+      canHideEvents, speaker, hasUnknown, showEvents, sortable, descending, sortLabel, projection, rank,
       desktop, activePanel, panels, paired, visible, limits, changed, dirty, viewport, windowed, top, measure, selected, following, playing, player, hasTime, time,
       playbackMs, tracks, scrub, speed, playbackError, query, matches, select, search, seek, updateTime, follow, manualScroll,
       audioPicker, linkDialog, candidate, duration, durationUnknown, minimumDuration, mismatch, discardCandidate, propose, link,
       editor, edit, openEditor, saveEdit, reset, notices, variant, issues, gapPage, issuePage, info, exporting, copying, deliver }
   },
   template: `
-    <div class="reader stack">
+    <div class="reader stack" ref="reader">
       <div v-if="changed" class="spread reader-top">
         <div class="actions">
           <span v-if="dirty" class="note">{{ tr('本页草稿，离开前请下载', 'Local draft. Download before leaving.') }}</span>
@@ -381,23 +453,23 @@ export default {
 
       <div class="review-body">
         <div class="reading-pane" ref="reading" tabindex="-1">
-          <div v-if="rows.length || doc.events.length" class="reader-nav spread">
+          <div class="reader-nav spread">
             <template v-if="rows.length">
               <div class="actions" role="tablist" :aria-label="tr('阅读方式', 'Reading mode')" @keydown="moveTab">
                 <button class="btn" v-for="[id, title] in modes" :key="id" :id="'mode-' + id" role="tab"
                   :aria-selected="id === view" :tabindex="id === view ? 0 : -1" aria-controls="reader-text" @click="view = id">{{ title }}</button>
               </div>
               <div class="actions sentence-nav">
-                <button class="iconbtn" :disabled="selected === 0" :aria-label="tr('上一句', 'Previous segment')" @click="select(selected - 1, true)">
+                <button class="iconbtn" :disabled="rank <= 0" :aria-label="tr('上一句', 'Previous segment')" @click="select(projection.order[rank - 1], true)">
                   <a-icon name="back"></a-icon></button>
-                <span class="note">{{ selected + 1 }} / {{ rows.length }}</span>
-                <button class="iconbtn" :disabled="selected + 1 === rows.length" :aria-label="tr('下一句', 'Next segment')" @click="select(selected + 1, true)">
+                <span class="note">{{ rank + 1 }} / {{ projection.order.length }}</span>
+                <button class="iconbtn" :disabled="rank + 1 === projection.order.length" :aria-label="tr('下一句', 'Next segment')" @click="select(projection.order[rank + 1], true)">
                   <a-icon name="arrow"></a-icon></button>
               </div>
               <div class="reader-search actions">
                 <a-icon name="search"></a-icon>
-                <input class="field" type="search" v-model="query" :placeholder="tr('查找文字或说话人', 'Find text or speaker')"
-                  :aria-label="tr('查找', 'Search')" @keydown.enter.prevent="search($event.shiftKey)">
+                <input class="field" type="search" v-model="query" :aria-label="tr('查找文字或说话人', 'Find text or speaker')"
+                  :placeholder="desktop ? tr('查找文字或说话人', 'Find text or speaker') : tr('查找', 'Search')" @keydown.enter.prevent="search($event.shiftKey)">
                 <template v-if="query">
                   <span class="note" role="status">{{ matches.length }} {{ tr('处', 'matches') }}</span>
                   <button class="iconbtn" :disabled="!matches.length" :aria-label="tr('上一个', 'Previous')" @click="search(true)"><a-icon name="back"></a-icon></button>
@@ -405,21 +477,32 @@ export default {
                 </template>
               </div>
             </template>
-            <h3 v-else class="events-title">{{ tr('事件和场景', 'Events and scenes') }} · {{ doc.events.length }}</h3>
-            <button class="btn quiet details-link" @click="$refs.inspector.scrollIntoView({ block: 'start' }); $refs.inspector.focus({ preventScroll: true })">
+            <h3 v-else-if="doc.events.length" class="events-title">{{ tr('事件和场景', 'Events and scenes') }} · {{ doc.events.length }}</h3>
+            <div class="actions view-options" v-if="sortable || voices.length || canHideEvents">
+              <button v-if="sortable" class="iconbtn sort-order" :class="{ descending }" @click="descending = !descending"
+                :aria-label="sortLabel" :title="sortLabel" :aria-pressed="descending"><a-icon name="sort"></a-icon></button>
+              <button v-if="voices.length || canHideEvents" class="btn filter-trigger" aria-haspopup="dialog"
+                :aria-pressed="speaker !== null || !showEvents" @click="popup(filters, $event.currentTarget)"
+                :aria-label="tr('列表筛选', 'List filters')" :title="tr('列表筛选', 'List filters')">
+                <a-icon name="filter"></a-icon><span>{{ speaker == null ? tr('筛选', 'Filter') : rows[projection.order[0]].label || tr('未区分', 'Unattributed') }}</span>
+              </button>
+            </div>
+            <button v-if="!docked" class="btn quiet details-link" @click="inspector.showModal()">
               {{ tr('详情与导出', 'Details & export') }}<a-icon name="chev"></a-icon></button>
           </div>
-          <div v-if="paired" class="reader-columns" aria-hidden="true">
-            <span>{{ view === 'text' ? tr('全文', 'Text') : tr('时间', 'Time') }}</span>
+          <div v-if="paired" class="reader-columns">
+            <button v-if="view !== 'text' && sortable" :title="sortLabel" @click="descending = !descending">
+              {{ tr('时间', 'Time') }} {{ descending ? '↓' : '↑' }}</button>
+            <span v-else>{{ view === 'text' ? tr('全文', 'Text') : tr('时间', 'Time') }}</span>
             <span v-if="view !== 'text'">{{ view === 'subtitles' ? tr('字幕', 'Subtitles') : tr('转写内容', 'Transcript') }}</span>
-            <span>{{ tr('事件和场景', 'Events and scenes') }} · {{ doc.events.length }}</span>
+            <span>{{ tr('事件和场景', 'Events and scenes') }} · {{ projection.count }}</span>
           </div>
           <div v-if="rows.length || doc.events.length" ref="viewport" class="timeline" :class="['mode-' + view, { paired }]"
             id="reader-text" :role="rows.length ? 'tabpanel' : 'region'" :aria-labelledby="rows.length ? 'mode-' + view : null"
             :aria-label="rows.length ? null : tr('事件和场景', 'Events and scenes')" tabindex="0"
             @scroll="top = $event.target.scrollTop" @wheel.passive="manualScroll" @touchmove.passive="manualScroll"
             @pointerdown.self="manualScroll" @keydown.page-up="manualScroll" @keydown.page-down="manualScroll">
-            <div :style="windowed.style">
+            <div :style="windowed.style" :key="JSON.stringify([speaker, showEvents, descending])">
               <div v-for="{ slot, row, events, remaining, expanded } in visible" :key="slot" :ref="el => measure(el, slot)" :data-slot="slot"
                 class="reader-row" :class="{ current: row?.index === selected, 'event-only': !row }">
                 <article v-if="row" :data-index="row.index" :aria-current="selected === row.index ? 'true' : null" class="line"
@@ -429,20 +512,20 @@ export default {
                     <span v-if="view === 'subtitles' || row.failed"> → {{ stamp(row.end) }}</span>
                   </div>
                   <div class="line-body">
-                    <div v-if="row.label || (!paired && row.scene && row.scene !== 'speech') || row.changed || row.warnings.length" class="line-meta actions">
+                    <div v-if="row.label || (showEvents && !paired && row.scene && row.scene !== 'speech') || row.changed || row.warnings.length" class="line-meta actions">
                       <button v-if="row.speaker && !row.failed" class="rename" :class="'spk-' + spkIdx(row.speaker)"
                         :title="tr('本稿改名', 'Rename here')" :aria-label="tr('本稿改名', 'Rename here') + ' ' + row.label"
                         @click="openEditor(row, 'alias')">{{ row.label }}</button>
                       <span v-else-if="row.label" class="note">{{ row.label }}</span>
-                      <span v-if="!paired && row.scene && row.scene !== 'speech'" class="note" :title="sceneDetails(row.scores)">{{ sceneLabel(row.scene) }}</span>
+                      <span v-if="showEvents && !paired && row.scene && row.scene !== 'speech'" class="note" :title="sceneDetails(row.scores)">{{ sceneLabel(row.scene) }}</span>
                       <span v-if="row.changed" class="note">{{ tr('已校对 · 按句定位', 'Edited · segment timing') }}</span>
                       <span v-if="row.warnings.length" class="note">{{ tr('本句有附加结果缺失', 'Missing auxiliary data') }}</span>
                     </div>
                     <div class="line-text" tabindex="0" :role="selected === row.index && wordRuns ? 'group' : 'button'"
-                      :title="sceneDetails(row.scores) || sceneLabel(row.scene)" @click="select(row.index)"
+                      :title="showEvents ? sceneDetails(row.scores) || sceneLabel(row.scene) : null" @click="select(row.index)"
                       @keydown.enter.self.prevent="select(row.index)" @keydown.space.self.prevent="select(row.index)" @dblclick="openEditor(row, 'text')"
-                      @keydown.f2.prevent="openEditor(row, 'text')" @keydown.up.prevent="select(row.index - 1, true)"
-                      @keydown.down.prevent="select(row.index + 1, true)">
+                      @keydown.f2.prevent="openEditor(row, 'text')" @keydown.up.prevent="select(projection.order[projection.ranks[row.index] - 1], true)"
+                      @keydown.down.prevent="select(projection.order[projection.ranks[row.index] + 1], true)">
                       <template v-if="selected === row.index && wordRuns">
                         <template v-for="(part, i) in wordRuns" :key="i">
                           <button v-if="part.start != null" class="word-btn" @click.stop="seek(part.start)" :title="stamp(part.start)"
@@ -487,39 +570,56 @@ export default {
               doc.partial ? tr('没有收到可交付的片段。', 'No final segments received.') :
               tr('没有检测到可转写的语音。可试听或更换文件。', 'No speech detected. Listen or choose another file.') }}</p>
         </div>
-        <aside class="inspector" ref="inspector" tabindex="-1" :aria-label="tr('稿件详情', 'Transcript details')">
-          <div class="spread">
-            <h2>{{ tr('稿件详情', 'Transcript details') }}</h2>
-            <button v-if="rows.length || doc.events.length" class="btn quiet details-link" @click="$refs.reading.scrollIntoView({ block: 'start' }); $refs.reading.focus({ preventScroll: true })">
-              <a-icon name="back"></a-icon>{{ rows.length ? tr('返回正文', 'Back to text') : tr('返回事件', 'Back to events') }}</button>
-          </div>
-          <div class="summary-meta">
-            <span v-if="rows.length">{{ rows.length }} {{ tr('段', 'segments') }}</span>
-            <span v-if="doc.language">{{ doc.language }}</span>
-            <span v-if="job.file">{{ fmtBytes(job.file.size) }}</span>
-          </div>
-          <div v-if="doc.partial || notices.length || doc.gaps.length" role="status" class="notice">
-            <p v-if="doc.partial">{{ tr('只包含已收到的部分结果。', 'Only partial results are available.') }}</p>
-            <p v-for="notice in notices" :key="notice">{{ notice }}</p>
-            <div class="actions" v-if="doc.gaps.length">
-              <span>{{ tr('未识别片段', 'Missing speech') }}</span>
-              <span>{{ doc.gaps.length }}</span>
-              <button v-if="gapPage" class="btn" @click="gapPage--">{{ tr('上一页', 'Previous') }}</button>
-              <button class="btn" v-for="gap in doc.gaps.slice(gapPage * 8, gapPage * 8 + 8)" :key="gap.index" @click="select(gap.index, true)">
-                #{{ gap.index + 1 }} · {{ stamp(gap.start) }}</button>
-              <button v-if="(gapPage + 1) * 8 < doc.gaps.length" class="btn" @click="gapPage++">{{ tr('下一页', 'Next') }}</button>
+        <dialog ref="filters" class="reader-popup" aria-labelledby="filter-title" @click.self="filters.close()">
+          <div class="popup-body">
+            <div class="spread">
+              <h3 id="filter-title">{{ tr('列表筛选', 'List filters') }}</h3>
+              <button class="iconbtn" :aria-label="tr('关闭', 'Close')" @click="filters.close()"><a-icon name="close"></a-icon></button>
+            </div>
+            <label v-if="voices.length" class="speaker-picker">{{ tr('说话人', 'Speaker') }}
+              <select v-model="speaker" class="field" id="reader-speaker">
+                <option :value="null">{{ tr('全部说话人', 'All speakers') }}</option>
+                <option v-for="voice in voices" :key="voice.speaker" :value="voice.speaker">{{ rows[voice.indices[0]].label }} · {{ voice.indices.length }}</option>
+                <option v-if="hasUnknown" value="">{{ tr('未区分', 'Unattributed') }}</option>
+              </select>
+            </label>
+            <label v-if="canHideEvents" class="actions events-toggle">
+              <input type="checkbox" v-model="showEvents">{{ tr('显示事件和场景', 'Show events and scenes') }}
+            </label>
+            <span class="note">{{ tr('仅影响列表，导出保留完整原序。', 'Exports keep all segments in original order.') }}</span>
+            <div class="spread">
+              <button class="btn quiet" @click="speaker = null; showEvents = true; descending = false">{{ tr('重置', 'Reset') }}</button>
+              <button class="btn primary" @click="filters.close()">{{ tr('完成', 'Done') }}</button>
             </div>
           </div>
-          <div class="reader-tools" :key="desktop">
+        </dialog>
+        <component :is="docked ? 'aside' : 'dialog'" class="inspector" ref="inspector" :aria-label="tr('稿件详情', 'Transcript details')">
+          <header class="inspector-heading">
+            <div class="spread">
+              <h2>{{ tr('稿件详情', 'Transcript details') }}</h2>
+              <button v-if="!docked" class="btn quiet details-link" @click="inspector.close()">
+                <a-icon name="back"></a-icon>{{ rows.length ? tr('返回正文', 'Back to text') : tr('返回事件', 'Back to events') }}</button>
+            </div>
+            <div class="summary-meta">
+              <span v-if="rows.length">{{ rows.length }} {{ tr('段', 'segments') }}</span>
+              <span v-if="doc.language">{{ doc.language }}</span>
+              <span v-if="job.file">{{ fmtBytes(job.file.size) }}</span>
+            </div>
+            <div v-if="doc.partial || notices.length" class="notice" role="status">
+              <p v-if="doc.partial">{{ tr('只包含已收到的部分结果。', 'Only partial results are available.') }}</p>
+              <p v-if="notices.length">{{ notices[0] }}</p>
+            </div>
             <div v-if="desktop" class="inspector-tabs" role="tablist" :aria-label="tr('稿件工具', 'Transcript tools')" @keydown="moveTab">
               <button v-for="[id, label] in panels" :key="id" role="tab" :id="'tab-' + id" :aria-controls="'panel-' + id"
                 :aria-selected="activePanel === id" :tabindex="activePanel === id ? 0 : -1" @click="activePanel = id">{{ label }}</button>
             </div>
+          </header>
+          <div class="reader-tools" :key="desktop">
             <div v-for="[id] in panels" :key="id" :id="'panel-' + id" :hidden="desktop && activePanel !== id"
               :role="desktop ? 'tabpanel' : null" :aria-labelledby="desktop ? 'tab-' + id : null">
               <tool-panel v-if="id === 'examples'" kind="examples" :open="desktop && activePanel === id"
                 :source="doc.source" :options="job.options"></tool-panel>
-              <details v-else-if="id === 'info'" :open="desktop && activePanel === id">
+              <details v-else-if="id === 'info'" :open="!desktop || activePanel === id">
                 <summary>{{ tr('识别详情', 'Recognition details') }}</summary>
                 <dl class="coverage">
                   <template v-if="doc.rows.length">
@@ -529,7 +629,31 @@ export default {
                   <template v-if="doc.events.length || !rows.length"><dt>{{ tr('事件和场景', 'Events and scenes') }}</dt><dd>{{ doc.events.length }}</dd></template>
                   <template v-if="doc.duration != null"><dt>{{ tr('音频时长', 'Audio duration') }}</dt><dd>{{ doc.duration }} s</dd></template>
                 </dl>
-                <p v-if="doc.warnings.length" class="note">{{ doc.warnings.join(' · ') }}</p>
+                <section v-if="voices.length" class="voice-summary">
+                  <h3>{{ tr('说话人', 'Speakers') }} <span class="note">{{ voices.length }}</span></h3>
+                  <button v-for="voice in voices.slice(0, speakerLimit)" :key="voice.speaker" class="speaker-jump"
+                    :title="tr('定位到下一处发言', 'Jump to next contribution')" @click="jump(voice.indices)">
+                    <span :class="'spk-' + spkIdx(voice.speaker)">{{ rows[voice.indices[0]].label }}</span>
+                    <span class="speaker-bar" aria-hidden="true"><i :class="'spk-' + spkIdx(voice.speaker)" :style="{ width: voice.indices.length / rows.length * 100 + '%' }"></i></span>
+                    <span>{{ voice.indices.length }} {{ tr('段', 'segments') }}</span>
+                  </button>
+                  <button v-if="speakerLimit < voices.length" class="btn quiet" @click="speakerLimit += 8">{{ tr('显示更多', 'Show more') }}</button>
+                </section>
+                <div class="file-details stack">
+                  <p v-if="job.id" class="note">{{ tr('任务编号', 'Task ID') }}<br>{{ job.id }}</p>
+                  <span v-if="job.playbackFile" class="note">{{ job.playbackFile.name }}</span>
+                  <slot></slot>
+                  <p v-for="notice in notices.slice(1)" :key="notice" class="notice">{{ notice }}</p>
+                  <p v-if="doc.warnings.length" class="note">{{ doc.warnings.join(' · ') }}</p>
+                </div>
+                <div class="actions notice" v-if="doc.gaps.length">
+                  <span>{{ tr('未识别片段', 'Missing speech') }}</span>
+                  <span>{{ doc.gaps.length }}</span>
+                  <button v-if="gapPage" class="btn" @click="gapPage--">{{ tr('上一页', 'Previous') }}</button>
+                  <button class="btn" v-for="gap in doc.gaps.slice(gapPage * 8, gapPage * 8 + 8)" :key="gap.index" @click="select(gap.index, true)">
+                    #{{ gap.index + 1 }} · {{ stamp(gap.start) }}</button>
+                  <button v-if="(gapPage + 1) * 8 < doc.gaps.length" class="btn" @click="gapPage++">{{ tr('下一页', 'Next') }}</button>
+                </div>
               </details>
               <details v-else :open="desktop && activePanel === id" @toggle="rawOpen = $event.target.open">
                 <summary>{{ tr('查看原始 JSON', 'View raw JSON') }}</summary>
@@ -537,34 +661,7 @@ export default {
               </details>
             </div>
           </div>
-          <section v-if="voices.length" class="voice-summary">
-            <h3>{{ tr('说话人', 'Speakers') }} <span class="note">{{ voices.length }}</span></h3>
-            <button v-for="voice in voices.slice(0, speakerLimit)" :key="voice.speaker" class="speaker-jump"
-              :title="tr('定位到下一处发言', 'Jump to next contribution')" @click="jump(voice.indices)">
-              <span :class="'spk-' + spkIdx(voice.speaker)">{{ rows[voice.indices[0]].label }}</span>
-              <span class="speaker-bar" aria-hidden="true"><i :class="'spk-' + spkIdx(voice.speaker)" :style="{ width: voice.indices.length / rows.length * 100 + '%' }"></i></span>
-              <span>{{ voice.indices.length }} {{ tr('段', 'segments') }}</span>
-            </button>
-            <button v-if="speakerLimit < voices.length" class="btn quiet" @click="speakerLimit += 8">{{ tr('显示更多', 'Show more') }}</button>
-          </section>
-          <div class="delivery stack">
-            <h3>{{ tr('导出', 'Export') }}</h3>
-            <div class="actions">
-              <select v-if="changed" id="export-version" class="field" :aria-label="tr('导出版本', 'Export version')" v-model="variant">
-                <option value="original">{{ tr('原稿', 'Original') }}</option>
-                <option value="edited">{{ tr('校对稿', 'Edited') }}</option>
-              </select>
-              <field-help v-if="changed" field="export-version" :label="tr('导出版本', 'Export version')"
-                :text="tr('原稿使用识别结果，校对稿包含本页的文本修改和说话人改名。此选项影响复制和文本、字幕下载，原始 JSON 始终保留服务返回值。', 'Original uses the recognition result. Edited includes your text and speaker changes. This affects copies, text and subtitles. Raw JSON always retains the service response.')"></field-help>
-              <template v-if="rows.length || doc.events.length">
-                <button class="btn primary" data-export="copy" :disabled="exporting" @click="deliver('copy')">
-                  <a-icon name="copy"></a-icon>{{ rows.length ? tr('复制全文', 'Copy text') : tr('复制事件', 'Copy events') }}</button>
-                <button class="btn" v-for="format in rows.length ? ['txt', 'srt', 'vtt'] : ['txt']" :key="format" :data-export="format"
-                  :disabled="exporting" @click="deliver(format)" :title="tr('下载 ', 'Download ') + format.toUpperCase()">{{ format.toUpperCase() }}</button>
-              </template>
-              <button class="btn" data-export="json" :disabled="exporting" @click="deliver('json')">{{ tr('原始 JSON', 'Raw JSON') }}</button>
-            </div>
-            <p class="note">{{ tr('原始 JSON 可能包含文件名和身份信息，分享前请检查。', 'Raw JSON may include filenames and identities. Review it before sharing.') }}</p>
+          <footer class="delivery">
             <p v-if="info" role="status">{{ info }}</p>
             <label v-if="copying">{{ tr('无法直接复制，请手动复制下方内容。', 'Copy this text manually.') }}
               <textarea class="field" readonly :value="copying" @focus="$event.target.select()"></textarea></label>
@@ -576,16 +673,48 @@ export default {
                 #{{ issue.index }} · {{ issue.reason }}</button>
               <button v-if="(issuePage + 1) * 8 < issues.length" class="btn" @click="issuePage++">{{ tr('下一页', 'Next') }}</button>
             </div>
+            <div v-if="changed" class="actions export-version">
+              <select id="export-version" class="field" :aria-label="tr('导出版本', 'Export version')" v-model="variant">
+                <option value="original">{{ tr('原稿', 'Original') }}</option>
+                <option value="edited">{{ tr('校对稿', 'Edited') }}</option>
+              </select>
+              <field-help field="export-version" :label="tr('导出版本', 'Export version')"
+                :text="tr('原稿使用识别结果，校对稿包含本页的文本修改和说话人改名。此选项影响复制和文本、字幕下载，原始 JSON 始终保留服务返回值。', 'Original uses the recognition result. Edited includes your text and speaker changes. This affects copies, text and subtitles. Raw JSON always retains the service response.')"></field-help>
+            </div>
+            <div class="actions reader-actions">
+              <button v-if="rows.length || doc.events.length" class="btn primary" data-export="copy" :disabled="exporting" @click="deliver('copy')">
+                <a-icon name="copy"></a-icon>{{ rows.length ? tr('复制全文', 'Copy text') : tr('复制事件', 'Copy events') }}</button>
+              <button class="btn export-trigger" @click="openActions('export', $event.currentTarget)" aria-haspopup="dialog">
+                <a-icon name="download"></a-icon>{{ tr('导出', 'Export') }}<a-icon name="chev" size="14"></a-icon>
+              </button>
+              <button v-if="!job.preview && (doc.source !== 'live' || src)" class="iconbtn import-trigger" aria-haspopup="dialog"
+                :title="tr('导入与新建', 'Import and reuse')" :aria-label="tr('导入与新建', 'Import and reuse')" @click="openActions('import', $event.currentTarget)">
+                <a-icon name="upload" size="18"></a-icon>
+              </button>
+            </div>
+          </footer>
+        </component>
+        <input hidden type="file" ref="audioPicker" id="link-audio" accept="audio/*" @change="propose($event.target.files[0])">
+        <dialog class="reader-popup" ref="actions" @click.self="actions.close()" aria-labelledby="action-title">
+          <div class="popup-body">
+            <div class="spread">
+              <h3 id="action-title">{{ menu === 'export' ? tr('导出稿件', 'Export transcript') : tr('导入与新建', 'Import and reuse') }}</h3>
+              <button class="iconbtn" :aria-label="tr('关闭', 'Close')" @click="actions.close()"><a-icon name="close"></a-icon></button>
+            </div>
+            <template v-if="menu === 'export'">
+              <button class="format-option" v-for="format in formats" :key="format" :data-export="format" :disabled="exporting" @click="deliver(format)">
+                <span>{{ formatNames[format] }}</span><span class="note">{{ format.toUpperCase() }}</span>
+              </button>
+              <p class="note">{{ tr('原始 JSON 可能包含文件名和身份信息，分享前请检查。', 'Raw JSON can include filenames and identities. Check before sharing.') }}</p>
+            </template>
+            <template v-else-if="menu === 'import'">
+              <button class="format-option" @click="actions.close(); audioPicker.click()">
+                {{ src ? tr('更换回听音频', 'Change playback file') : tr('关联原音频', 'Link original audio') }}
+              </button>
+              <slot name="reuse" :close="() => actions.close()"></slot>
+            </template>
           </div>
-          <div v-if="doc.source !== 'live' || src" class="file-details stack">
-            <p v-if="job.id" class="note">{{ tr('任务编号', 'Task ID') }}<br>{{ job.id }}</p>
-            <input hidden type="file" ref="audioPicker" id="link-audio" accept="audio/*" @change="propose($event.target.files[0])">
-            <button class="btn quiet" v-if="src && !job.preview" @click="audioPicker.click()">
-              {{ tr('更换回听音频', 'Change playback file') }}</button>
-            <span v-if="job.playbackFile" class="note">{{ job.playbackFile.name }}</span>
-            <slot></slot>
-          </div>
-        </aside>
+        </dialog>
       </div>
       <dialog class="sheet" ref="editor" aria-labelledby="edit-label">
         <form @submit.prevent="saveEdit">

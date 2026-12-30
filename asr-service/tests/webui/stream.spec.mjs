@@ -150,7 +150,11 @@ test('断线后追加，未定稿与历史消息不串场，字幕分场从零�
   for (const index of [1, 0]) {
     await page.locator('#review-session').selectOption(String(index + 1))
     await expect(page.locator('.reader .line')).toContainText('第' + index + '句')
+    const details = page.locator('.reading-pane .details-link')
+    if (await details.isVisible()) await details.click()
+    await page.locator('.export-trigger').click()
     const srt = await download(page, '[data-export=srt]')
+    if (await details.isVisible()) await page.locator('.inspector .details-link').click()
     expect(srt).toContain('00:00:00,000 --> 00:00:01,234')
     expect(srt).not.toMatch(/尚待确认|迟到/)
   }

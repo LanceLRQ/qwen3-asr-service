@@ -53,7 +53,7 @@ window.AsrCommon = (function () {
   /* 应用栏共享文案 */
   const COMMON_M = {
     zh: {
-      'nav.offline': '文件转写', 'nav.stream': '实时转写', 'nav.speakers': '说话人库', 'nav.api': 'API v2', 'nav.docs': '帮助与接入',
+      'nav.offline': '文件转写', 'nav.tasks': '任务队列', 'nav.stream': '实时转写', 'nav.speakers': '说话人库', 'nav.api': 'API v2', 'nav.docs': '帮助与接入',
       'key.hint': '服务密钥（未启用鉴权时可留空）',
       'theme.auto': '主题：跟随系统', 'theme.light': '主题：浅色', 'theme.dark': '主题：深色',
       'lang.title': '切换语言 / Switch language',
@@ -65,7 +65,7 @@ window.AsrCommon = (function () {
       'model.unavailable': '服务信息暂不可用',
     },
     en: {
-      'nav.offline': 'Transcribe', 'nav.stream': 'Live', 'nav.speakers': 'Speakers', 'nav.api': 'API v2', 'nav.docs': 'Help & API',
+      'nav.offline': 'Transcribe', 'nav.tasks': 'Task queue', 'nav.stream': 'Live', 'nav.speakers': 'Speakers', 'nav.api': 'API v2', 'nav.docs': 'Help & API',
       'key.hint': 'Service key (optional if access is public)',
       'theme.auto': 'Theme: system', 'theme.light': 'Theme: light', 'theme.dark': 'Theme: dark',
       'lang.title': '切换语言 / Switch language',
@@ -84,6 +84,7 @@ window.AsrCommon = (function () {
     const en = locale.value === 'en';
     return '/web-ui/docs/' + (slug === 'readme' ? (en ? 'readme' : 'readme_zh') : slug + (en ? '_en' : ''));
   }
+  const taskPage = ref(location.pathname === '/web-ui/tasks');
   const service = reactive({ checking: true, failures: [], health: null, caps: null, checkedAt: null, auth: 'unknown', credentialChange: 0 });
   // 错误记录只存在于当前页面。未知字符串、错误正文与请求路径一律不记录。
   const failureCodes = new Set(['NETWORK', 'UPSTREAM', 'MICROPHONE', 'CAPABILITIES', 'TASK_FAILED',
@@ -110,13 +111,18 @@ window.AsrCommon = (function () {
   const storedVersion = () => sessionStorage.getItem('asr_api_key') !== null || !localStorage.getItem(remembered)
     ? '' : localStorage.getItem(rememberedVersion) || 'legacy';
   let keyVersion = storedVersion();
+  function clearRecent() {
+    sessionStorage.removeItem('asr_recent');
+    // 浏览器的前进、后退记录也随本标签页的凭据失效，不在地址中存储任何凭据。
+    sessionStorage.setItem('asr_task_scope', crypto.getRandomValues(new Uint32Array(2)).join('-'));
+  }
   function bindRecent(version) {
     keyVersion = version;
     if (version) sessionStorage.setItem('asr_recent_version', version);
     else sessionStorage.removeItem('asr_recent_version');
   }
   if (keyVersion !== (sessionStorage.getItem('asr_recent_version') || '')) {
-    sessionStorage.removeItem('asr_recent');
+    clearRecent();
     bindRecent(keyVersion);
   }
   function allowKeyChange(external) {
@@ -139,7 +145,7 @@ window.AsrCommon = (function () {
       return;
     }
     service.keyPending = false;
-    sessionStorage.removeItem('asr_recent');
+    clearRecent();
     bindRecent(version);
     resetPolicy();
     service.auth = 'unknown';
@@ -202,7 +208,7 @@ window.AsrCommon = (function () {
     if (service.keyPending) service.auth = 'unknown';
     service.keyPending = service.keyBlocked = false;
     if (changed) {
-      sessionStorage.removeItem('asr_recent');
+      clearRecent();
       apiKey.value = next;
       resetPolicy();
       service.credentialChange++;
@@ -319,6 +325,8 @@ window.AsrCommon = (function () {
     sliders: 'M3 7h3m4 0h11M3 17h11m4 0h3|M10 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0z|M18 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0z',
     history: 'M3 12a9 9 0 1 1 2.6 6.4|M3 5v7h6|M12 7v5l3 2',
     pause: 'M8 5v14M16 5v14',
+    sort: 'M6 20V4M2 8l4-4 4 4M13 6h9M13 12h6M13 18h3',
+    filter: 'M3 5h18M6 12h12M10 19h4',
     trash: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
     edit: 'M15 5l4 4|M4 20l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L5 15z',
     menu: 'M3 6h18|M3 12h18|M3 18h18',
@@ -547,10 +555,17 @@ window.AsrCommon = (function () {
         menu.value = false;
         menuButton.value.focus();
       }
-      const active = location.pathname.startsWith('/web-ui/docs/api/v2') ? 'api' :
-        location.pathname.split('/')[2] || 'offline';
+      const files = ['/web-ui', '/web-ui/tasks'].includes(location.pathname);
+      const active = computed(() => files ? (taskPage.value ? 'tasks' : 'offline') :
+        location.pathname.startsWith('/web-ui/docs/api/v2') ? 'api' : location.pathname.split('/')[2]);
+      function switchPage(event, id) {
+        if (!files || !['offline', 'tasks'].includes(id) || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        if (id === 'offline' && !taskPage.value) return;
+        event.preventDefault();
+        taskPage.value = id === 'tasks';
+      }
       const links = computed(() => ({
-        offline: '/web-ui', stream: '/web-ui/stream', speakers: '/web-ui/speakers',
+        offline: '/web-ui', tasks: '/web-ui/tasks', stream: '/web-ui/stream', speakers: '/web-ui/speakers',
         docs: docLink('readme'), api: docLink('api/v2'),
       }));
       const svcClass = computed(() => service.checking ? '' : ready.value ? 'ok' : service.health ? 'warn' : 'off');
@@ -592,7 +607,7 @@ window.AsrCommon = (function () {
         refreshService();
         if (legacy.value) openKey();
       });
-      return { tr, t: ct, locale, features, compact, version, menu, menuButton, collapse, setLang, languageOpen, languageButton, closeLanguage, active, links, cycleTheme, themeIcon, themeLabel,
+      return { tr, t: ct, locale, features, compact, version, menu, menuButton, collapse, setLang, languageOpen, languageButton, closeLanguage, active, links, switchPage, cycleTheme, themeIcon, themeLabel,
         keyDialog, apiKey, openKey, draft, remember: rememberKey, resetDraft, legacy, saveKey,
         migrate, verify, keyState, keyMessage, draftState, shownState,
         statusDialog, status, auth, svcClass, service, refreshService, rows };
@@ -612,9 +627,9 @@ window.AsrCommon = (function () {
         </div>
         <nav id="main-nav" @click="menu = false" class="appnav" :class="{ expanded: menu }" :aria-label="tr('主导航', 'Main navigation')">
           <span class="nav-caption">{{ tr('工作台', 'Workspace') }}</span>
-          <a v-for="(href, id) in links" :key="id" :href="href" :class="{ active: id === active }" :title="t('nav.' + id)"
+          <a v-for="(href, id) in links" :key="id" :href="href" @click="switchPage($event, id)" :class="{ active: id === active }" :title="t('nav.' + id)"
              :aria-label="t('nav.' + id)" :aria-current="id === active ? 'page' : null">
-            <a-icon :name="id === 'stream' ? 'mic' : id" size="18"></a-icon><span>{{ t('nav.' + id) }}</span>
+            <a-icon :name="id === 'stream' ? 'mic' : id === 'tasks' ? 'history' : id" size="18"></a-icon><span>{{ t('nav.' + id) }}</span>
           </a>
           <span class="nav-version">WebUI · {{ version }}</span>
         </nav>
@@ -736,6 +751,6 @@ window.AsrCommon = (function () {
     document.getElementById('web-boot')?.remove();
   }
 
-  return { docLink, recordFailure, fmtTime, fmtMs, fmtDate, fmtBytes, spkIdx, apiKey, authHeaders, mountApp, tr,
+  return { taskPage, docLink, recordFailure, fmtTime, fmtMs, fmtDate, fmtBytes, spkIdx, apiKey, authHeaders, mountApp, tr,
     service, ready, refreshService, openKey, syncStoredKey, reportAuth, request, loadPolicy, locale, setLang, langChosen, makeT };
 })();

@@ -13,6 +13,7 @@ from .test_main_serve_mode import _args, _mock_standard_engines, _mock_vllm_engi
 
 PAGES = {
     "/web-ui": "offline.js",
+    "/web-ui/tasks": "offline.js",
     "/web-ui/stream": "stream.js",
     "/web-ui/speakers": "speakers.js",
     "/web-ui/docs": "docs.js",
