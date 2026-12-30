@@ -21,6 +21,7 @@ import numpy as np
 from app.engines.asr_result import TranscriptionError
 from app.engines.forced_alignment import resolve_words
 from app.pipeline.sentence_segmenter import restore_punctuation
+from app.runtime.audio_tagging import tag_window
 from app.runtime.capabilities import feature_sources
 from app.utils.audio_resampler import pcm_bytes_to_array, resample_to_16k
 from app.utils.language import to_engine_language, to_iso_language
@@ -702,10 +703,10 @@ class StreamSession:
 
         ts_ms = self.buffer.end_ms
         try:
-            tr = await self._in_thread(
-                self._tagger.predict_window, window, _TARGET_SR, self._tag_topk)
+            tr, dbfs = await self._in_thread(
+                tag_window, self._tagger, window, _TARGET_SR, self._tag_topk)
             scene, conf = scene_mapper.classify_window(
-                tr.scores, rms_dbfs(window), scene_map=self._scene_map,
+                tr.scores, dbfs, scene_map=self._scene_map,
                 silence_dbfs=self._scene_silence_dbfs,
                 vocal_priority=self._scene_vocal_priority,
                 singing_min=self._scene_singing_min, singing_bias=self._scene_singing_bias,
@@ -717,7 +718,7 @@ class StreamSession:
             return
         # 留存窗级分数供 final 段聚合（per-seg scene）；复用本次推理，不额外占 GPU
         self._scene_window_log.append(
-            (int(ts_ms - self._tag_interval_ms), int(ts_ms), tr.scores, rms_dbfs(window)))
+            (int(ts_ms - self._tag_interval_ms), int(ts_ms), tr.scores, dbfs))
         if len(self._scene_window_log) > 240:           # 上限 ~4min，防长会话无界增长
             self._scene_window_log = self._scene_window_log[-240:]
         changed = self._scene_smoother.update(scene, conf, ts_ms)

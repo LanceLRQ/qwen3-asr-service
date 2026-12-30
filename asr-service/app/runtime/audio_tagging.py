@@ -1,4 +1,4 @@
-"""整段音频打标的共享窗级推理：离线管线 per-segment scene 与 /v2/audio/tag 端点共用。
+"""音频打标的共享窗级推理：离线管线、实时会话与 /v2/audio/tag 端点共用。
 
 把「滑窗 → predict_window」收敛到一处，避免离线管线与端点各写一遍。纯函数，
 依赖注入 tagger（共形 AudioTaggerEngine），不感知具体引擎。
@@ -7,8 +7,16 @@ from __future__ import annotations
 
 import numpy as np
 
+from app.engines.audio_tagger import AudioTaggerEngine, TagResult
 from app.runtime import scene_mapper
-from app.runtime.noise_gate import rms_dbfs
+from app.runtime.noise_gate import DBFS_FLOOR, rms_dbfs
+
+
+def tag_window(tagger: AudioTaggerEngine, clip: np.ndarray, sr: int, topk: int) -> tuple[TagResult, float]:
+    """全零窗保留时段但不采信模型的背景分数，非零弱信号仍交给模型。"""
+    if not np.any(clip):
+        return TagResult(top=[]), DBFS_FLOOR
+    return tagger.predict_window(clip, sr, topk), rms_dbfs(clip)
 
 
 def tag_windows(tagger, wav: np.ndarray, sr: int, interval_ms: int, topk: int,
@@ -27,9 +35,9 @@ def tag_windows(tagger, wav: np.ndarray, sr: int, interval_ms: int, topk: int,
         clip = wav[off:off + step]
         if clip.size == 0:
             continue
-        tr = tagger.predict_window(clip, sr, topk)
+        tr, dbfs = tag_window(tagger, clip, sr, topk)
         out.append((int(off * 1000 / sr), int(min(off + step, total) * 1000 / sr),
-                    tr.top, tr.scores, rms_dbfs(clip)))
+                    tr.top, tr.scores, dbfs))
     return out
 
 

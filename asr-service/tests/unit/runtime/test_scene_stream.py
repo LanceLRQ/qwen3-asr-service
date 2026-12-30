@@ -84,12 +84,17 @@ async def test_stream_hysteresis_holds_before_dwell():
 
 
 async def test_stream_silence_scene_on_quiet_audio():
-    s, ex = _session(SceneTagger("Dog"), enter=0.0)
+    tagger = SceneTagger("Music")
+    s, ex = _session(tagger, enter=0.0)
     try:
-        # 全零（静音）+ 无内容信号（Dog 非内容桶）→ 能量门判 silence
-        msgs = await _collect(s.feed_audio((np.zeros(16000, dtype="<i2")).tobytes()))
+        msgs = await _collect(s.feed_audio(_pcm_ms(960, amp=0)))
         scenes = [m for m in msgs if m["type"] == "scene"]
         assert scenes and scenes[0]["label"] == "silence"
+        assert not any(scenes[0]["scores"].values())
+        assert tagger.calls == 0
+        msgs = await _collect(s.feed_audio(_pcm_ms(960, amp=1)))
+        assert [m["label"] for m in msgs if m["type"] == "scene"] == ["music"]
+        assert tagger.calls == 1
     finally:
         ex.shutdown()
 

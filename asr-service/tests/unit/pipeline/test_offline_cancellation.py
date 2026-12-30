@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
+import soundfile as sf
 
 from app import config as cfg
 from app.engines.asr_result import ASRResult, BackendCapabilities
@@ -13,7 +14,7 @@ from app.runtime import speaker_cluster, vllm_offline
 from app.runtime.speaker_service import SpeakerService
 
 
-def test_cancel_in_first_tag_window_skips_remaining_windows(monkeypatch, make_wav):
+def test_cancel_in_first_tag_window_skips_remaining_windows(monkeypatch, tmp_path):
     monkeypatch.setattr(asr_pipeline, "convert_to_wav", copyfile)
     monkeypatch.setattr(cfg, "AUDIO_TAGGING_INTERVAL_MS", 1000)
     engine = SimpleNamespace(capabilities=BackendCapabilities(), transcribe=lambda *a, **k: ASRResult("你好。"))
@@ -21,7 +22,9 @@ def test_cancel_in_first_tag_window_skips_remaining_windows(monkeypatch, make_wa
     tagger = Mock()
     tagger.predict_window.return_value = SimpleNamespace(top=[], scores={})
     pipe = asr_pipeline.ASRPipeline(engine, vad, tagger=tagger)
-    pipe.run(make_wav(4), cancelled=lambda: tagger.predict_window.called)
+    path = tmp_path / "signal.wav"
+    sf.write(path, np.full(4 * 16000, 0.1, dtype=np.float32), 16000)
+    pipe.run(str(path), cancelled=lambda: tagger.predict_window.called)
     assert tagger.predict_window.call_count == 1
 
 
