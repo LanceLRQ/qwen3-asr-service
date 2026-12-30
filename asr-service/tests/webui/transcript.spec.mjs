@@ -38,7 +38,7 @@ async function download(page, format) {
   return { name: result.suggestedFilename(), text: Buffer.concat(chunks).toString('utf8') }
 }
 
-for (const dependency of ['manuscript.js', 'reader-window.js']) {
+for (const dependency of ['manuscript.js', 'reader-window.js', 'json-viewer.js']) {
   test('阅读器子模块 ' + dependency + ' 首次下载失败可原页重试', async ({ page, fixture }) => {
     await page.route('**/' + dependency, route => route.abort(), { times: 1 })
     await page.goto(url)
@@ -227,6 +227,7 @@ test('缺口、缺词时间和缺少标签不丢弃成功正文', async ({ page,
   await visit(page, fixture, [example[0], gap, { text: '尾句', start: 4.686, end: 5 }], { warnings: ['asr', 'with_words', 'diarize'] })
   await expect(page.locator('.reader')).toContainText('未区分')
   await expect(page.locator('.reader')).toContainText('按句')
+  await expect(page.locator('.warning-tags')).toContainText('缺少词时间')
   const txt = (await download(page, 'txt')).text
   expect(txt).toContain('[00:00:03.000 – 00:00:04.686] [识别失败]')
   expect(txt).toContain('尾句')
@@ -457,3 +458,130 @@ test('桌面和手机的详情中间独立滚动，摘要与底部操作保持�
     if (sheet) await page.locator('.inspector .details-link').click()
   }
 })
+
+test('列表说明默认收起，提示不改变勾选，Esc 只收起当前层', async ({ page, fixture }) => {
+  await visit(page, fixture, example, { audio_events: [{ label: '风声', start_ms: 500, end_ms: 850 }] })
+  await page.locator('.filter-trigger').click()
+  const dialog = page.getByRole('dialog')
+  const help = dialog.locator('.events-toggle [data-help=reader-filter]')
+  const tooltip = dialog.getByRole('tooltip')
+  await expect(tooltip).toBeHidden()
+  await help.hover()
+  await expect(tooltip).toContainText('原始顺序')
+  await help.click()
+  await expect(dialog.locator('input[type=checkbox]')).toBeChecked()
+  await page.keyboard.press('Escape')
+  await expect(tooltip).toBeHidden()
+  await expect(dialog).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+})
+
+test('词时间警告带有可读标签和解释，原始数据与实际覆盖率保留', async ({ page, fixture }) => {
+  await visit(page, fixture, example, { warnings: ['with_words', 'diarize', 'other_option'] })
+  const tags = page.locator('#panel-info .warning-tag')
+  await expect(tags).toHaveCount(3)
+  await expect(tags.first()).toContainText('词时间不完整')
+  expect(await tags.first().innerText()).not.toContain('with_words')
+  await expect(page.locator('.coverage dd').first()).toHaveText('1 / 3')
+  await tags.first().locator('button').focus()
+  await expect(page.getByRole('tooltip')).toContainText('with_words')
+  await expect(page.getByRole('tooltip')).toContainText('起止时间')
+  await page.keyboard.press('Escape')
+  await expect(tags.nth(1)).toContainText('说话人分离不完整')
+  await expect(tags.last()).toContainText('other_option')
+  await page.locator('#tab-raw').click()
+  expect(JSON.parse(await page.locator('.json-pre').innerText()).result.warnings).toEqual(['with_words', 'diarize', 'other_option'])
+})
+
+test('每段都有词时间时，服务的参数提示不会被误报成词时间缺失', async ({ page, fixture }) => {
+  await visit(page, fixture, [example[1]], { warnings: ['with_words'] })
+  await expect(page.locator('.coverage dd').first()).toHaveText('1 / 1')
+  await expect(page.locator('.warning-tag')).toContainText('词时间设置受限')
+  await expect(page.locator('.inspector-heading')).not.toContainText('按句回听')
+})
+
+test('树形按需展开长数组，切换视图和复制始终使用完整原始稿件', async ({ page, fixture }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async value => { window.copied = value } } })
+  })
+  const segments = Array.from({ length: 1001 }, (_, index) => ({
+    start: index, end: index + 1, text: '原稿第' + index + '段', speaker: index % 2 ? 'A' : 'B',
+  }))
+  const metadata = { safe: '<b>保留原文</b>', empty: null, quiet: false, duration: 0 }
+  await visit(page, fixture, segments, { metadata })
+  await page.locator('.line-text').first().press('F2')
+  await page.locator('#line-edit').fill('修改后的句子')
+  await page.locator('#save-edit').click()
+  await page.locator('.filter-trigger').click()
+  await expect(page.getByRole('tooltip')).toBeHidden()
+  await page.locator('#reader-speaker').selectOption('A')
+  await page.keyboard.press('Escape')
+  await page.locator('.sort-order').click()
+  await page.locator('#tab-raw').click()
+  const pre = page.locator('.json-pre')
+  const viewer = page.locator('.json-viewer')
+  const text = await pre.textContent()
+  const open = label => viewer.locator('summary').filter({ hasText: label }).first().click()
+  await viewer.getByRole('button', { name: '树形' }).click()
+  await expect(pre).toHaveCount(0)
+  await expect(viewer.locator('summary')).toHaveCount(1)
+  await open('result')
+  await open('metadata')
+  const leaves = viewer.locator('.json-leaf')
+  await expect(leaves).toContainText(['safe: "<b>保留原文</b>"', 'empty: null', 'quiet: false', 'duration: 0'])
+  await expect(viewer.locator('b')).toHaveCount(0)
+  await open('segments')
+  await expect(viewer.locator('.json-pages')).toContainText('1–50 / 1001')
+  expect(await viewer.locator('summary').count()).toBeLessThan(60)
+  await viewer.getByRole('button', { name: '下一页' }).click()
+  await open('[50]')
+  await expect(viewer).toContainText('原稿第50段')
+  await viewer.locator('.copy-json').click()
+  await expect(viewer.locator('.copy-json')).toContainText('已复制')
+  expect(await page.evaluate(() => window.copied)).toBe(text)
+  expect(JSON.parse(text).result).toEqual({ segments, metadata })
+  await viewer.getByRole('button', { name: '文本', exact: true }).click()
+  await expect(pre).toBeVisible()
+  await viewer.getByRole('button', { name: '树形' }).click()
+  await expect(viewer.getByText(/原稿第50段/)).toBeVisible()
+  await open('segments')
+  await expect(viewer.locator('.json-pages')).toHaveCount(0)
+  expect(fixture.calls.filter(path => path === '/v2/asr')).toHaveLength(1)
+})
+
+for (const legacy of [true, false]) {
+  test('手机上复制完整 JSON，' + (legacy ? 'HTTP 兼容复制保留展开项' : '权限被拒绝时保留选区'), async ({ page, fixture }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.addInitScript(legacy => {
+      Object.defineProperty(navigator, 'clipboard', { value: legacy ? undefined : {
+        writeText: () => Promise.reject(new Error('denied')),
+      } })
+      document.execCommand = action => {
+        window.copied = document.activeElement.value
+        return action === 'copy'
+      }
+    }, legacy)
+    await visit(page, fixture, example)
+    await page.locator('.reading-pane .details-link').click()
+    await page.locator('#panel-raw > details > summary').click()
+    const raw = await page.locator('.json-pre').textContent()
+    await page.locator('.json-mode button').last().click()
+    await page.locator('.json-branch summary').first().click()
+    await expect(page.locator('.json-branch summary').filter({ hasText: 'segments' })).toBeVisible()
+    await page.locator('.copy-json').click()
+    if (legacy) {
+      await expect(page.locator('.copy-json')).toContainText('已复制')
+      expect(await page.evaluate(() => window.copied)).toBe(raw)
+      await expect(page.locator('.json-manual')).toHaveCount(0)
+      await expect(page.locator('.json-branch summary').filter({ hasText: 'segments' })).toBeVisible()
+    } else {
+      const manual = page.locator('.json-manual textarea')
+      await expect(manual).toBeFocused()
+      expect(await manual.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd))).toBe(raw)
+      expect(await page.evaluate(() => window.copied)).toBeUndefined()
+      await expect(page.locator('.copy-json')).not.toContainText('已复制')
+    }
+    await expect(page.locator('.export-trigger')).toBeInViewport()
+  })
+}

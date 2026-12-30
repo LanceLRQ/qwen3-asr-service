@@ -1,7 +1,7 @@
 // 重试入口时也更换依赖的 URL，绕开浏览器缓存的模块加载失败。
 const retry = new URL(import.meta.url).search
-const [{ documentFor, timed, alignEvents, projectReader }, { useReaderWindow }] = await Promise.all([
-  import('./manuscript.js' + retry), import('./reader-window.js' + retry),
+const [{ documentFor, timed, alignEvents, projectReader }, { useReaderWindow }, { default: JsonViewer }] = await Promise.all([
+  import('./manuscript.js' + retry), import('./reader-window.js' + retry), import('./json-viewer.js' + retry),
 ])
 
 const { computed, ref, reactive, watch, nextTick, onBeforeUnmount } = Vue
@@ -18,6 +18,7 @@ function sceneDetails(scores) {
 }
 
 export default {
+  components: { JsonViewer },
   props: { job: { type: Object, required: true }, src: { type: String, default: '' } },
   emits: ['associate', 'dirty', 'saved'],
   setup(props, { emit }) {
@@ -32,6 +33,8 @@ export default {
     const projection = computed(() => projectReader(aligned, doc.rows, speaker.value, showEvents.value, descending.value))
     const slots = computed(() => projection.value.slots)
     const canHideEvents = doc.rows.length && (doc.events.length || doc.rows.some(row => row.scene && row.scene !== 'speech'))
+    const filterHelp = computed(() => tr('筛选与排序只影响列表。复制和导出仍保留全部片段及原始顺序。',
+      'Filters and sorting only affect the list. Copy and export keep all segments in their original order.'))
     const sortable = aligned.some(slot => slot.start != null) && aligned.length > 1
     const sortLabel = computed(() => descending.value ? tr('时间倒序', 'Latest first') : tr('时间正序', 'Earliest first'))
     const { viewport, windowed, top, reveal, measure } = useReaderWindow(slots)
@@ -80,7 +83,6 @@ export default {
     }
     media.addEventListener('change', changeLayout)
     onBeforeUnmount(() => media.removeEventListener('change', changeLayout))
-    const rawText = computed(() => rawOpen.value ? JSON.stringify(doc.raw, null, 2) : '')
     const changed = computed(() => !!(doc.edits.size || doc.aliases.size))
     const dirty = computed(() => changed.value && doc.state.version !== doc.state.saved)
     watch(dirty, value => emit('dirty', props.job, value), { immediate: true })
@@ -323,9 +325,10 @@ export default {
       const { words, total, speakers } = doc.coverage
       if (missing.has('asr') && !doc.gaps.length) msgs.push(tr('部分语音未能转写，请对照录音。', 'Transcription is incomplete. Check the audio.'))
       if (missing.has('with_words') || words > 0 && words < total || total && !words && props.job.options?.with_words) {
-        msgs.push(doc.source === 'live' && !props.src
-          ? tr('部分片段缺少词级时间戳。', 'Some segments have no word timestamps.')
-          : tr('部分词时间不可用，对应片段按句回听。', 'Some word timings are missing. Use segment playback.'))
+        if (words === total) msgs.push(tr('词时间设置未完全生效，请核对各段时间。', 'Word timing settings were not fully applied. Check the segment times.'))
+        else if (doc.source === 'live' && !props.src) msgs.push(tr('部分片段缺少词级时间戳。', 'Some segments have no word timestamps.'))
+        else msgs.push(words ? tr('部分词时间不可用，对应片段按句回听。', 'Some word timings are missing. Use segment playback.') :
+          tr('未获得词时间，可按句回听。', 'No word timings. Use segment playback.'))
       }
       if (doc.hasSpeakers && speakers < total) {
         msgs.push(tr('有些片段无法区分说话人，已标出。', 'Some speakers could not be distinguished.'))
@@ -337,6 +340,27 @@ export default {
         msgs.push(tr('部分附加设置未生效，请查看识别详情。', 'Some options were not applied. See details.'))
       }
       return msgs
+    })
+    const warningTags = computed(() => {
+      const { words, total } = doc.coverage
+      const labels = {
+        with_words: words === total ? tr('词时间设置受限', 'Word timing settings limited') :
+          words ? tr('词时间不完整', 'Incomplete word timings') : tr('缺少词时间', 'No word timings'),
+        with_punc: tr('标点恢复受限', 'Limited punctuation'),
+        diarize: tr('说话人分离不完整', 'Incomplete diarization'),
+        asr: tr('部分转写失败', 'Incomplete transcript'),
+        language: tr('语种提示未生效', 'Language hint ignored'),
+        identify_speakers: tr('声纹匹配受限', 'Limited voice matching'),
+        return_speaker_id: tr('说话人编号缺失', 'Missing speaker IDs'),
+        'speaker_id_threshold/margin': tr('匹配阈值未生效', 'Thresholds ignored'),
+      }
+      return doc.warnings.map(key => ({
+        key, title: Object.hasOwn(labels, key) ? labels[key] : key,
+        help: key === 'with_words'
+          ? tr('每个词的起止时间用于逐词定位。缺少词时间不影响正文，有句子时间时仍可按句回听。',
+            'Word start and end times enable word playback. Missing timings do not remove text. Use segment playback when segment times are available.')
+          : tr('服务未完全满足此项请求，详情请查看原始 JSON。', 'This request was not fully satisfied. See the raw JSON for details.'),
+      }))
     })
     const issues = ref([])
     const gapPage = ref(0)
@@ -383,9 +407,9 @@ export default {
       }
     }
     watch(() => doc.state.version, () => { issues.value = []; info.value = copying.value = '' })
-    return { tr, fmtBytes, timed, clock, stamp, hover, paused, volume, muted, wordRuns, voices, speakerLimit, jump, foundIndices, sceneLabel, sceneDetails, spkIdx, doc, rows, view, modes, moveTab, rawOpen, rawText,
+    return { tr, fmtBytes, timed, clock, stamp, hover, paused, volume, muted, wordRuns, voices, speakerLimit, jump, foundIndices, sceneLabel, sceneDetails, spkIdx, doc, rows, view, modes, moveTab, rawOpen, warningTags,
       formats, formatNames, reader, inspector, docked, filters, actions, menu, popup, openActions,
-      canHideEvents, speaker, hasUnknown, showEvents, sortable, descending, sortLabel, projection, rank,
+      canHideEvents, filterHelp, speaker, hasUnknown, showEvents, sortable, descending, sortLabel, projection, rank,
       desktop, activePanel, panels, paired, visible, limits, changed, dirty, viewport, windowed, top, measure, selected, following, playing, player, hasTime, time,
       playbackMs, tracks, scrub, speed, playbackError, query, matches, select, search, seek, updateTime, follow, manualScroll,
       audioPicker, linkDialog, candidate, duration, durationUnknown, minimumDuration, mismatch, discardCandidate, propose, link,
@@ -573,8 +597,11 @@ export default {
         <dialog ref="filters" class="reader-popup" aria-labelledby="filter-title" @click.self="filters.close()">
           <div class="popup-body">
             <div class="spread">
-              <h3 id="filter-title">{{ tr('列表筛选', 'List filters') }}</h3>
-              <button class="iconbtn" :aria-label="tr('关闭', 'Close')" @click="filters.close()"><a-icon name="close"></a-icon></button>
+              <div class="actions">
+                <h3 id="filter-title">{{ tr('列表筛选', 'List filters') }}</h3>
+                <field-help v-if="!canHideEvents" field="reader-filter" :label="tr('列表筛选', 'List filters')" :text="filterHelp"></field-help>
+              </div>
+              <button class="iconbtn" autofocus :aria-label="tr('关闭', 'Close')" @click="filters.close()"><a-icon name="close"></a-icon></button>
             </div>
             <label v-if="voices.length" class="speaker-picker">{{ tr('说话人', 'Speaker') }}
               <select v-model="speaker" class="field" id="reader-speaker">
@@ -583,10 +610,10 @@ export default {
                 <option v-if="hasUnknown" value="">{{ tr('未区分', 'Unattributed') }}</option>
               </select>
             </label>
-            <label v-if="canHideEvents" class="actions events-toggle">
-              <input type="checkbox" v-model="showEvents">{{ tr('显示事件和场景', 'Show events and scenes') }}
-            </label>
-            <span class="note">{{ tr('仅影响列表，导出保留完整原序。', 'Exports keep all segments in original order.') }}</span>
+            <div v-if="canHideEvents" class="actions events-toggle">
+              <label class="actions"><input type="checkbox" v-model="showEvents">{{ tr('显示事件和场景', 'Show events and scenes') }}</label>
+              <field-help field="reader-filter" :label="tr('列表筛选', 'List filters')" :text="filterHelp"></field-help>
+            </div>
             <div class="spread">
               <button class="btn quiet" @click="speaker = null; showEvents = true; descending = false">{{ tr('重置', 'Reset') }}</button>
               <button class="btn primary" @click="filters.close()">{{ tr('完成', 'Done') }}</button>
@@ -644,7 +671,11 @@ export default {
                   <span v-if="job.playbackFile" class="note">{{ job.playbackFile.name }}</span>
                   <slot></slot>
                   <p v-for="notice in notices.slice(1)" :key="notice" class="notice">{{ notice }}</p>
-                  <p v-if="doc.warnings.length" class="note">{{ doc.warnings.join(' · ') }}</p>
+                  <div v-if="warningTags.length" class="actions warning-tags" role="group" :aria-label="tr('识别提示', 'Recognition warnings')">
+                    <span class="warning-tag" v-for="(tag, i) in warningTags" :key="tag.key">
+                      {{ tag.title }}<field-help :field="'result-warning-' + i" :label="tag.key" :text="tag.help"></field-help>
+                    </span>
+                  </div>
                 </div>
                 <div class="actions notice" v-if="doc.gaps.length">
                   <span>{{ tr('未识别片段', 'Missing speech') }}</span>
@@ -657,7 +688,7 @@ export default {
               </details>
               <details v-else :open="desktop && activePanel === id" @toggle="rawOpen = $event.target.open">
                 <summary>{{ tr('查看原始 JSON', 'View raw JSON') }}</summary>
-                <pre v-if="rawOpen" class="json-pre">{{ rawText }}</pre>
+                <json-viewer v-if="rawOpen" :value="doc.raw"></json-viewer>
               </details>
             </div>
           </div>

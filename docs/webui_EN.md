@@ -13,6 +13,8 @@ Open `/web-ui` on the service your administrator provided, or [choose a deployme
 
 Use **Filter** to show one speaker or hide events and scenes. You can reverse the time order. Exports keep all segments in their original order. Speaker counts are in **Details**. On mobile, open **Details & export** first.
 
+Switch between text and tree views in **Raw JSON**. **Copy JSON** copies the complete original response without local edits. Check filenames and identity data before sharing.
+
 On desktop, hover over the waveform logo and click to collapse or expand the sidebar. Files and settings scroll independently. On a phone, tap **Settings** to jump to the controls. Stop recording from the header.
 
 Use **Choose** beside **Language** to search 30 languages by Chinese or English name or by code. Select the default to clear a hint. The top menu changes the interface language only. Hover over, focus or tap **?** to see what a setting does, its range and limitations. Press Escape to dismiss.
@@ -26,6 +28,8 @@ Open **Task queue** (`/web-ui/tasks`) to see shared records available with your 
 Manage voiceprints at `/web-ui/speakers`. Before enrollment or sample addition, check consent, the target speaker and the audio retention policy. Renaming a speaker in a transcript leaves the voiceprint database unchanged. Voiceprint deletion is permanent. See [Speaker management](api/v2/speakers_EN.md).
 
 ## Why are word timestamps missing
+
+`with_words` requests a start and end time for each word. If it appears in `result.warnings`, the service could not fully honor the request. Check coverage under **Details** and use **?** next to the warning for an explanation.
 
 Check `word_timestamps` in [capabilities](api/v2/basics_EN.md#capabilities) for files or `stream.word_timestamps` for realtime. Check the request options, `warnings` and each segment’s `words`. Even with alignment available, individual segments may lack word times. You can still seek by sentence and export subtitles. Edited sentences use segment timing.
 
