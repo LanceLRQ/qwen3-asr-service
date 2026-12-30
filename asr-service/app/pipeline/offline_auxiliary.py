@@ -31,9 +31,11 @@ def diarize_audio(engine, wav_path, vad_segments, settings, cancelled):
     return DiarizationResult(windows, labels, embeddings)
 
 
-def label_speakers(diar, segments, service, opts, warnings):
+def label_speakers(diar, segments, service, opts, warnings, cancelled=None):
     """按最终句子投票。声纹库失败保留匿名标签，未命中不视为失败。"""
     for seg in segments:
+        if cancelled and cancelled():
+            return diar.labels_in_order
         label = diar.label_for(seg["start"], seg["end"], require_single=not seg.get("words"))
         if label is not None:
             seg["speaker"] = label
@@ -49,7 +51,7 @@ def label_speakers(diar, segments, service, opts, warnings):
     try:
         mapping = service.map_and_enroll_clusters(
             diar.clusters, failed_labels=failed, id_threshold=opts.get("speaker_id_threshold"),
-            id_margin=opts.get("speaker_id_margin"))
+            id_margin=opts.get("speaker_id_margin"), cancelled=cancelled)
     except Exception:
         logger.warning("声纹识别失败，保留匿名标签")
         warnings.append("identify_speakers")

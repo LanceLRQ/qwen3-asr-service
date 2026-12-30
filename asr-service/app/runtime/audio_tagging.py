@@ -11,7 +11,8 @@ from app.runtime import scene_mapper
 from app.runtime.noise_gate import rms_dbfs
 
 
-def tag_windows(tagger, wav: np.ndarray, sr: int, interval_ms: int, topk: int) -> list[tuple]:
+def tag_windows(tagger, wav: np.ndarray, sr: int, interval_ms: int, topk: int,
+                *, cancelled=None) -> list[tuple]:
     """非重叠滑窗（步长 interval_ms）逐窗打标。
 
     返回时间升序 [(start_ms, end_ms, top, scores, dbfs)]：top 为 [(label, prob)]，
@@ -21,6 +22,8 @@ def tag_windows(tagger, wav: np.ndarray, sr: int, interval_ms: int, topk: int) -
     step = max(1, int(sr * max(1, interval_ms) / 1000))
     out: list[tuple] = []
     for off in range(0, total, step):
+        if cancelled and cancelled():
+            break
         clip = wav[off:off + step]
         if clip.size == 0:
             continue

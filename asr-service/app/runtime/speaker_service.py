@@ -230,7 +230,8 @@ class SpeakerService:
     def map_and_enroll_clusters(self, clusters: list[dict], *,
                                 id_threshold: float | None = None,
                                 id_margin: float | None = None,
-                                failed_labels: list[str] | None = None) -> list[dict]:
+                                failed_labels: list[str] | None = None,
+                                cancelled=None) -> list[dict]:
         """离线联动入口（识别 + 自动登记）。
 
         clusters = [{"label","centroid","dur_sec"}]（S3 衔接面）。未命中且开启
@@ -248,9 +249,13 @@ class SpeakerService:
         mgn = cfg.SPEAKER_ID_MARGIN if id_margin is None else id_margin
         out = []
         for c in clusters:
+            if cancelled and cancelled():
+                break
             label = c.get("label", "?")
             try:
                 hit = self.store.identify(c["centroid"], threshold=thr, margin=mgn)
+                if cancelled and cancelled():
+                    break
                 self.store.audit("identify", hit["speaker_id"] if hit else None,
                                  {"matched": hit is not None,
                                   "score": hit["score"] if hit else None,
@@ -260,7 +265,11 @@ class SpeakerService:
                     continue
                 dur = float(c.get("dur_sec") or 0.0)
                 if cfg.SPEAKER_AUTO_ENROLL and dur >= cfg.SPEAKER_AUTO_ENROLL_MIN_SEC:
+                    if cancelled and cancelled():
+                        break
                     name = self.store.alloc_auto_name()
+                    if cancelled and cancelled():
+                        break
                     sid = self.store.enroll_speaker(
                         name, None, [np.asarray(c["centroid"], dtype=np.float32)],
                         [dur], consent=True, source="auto")

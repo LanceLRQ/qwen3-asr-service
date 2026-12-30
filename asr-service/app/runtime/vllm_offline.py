@@ -138,7 +138,7 @@ def run_vllm_offline(engine, audio_path, *, language=None, options=None, identif
                 segments = list(split_speaker_turns(segments, diar))
             if not (cancelled and cancelled()):
                 service = speaker_service if identify_speakers else None
-                speakers = label_speakers(diar, segments, service, opts, warnings)
+                speakers = label_speakers(diar, segments, service, opts, warnings, cancelled)
             if progress_callback:
                 progress_callback(0.95)
         if progress_callback:

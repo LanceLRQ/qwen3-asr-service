@@ -193,7 +193,8 @@ class _SpeakerService:
     def __init__(self):
         self.calls = []
 
-    def map_and_enroll_clusters(self, clusters, *, id_threshold=None, id_margin=None, failed_labels=None):
+    def map_and_enroll_clusters(self, clusters, *, id_threshold=None, id_margin=None,
+                                failed_labels=None, cancelled=None):
         self.calls.append((clusters, id_threshold, id_margin))
         return [{"label": "A", "speaker_id": "sp1", "name": "张三", "score": 0.9}]
 

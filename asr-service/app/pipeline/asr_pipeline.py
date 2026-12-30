@@ -212,7 +212,7 @@ class ASRPipeline:
                 if len(diar.labels_in_order) > 1:
                     segments = list(split_speaker_turns(segments, diar))
                 service = self.speaker_service if identify_speakers and not (cancelled and cancelled()) else None
-                speakers_result = label_speakers(diar, segments, service, opts, warnings)
+                speakers_result = label_speakers(diar, segments, service, opts, warnings, cancelled)
             if speaker_active and progress_callback:
                 progress_callback(0.95)
 
@@ -225,7 +225,7 @@ class ASRPipeline:
                 try:
                     audio_events = self._run_tagging(
                         wav_path, segments, scene_enable=self.settings.SCENE_ENABLE,
-                        scene_preset=opts.get("scene_preset"))
+                        scene_preset=opts.get("scene_preset"), cancelled=cancelled)
                 except Exception as e:
                     logger.warning(f"音频标注失败，跳过: {e}")
                     warnings.append("scene_preset" if opts.get("scene_preset") else "audio_tagging")
@@ -401,7 +401,7 @@ class ASRPipeline:
         return diarize_audio(self.speaker, wav_path, vad_segments, self.settings, cancelled)
 
     def _run_tagging(self, wav_path: str, segments: list[dict],
-                     scene_enable: bool = True, scene_preset: str | None = None) -> list[dict]:
+                     scene_enable: bool = True, scene_preset: str | None = None, cancelled=None) -> list[dict]:
         """通用音频打标：非重叠滑窗 predict_window → audio_events 事件段 + per-seg scene。
 
         复用阶段0已保证的 16k 单声道 wav；逐窗 top-k 经 onset/offset 聚合成事件段
@@ -417,7 +417,10 @@ class ASRPipeline:
             return []
 
         windows = audio_tagging.tag_windows(
-            self.tagger, wav, sr, self.settings.AUDIO_TAGGING_INTERVAL_MS, self.settings.AUDIO_TAGGING_TOPK)
+            self.tagger, wav, sr, self.settings.AUDIO_TAGGING_INTERVAL_MS,
+            self.settings.AUDIO_TAGGING_TOPK, cancelled=cancelled)
+        if cancelled and cancelled():
+            return []
         audio_events = audio_tagging.events_from_windows(windows)
 
         # per-segment scene：对每个 ASR 句，用其时间窗内各窗 scene 投票
@@ -434,6 +437,8 @@ class ASRPipeline:
                 singing_bias = self.settings.SCENE_SINGING_BIAS
             weights = self.settings.SCENE_WEIGHTS or None
             for s in segments:
+                if cancelled and cancelled():
+                    return []
                 s_start = int(s["start"] * 1000)
                 s_end = int(s["end"] * 1000)
                 # 与段重叠的窗 + 重叠时长权重：大部分落在段外的跨界窗按比例压低，

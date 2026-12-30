@@ -10,6 +10,50 @@ from app import config as cfg
 from app.engines.asr_result import ASRResult, BackendCapabilities
 from app.pipeline import asr_pipeline
 from app.runtime import speaker_cluster, vllm_offline
+from app.runtime.speaker_service import SpeakerService
+
+
+def test_cancel_in_first_tag_window_skips_remaining_windows(monkeypatch, make_wav):
+    monkeypatch.setattr(asr_pipeline, "convert_to_wav", copyfile)
+    monkeypatch.setattr(cfg, "AUDIO_TAGGING_INTERVAL_MS", 1000)
+    engine = SimpleNamespace(capabilities=BackendCapabilities(), transcribe=lambda *a, **k: ASRResult("你好。"))
+    vad = SimpleNamespace(detect=lambda path: [(0, 4000)])
+    tagger = Mock()
+    tagger.predict_window.return_value = SimpleNamespace(top=[], scores={})
+    pipe = asr_pipeline.ASRPipeline(engine, vad, tagger=tagger)
+    pipe.run(make_wav(4), cancelled=lambda: tagger.predict_window.called)
+    assert tagger.predict_window.call_count == 1
+
+
+@pytest.mark.parametrize("mode", ["standard", "vllm"])
+@pytest.mark.parametrize("stage", ["identify", "audit", "alloc_auto_name"])
+def test_cancel_during_lookup_stops_writes_and_next_cluster(monkeypatch, make_wav, mode, stage):
+    monkeypatch.setattr(asr_pipeline, "convert_to_wav", copyfile)
+    monkeypatch.setattr(vllm_offline, "convert_to_wav", copyfile)
+    monkeypatch.setattr(cfg, "SPEAKER_AUTO_ENROLL", True)
+    monkeypatch.setattr(cfg, "SPEAKER_AUTO_ENROLL_MIN_SEC", 10)
+    store = Mock()
+    store.identify.return_value = None
+    stop = getattr(store, stage)
+    engine = SimpleNamespace(capabilities=BackendCapabilities(), new_speech_detector=lambda: lambda x: True,
+                             transcribe=Mock(return_value=ASRResult("你好。")))
+    speaker = SimpleNamespace(embed_windows=lambda wav, windows: np.ones((len(windows), 2)))
+    monkeypatch.setattr(speaker_cluster, "cluster_offline", lambda embeddings, **kw: [0] * len(embeddings))
+    service = SpeakerService(store, None, None)
+    monkeypatch.setattr(speaker_cluster.DiarizationResult, "clusters", property(lambda self: [
+        {"label": label, "centroid": np.ones(2), "dur_sec": 12.0} for label in ("A", "B")]))
+    kwargs = dict(identify_speakers=True, cancelled=lambda: stop.called)
+    if mode == "standard":
+        vad = SimpleNamespace(detect=lambda path: [(0, 4000)])
+        pipe = asr_pipeline.ASRPipeline(engine, vad, speaker_engine=speaker, speaker_service=service)
+        pipe.run(make_wav(4), **kwargs)
+    else:
+        vllm_offline.run_vllm_offline(engine, make_wav(4), speaker_engine=speaker,
+                                     speaker_service=service, **kwargs)
+    assert stop.called and store.identify.call_count == 1
+    assert store.audit.call_count == int(stage != "identify")
+    assert store.alloc_auto_name.call_count == int(stage == "alloc_auto_name")
+    store.enroll_speaker.assert_not_called()
 
 
 def test_cancel_before_vote_skips_enrollment(make_wav):
