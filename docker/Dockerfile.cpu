@@ -17,7 +17,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     python -m pip install --no-deps --index-url https://download.pytorch.org/whl/cpu -r /tmp/torch-cpu.txt && \
     python -m pip install -r requirements-api-cpu.txt && \
     python -m pip check && \
-    python -c "import torch, httpx, openvino, torchaudio, sklearn; from qwen_asr import Qwen3ForcedAligner; assert torch.version.cuda is None"
+    python -c "import torch, httpx, openvino, torchaudio, sklearn; from qwen_asr import Qwen3ForcedAligner; from torchlibrosa.stft import Spectrogram, LogmelFilterBank; assert torch.version.cuda is None"
 
 RUN mkdir -p /app/models /app/logs /app/data
 EXPOSE 8765

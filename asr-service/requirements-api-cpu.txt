@@ -26,6 +26,7 @@ pyyaml
 # 音频处理
 soundfile
 librosa
+torchlibrosa  # PANNs CNN14 频谱前端
 
 # 模型管理
 huggingface_hub
