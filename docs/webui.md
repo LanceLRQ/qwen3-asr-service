@@ -18,6 +18,10 @@
 
 **上传完成后还要等待识别。** 上传阶段由浏览器统计已发送的字节数和速度。提交后，排队状态和处理进度来自服务端。上传达到 100% 时，模型可能尚未开始推理。
 
+## 通过 Agent 接入
+
+打开帮助与接入的**快速帮助**，在 **Agent Skill** 中复制指令或地址。没有外网时，选择**全文**复制随包的 `SKILL.md`。将目标主机或已有服务地址告诉 Agent，密钥通过受信任的环境变量提供。
+
 ## 第一次转写
 
 1. 在**示例录音**里试听随包的 10 秒合成对话，拖动波形定位。点击**查看示例稿**练习回听和校对。预览读取固定稿件，不提交任务。**用示例测试服务**会在确认后上传录音并创建一条共享任务。
@@ -139,7 +143,7 @@ python3 -m venv "$venv"
 "$venv/bin/python" -m uvicorn app.web.standalone:create_app --factory --host 127.0.0.1 --port 8767
 ```
 
-独立镜像把 `app/__init__.py` 和完整的 `app/web/` 放在 `/app` 下。帮助从其上一级读取两个 README、`docs/`、`docs/api/`、`docs/api/v2/`、`docs/api/compat/` 直接包含的 Markdown 及 `docs/images/` 的 WebP 截图与 SVG 架构图。复制部署时保留这个相对布局和随包样例。只访问宿主端口 8767 可看帮助和预览，识别需要下一步代理。
+独立镜像把 `app/__init__.py` 和完整的 `app/web/` 放在 `/app` 下。帮助从其上一级读取两个 README、`docs/`、`docs/api/`、`docs/api/v2/`、`docs/api/compat/` 直接包含的 Markdown 及 `docs/images/` 的 WebP 截图与 SVG 架构图。复制部署时保留这个相对布局、随包样例和仓库根目录下的 `skills/qwen3-asr-service/SKILL.md`。只访问宿主端口 8767 可看帮助和预览，识别需要下一步代理。
 
 ### 同源代理
 

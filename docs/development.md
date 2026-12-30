@@ -158,7 +158,7 @@ cd asr-service/scripts/e2e
 
 - 对外文档放 `docs/`，**双语**：中文基名 + 英文 `_EN` 后缀。
 - 网页帮助扫描两个 README 和 `docs`、`docs/api`、`docs/api/v2`、`docs/api/compat` 直接包含的 Markdown。在 `app/web/docs_site.py` 的 `_NAV_ORDER` 和 `_NAV_TITLES` 设置导航顺序和短标题，随包媒体同步到 `docker/Dockerfile.web`。
-- `docs/plan/` 是**本地调研稿**（已 gitignore，不进版本控制、`docs_site` 绝不收录）；正式对外文档放 `docs/api/` 等白名单目录。
+- 主页的 Agent Skill 指令来自对应语言的 README，全文取自仓库根目录的 `skills/qwen3-asr-service/SKILL.md`。修改时保留地址和指令两个独立的 `text` 代码块。
 
 ### 5.3 兼容接口扩展
 

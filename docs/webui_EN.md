@@ -18,6 +18,10 @@ Open `/web-ui` on the service your administrator provided, or [choose a deployme
 
 **Upload and processing are separate.** The browser measures transferred bytes and speed during upload. The service reports queue state and processing progress after submission. A complete upload can still be waiting for inference.
 
+## Use an agent
+
+Open **Quick help** and copy the prompt or URL under **Agent Skill**. For offline use, select **Full text** to copy the bundled `SKILL.md`. Tell your agent which host or service to use. Supply credentials through a trusted environment.
+
 ## First transcription
 
 1. Play the bundled 10-second synthetic dialogue under **Sample recording**. Drag the waveform to seek and click **Preview transcript** to practice editing. This opens a fixed transcript without creating a task. **Test with example** uploads the sample and creates a shared task after confirmation.
@@ -139,7 +143,7 @@ python3 -m venv "$venv"
 "$venv/bin/python" -m uvicorn app.web.standalone:create_app --factory --host 127.0.0.1 --port 8767
 ```
 
-The image places `app/__init__.py` and all of `app/web/` under `/app`. Help reads both READMEs one level above it, Markdown files directly inside `docs/`, `docs/api/`, `docs/api/v2/`, `docs/api/compat/` and the WebP screenshots and SVG diagrams in `docs/images/`. Preserve this layout and the bundled sample when copying files. Host port 8767 alone supports help and preview. Add the following proxy for transcription.
+The image places `app/__init__.py` and all of `app/web/` under `/app`. Help reads both READMEs one level above it, Markdown files directly inside `docs/`, `docs/api/`, `docs/api/v2/`, `docs/api/compat/` and the WebP screenshots and SVG diagrams in `docs/images/`. Preserve this layout, the bundled sample and `skills/qwen3-asr-service/SKILL.md` relative to the repository root. Host port 8767 alone supports help and preview. Add the following proxy for transcription.
 
 ### Same-origin proxy
 

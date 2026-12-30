@@ -233,6 +233,40 @@ for (const lang of ['zh', 'en']) {
   })
 }
 
+test('项目主页可离线复制地址、指令、完整 Skill，拒绝写剪贴板时可手动复制', async ({ page, fixture }) => {
+  fixture.skill = '---\nname: qwen3-asr-service\n---\nUse &lt;file&gt; and {{ text }}.\n'
+  await page.addInitScript(() => {
+    localStorage.setItem('asr_lang', 'zh')
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: async text => { window.copied = text },
+    } })
+  })
+  await page.goto(url + '/docs/readme_zh')
+  const box = page.locator('.help-skill')
+  const input = box.locator('textarea')
+  const address = await box.locator('a').getAttribute('href')
+  await expect(input).toHaveValue(address)
+  await box.getByRole('button', { name: '复制地址' }).click()
+  await expect.poll(() => page.evaluate(() => window.copied)).toBe(address)
+  await page.setViewportSize({ width: 320, height: 660 })
+  expect(await input.evaluate(el => el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth)).toBe(true)
+  await box.getByText('指令', { exact: true }).click()
+  await box.getByRole('button', { name: '复制指令' }).click()
+  await expect.poll(() => page.evaluate(() => window.copied)).toBe('请使用 ' + address)
+  await page.locator('.help-tabs [href="#project"]').click()
+  await box.getByText('全文', { exact: true }).click()
+  const raw = '---\nname: qwen3-asr-service\n---\nUse <file> and {{ text }}.\n'
+  await box.getByRole('button', { name: '复制全文' }).click()
+  await expect.poll(() => page.evaluate(() => window.copied)).toBe(raw)
+  await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw Error('denied') } })
+  await box.getByRole('button', { name: '复制全文' }).click()
+  await expect(box.getByRole('status')).toContainText('手动复制')
+  expect(await input.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd))).toBe(raw)
+  await page.goto(url + '/docs/deployment')
+  await expect(page.locator('.markdown-body')).toBeVisible()
+  await expect(box).toHaveCount(0)
+})
+
 test('页面入口不可用时显示重载入口，恢复后正常加载', async ({ page, fixture }) => {
   await page.route('**/offline.js', route => route.abort(), { times: 1 })
   await page.goto(url)

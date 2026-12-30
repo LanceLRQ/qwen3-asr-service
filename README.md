@@ -63,18 +63,24 @@ Read `full_text` and `segments` directly. Check `warnings` and individual segmen
 
 ## Use an AI agent
 
-Copy this request into an agent that can read the repository and run commands. Specify the target machine or give it the root URL of an existing service.
+[View SKILL.md](skills/qwen3-asr-service/SKILL.md) · [Open plain text](https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md)
+
+**Skill URL** · Paste this into a client that imports skills by URL.
 
 ```text
-Use skills/qwen3-asr-service/SKILL.md from https://github.com/LanceLRQ/qwen3-asr-service.
-Prefer the current checkout. Otherwise use main, falling back to integration/asr-webui if the file is missing.
-Use my designated host. Ask if I haven't specified one. Reuse any existing service.
-Check for an existing service and inspect the hardware. If needed, install a suitable version
-with the Web UI and live transcription. Publish only on loopback. Test with the bundled review.wav.
-Report the URL, actual features and start/stop commands. Keep existing data and never print secrets.
+https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md
 ```
 
-You can also [copy the full Skill](skills/qwen3-asr-service/SKILL.md) or copy `skills/qwen3-asr-service/` into your agent’s skills directory for reuse. For Codex, run this from the repository root. It preserves an existing copy.
+**Send to your agent** · Copy this request and specify the target host or an existing service URL.
+
+```text
+Read and follow https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md
+Use my designated host. Ask if I haven't specified one. Reuse an existing service without redeploying it.
+For a new install, check the hardware, choose a compatible build, enable the Web UI and streaming, and bind to loopback.
+Test with the bundled review.wav. Report the URL, working features and start/stop commands. Preserve data and keep secrets private.
+```
+
+For offline use, copy the full text under **Quick help → Agent Skill** or copy `skills/qwen3-asr-service/` into your agent’s skills directory. For Codex, run this from the repository root. It preserves an existing copy.
 
 ```bash
 dest="${CODEX_HOME:-$HOME/.codex}/skills/qwen3-asr-service"

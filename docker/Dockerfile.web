@@ -8,6 +8,7 @@ RUN python -m pip install --no-cache-dir -r requirements-web.txt
 COPY asr-service/app/__init__.py ./app/
 COPY asr-service/app/web/ ./app/web/
 COPY README.md README_zh.md LICENSE THIRD_PARTY_NOTICES.md /
+COPY skills/qwen3-asr-service/SKILL.md /skills/qwen3-asr-service/
 COPY docs/*.md /docs/
 COPY docs/api/*.md /docs/api/
 COPY docs/api/v2/*.md /docs/api/v2/

@@ -31,6 +31,7 @@ ENV APP_VERSION=$APP_VERSION
 COPY asr-service/ /app
 COPY docs/ /docs/
 COPY README.md README_zh.md /
+COPY skills/qwen3-asr-service/SKILL.md /skills/qwen3-asr-service/
 
 # 模型、日志及任务与声纹库挂载目录
 RUN mkdir -p /app/models /app/logs /app/data

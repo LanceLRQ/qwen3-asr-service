@@ -2,6 +2,11 @@ import './common.js'
 
 const { docLink, locale, setLang, langChosen, tr, mountApp } = window.AsrCommon
 const { docLang, docAlt } = document.body.dataset
+// 复用当前语言 README 的两段纯文本，离线全文来自随包的 SKILL.md。
+const snippets = Array.from(document.querySelectorAll('.markdown-body pre code.language-text'), el => el.textContent.trim())
+const skillUrl = snippets.find(text => text.startsWith('https://') && text.endsWith('/skills/qwen3-asr-service/SKILL.md'))
+const skillPrompt = skillUrl && snippets.find(text => text !== skillUrl && text.includes(skillUrl))
+const skillText = document.getElementById('project-skill').content.textContent
 const topics = [
   ['第一次转写', 'First transcription', 'first-transcription'],
   ['为什么没有词时间', 'Why are word timestamps missing?', 'why-are-word-timestamps-missing'],
@@ -12,7 +17,9 @@ function alternate() {
   const link = new URL('/web-ui/docs/' + docAlt, location.origin)
   const topic = topics.find(([zh, , en]) => [zh, en].some(name =>
     location.hash === '#' + encodeURIComponent(name)))
-  link.hash = topic ? (locale.value === 'zh' ? topic[0] : topic[2]) : location.hash
+  const agent = ['#' + encodeURIComponent('交给-ai-agent'), '#use-an-ai-agent']
+  link.hash = agent.includes(location.hash) ? agent[locale.value === 'zh' ? 0 : 1] :
+    topic ? (locale.value === 'zh' ? topic[0] : topic[2]) : location.hash
   return link.href
 }
 
@@ -41,6 +48,31 @@ if (docLang !== locale.value && docAlt && (location.pathname === '/web-ui/docs' 
         [tr('声音事件', 'Sound events'), 'POST', '/v2/audio/tag', 'transcription', '音频标注', 'audio-tagging'],
       ]
       const source = ref('file')
+      const skillFields = [
+        ['url', tr('地址', 'URL'), skillUrl],
+        ['prompt', tr('指令', 'Prompt'), skillPrompt],
+        ['text', tr('全文', 'Full text'), skillText],
+      ].filter(([, , value]) => value)
+      const skillMode = ref('url')
+      const skill = computed(() => skillFields.find(([id]) => id === skillMode.value))
+      const skillInput = ref(null)
+      const copied = ref('')
+      let copyTimer
+      async function copySkill() {
+        const input = skillInput.value
+        const value = input.value
+        const clipboard = navigator.clipboard
+        let ok = clipboard && await clipboard.writeText(value).then(() => true, () => false)
+        if (input !== skillInput.value || input.value !== value) return
+        if (!ok) {
+          input.focus({ preventScroll: true })
+          input.select()
+          if (!clipboard) ok = document.execCommand?.('copy')
+        }
+        clearTimeout(copyTimer)
+        copied.value = ok ? tr('已复制', 'Copied') : tr('请手动复制选中的内容。', 'Copy the selection manually.')
+        if (ok) copyTimer = setTimeout(() => { copied.value = '' }, 2200)
+      }
       const content = ref(null)
       const directory = ref(null)
       const chapters = ref([])
@@ -79,10 +111,12 @@ if (docLang !== locale.value && docAlt && (location.pathname === '/web-ui/docs' 
         locate()
       })
       onBeforeUnmount(() => {
+        clearTimeout(copyTimer)
         compact.removeEventListener('change', layout)
         window.removeEventListener('hashchange', locate)
       })
-      return { tr, topics, docLink, home, panel, pages, endpoints, source, content, directory, mobile, jump, query, empty, search, chapters, hash }
+      return { tr, topics, docLink, home, panel, pages, endpoints, source, content, directory, mobile, jump, query, empty, search, chapters, hash,
+        skillUrl, skillFields, skillMode, skill, skillInput, copySkill, copied }
     },
     template: `
       <div class="docs-layout">
@@ -104,6 +138,21 @@ if (docLang !== locale.value && docAlt && (location.pathname === '/web-ui/docs' 
             </select>
           </div>
           <div ref="content" class="docs-scroll">
+            <section v-if="home && panel !== 'examples' && skill" class="help-skill" aria-label="Agent Skill">
+              <div class="spread">
+                <h2><a :href="skillUrl" target="_blank" rel="noopener noreferrer">Agent Skill <a-icon name="arrow"></a-icon></a></h2>
+                <div class="json-mode" role="group" :aria-label="tr('选择复制内容', 'Choose what to copy')">
+                  <button v-for="[id, label] in skillFields" :key="id" :aria-pressed="skillMode === id"
+                    @click="skillMode = id; copied = ''">{{ label }}</button>
+                </div>
+                <button class="btn" @click="copySkill" :aria-label="tr('复制', 'Copy ') + skill[1]">
+                  <a-icon name="copy"></a-icon>{{ tr('复制', 'Copy') }}
+                </button>
+              </div>
+              <textarea readonly class="field" ref="skillInput" :key="skillMode" :aria-label="'Agent Skill · ' + skill[1]"
+                :rows="skillMode === 'url' ? (mobile ? 4 : 2) : skillMode === 'prompt' ? 5 : 10" :value="skill[2]"></textarea>
+              <span role="status" class="note">{{ copied }}</span>
+            </section>
             <div v-if="panel === 'start'" class="help-start">
               <section>
                 <div class="spread">

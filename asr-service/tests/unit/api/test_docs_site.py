@@ -3,6 +3,7 @@
 - 假仓库（tmp_path）验证：注册表白名单、链接重写、锚点 slugify、404、容错。
 - 真实仓库验证：docs/plan 绝不进入注册表。
 """
+from html import escape
 from pathlib import Path
 
 import pytest
@@ -153,6 +154,44 @@ def test_docs_index_renders_readme(fake_repo):
     assert resp.status_code == 200
     assert "Home" in resp.text
     assert 'href="/web-ui/docs/deployment"' in resp.text
+
+
+def test_skill_is_bundled_as_text_only_on_home(fake_repo):
+    path = fake_repo / "skills/qwen3-asr-service/SKILL.md"
+    path.parent.mkdir(parents=True)
+    text = "---\nname: example\n---\n</template><b>{{ value }}</b> & <key>\n"
+    path.write_text(text, encoding="utf-8")
+    client = _client(fake_repo)
+    for route in ("", "/readme", "/readme_zh"):
+        page = client.get("/web-ui/docs" + route).text
+        assert f'<template id="project-skill">{escape(text)}</template>' in page
+    assert escape(text) not in client.get("/web-ui/docs/deployment").text
+    assert client.get("/web-ui/docs/skills/qwen3-asr-service/SKILL.md").status_code == 404
+
+
+def test_skill_missing_or_symlink_does_not_expose_other_files(fake_repo):
+    empty = '<template id="project-skill"></template>'
+    assert empty in DocsSite(fake_repo).render_doc_page("readme")
+    try:
+        (fake_repo / "skills").symlink_to(fake_repo / "docs/plan", target_is_directory=True)
+    except OSError:
+        pytest.skip("当前环境不支持创建符号链接")
+    secret = fake_repo / "docs/plan/qwen3-asr-service/SKILL.md"
+    secret.parent.mkdir()
+    secret.write_text("private skill", encoding="utf-8")
+    page = DocsSite(fake_repo).render_doc_page("readme_zh")
+    assert empty in page and "private skill" not in page
+
+
+def test_repository_readmes_offer_the_same_skill_url_and_prompt():
+    site = DocsSite(Path(__file__).resolve().parents[4])
+    url = "https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md"
+    for slug in ("readme", "readme_zh"):
+        page = site.render_doc_page(slug)
+        blocks = [part.split("</code>")[0].strip() for part in page.split('<code class="language-text">')[1:]]
+        assert url in blocks
+        assert any(url in block and "review.wav" in block for block in blocks)
+        assert "name: qwen3-asr-service" in page
 
 
 def test_docs_page_ok_and_nav_marks_active(fake_repo):

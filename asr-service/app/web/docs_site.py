@@ -29,6 +29,7 @@ DOCS_ROUTE_PREFIX = "/web-ui/docs"
 # 文档内图片 docs/images/* 重写到此前缀（由网页宿主挂载 docs/images），离线可用
 DOCS_MEDIA_PREFIX = "/web-ui/docs-media"
 DOCS_MEDIA_RELROOT = "docs/images/"
+SKILL_FILE = "skills/qwen3-asr-service/SKILL.md"
 
 # 侧边导航顺序与短标题（slug 去 _en 后缀为键；不在表中的文档排在末尾、用文件名兜底）
 # api/v2/* 为 API v2 概览下的子文档，导航中缩进显示（见 _build_nav 的 sub 类）
@@ -234,6 +235,14 @@ class DocsSite:
         )
         # 中英对侧 slug（仅当对侧存在时注入）：供前端语言切换/首访自动跳版本
         is_en, _, alt = _slug_lang(slug)
+        skill = ""
+        if slug in ("readme", "readme_zh"):
+            source = self.repo_root / SKILL_FILE
+            try:
+                if source.is_file() and source.resolve() == source:
+                    skill = source.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                logger.warning("无法读取随包 Skill，保留在线地址")
         page = (
             template
             .replace("__DOC_TITLE__", html.escape(title))
@@ -241,6 +250,7 @@ class DocsSite:
             .replace("__DOC_LANG__", "en" if is_en else "zh")
             .replace("__DOC_ALT_SLUG__", alt if alt in registry else "")
             .replace("__DOC_BODY__", md.convert(text))
+            .replace("__DOC_SKILL__", html.escape(skill))
         )
         self._page_cache[slug] = page
         return page

@@ -63,17 +63,24 @@ curl -fsS http://127.0.0.1:8765/v2/asr/sync \
 
 ## 交给 AI Agent
 
-复制下面一段给能读取仓库和执行命令的 Agent。指定要安装的机器，也可以直接给出已有服务的根地址。
+[查看 SKILL.md](skills/qwen3-asr-service/SKILL.md) · [打开纯文本](https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md)
+
+**Skill 地址**　可粘贴到支持从 URL 添加技能的客户端。
 
 ```text
-请使用 https://github.com/LanceLRQ/qwen3-asr-service 的 skills/qwen3-asr-service/SKILL.md。
-优先读取当前工作副本。没有副本时使用仓库的 main，若尚未包含此文件则查找 integration/asr-webui。
-在我指定的目标机上操作，未指定时先问我。已有服务只需接入。
-先检查已有服务和硬件。若尚未安装，请安装适合这台机器的版本，开启网页和实时转写，仅监听回环地址。
-用项目的 review.wav 验证转写，给我访问地址、实际可用功能和启停命令。保留已有数据，不展示密钥。
+https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md
 ```
 
-可直接[打开完整 Skill](skills/qwen3-asr-service/SKILL.md) 复制内容。要长期使用，复制 `skills/qwen3-asr-service/` 到 Agent 的技能目录。以 Codex 为例，在仓库根目录执行以下命令，已有同名文件会保留。
+**发给 Agent**　复制下面的指令，附上目标主机或已有服务的根地址。
+
+```text
+请读取并使用 https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md
+在我指定的目标机上操作，未指定时先问我。已有服务只接入，不重复部署。
+如需新装，先检查硬件，选择合适的版本，开启网页和实时转写，仅监听回环地址。
+用随包的 review.wav 验证转写，告诉我访问地址、可用功能和启停命令。保留已有数据，不展示密钥。
+```
+
+离线使用时，从帮助中心的**快速帮助 → Agent Skill** 复制全文，或将仓库里的 `skills/qwen3-asr-service/` 复制到 Agent 的技能目录。以 Codex 为例，在仓库根目录执行以下命令，已有同名文件会保留。
 
 ```bash
 dest="${CODEX_HOME:-$HOME/.codex}/skills/qwen3-asr-service"

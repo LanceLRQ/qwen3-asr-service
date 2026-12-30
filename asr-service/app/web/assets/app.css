@@ -1492,6 +1492,18 @@ body.dark .scene-other   { color: #ffcb68; }
   text-decoration: none; border-bottom: 2px solid transparent; margin-bottom: -1px;
 }
 .help-tabs a[aria-current] { color: var(--text); font-weight: 600; border-color: var(--accent); }
+.help-skill { max-width: 1120px; margin: 0 auto 24px; }
+.help-skill h2 { margin: 0 auto 0 0; }
+.help-skill a { display: inline-flex; align-items: center; gap: 6px; color: var(--text); text-decoration: none; }
+.help-skill a:hover, .help-skill a svg { color: var(--accent); }
+.help-skill a svg { transform: rotate(-45deg); }
+.help-skill textarea {
+  display: block; width: 100%; margin-top: 8px; padding: 10px 12px; line-height: 1.6;
+  font-family: var(--mono); overflow-wrap: anywhere; resize: vertical;
+  field-sizing: content; max-height: clamp(186px, 38dvh, 340px);
+}
+.help-skill textarea:is([rows="2"], [rows="4"]) { word-break: break-all; resize: none; }
+.help-skill [role=status]:empty { display: none; }
 .help-start { display: grid; gap: 28px; }
 .help-start .spread { margin-bottom: 8px; }
 .help-topics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 28px; }
@@ -1514,6 +1526,8 @@ body.dark .scene-other   { color: #ffcb68; }
 .tool-panel textarea.field { display: block; width: 100%; font-family: var(--mono); font-size: 14px; resize: vertical; }
 .diagnostics a { display: inline-flex; align-items: center; min-height: 44px; }
 @media (max-width: 640px) {
+  .help-skill .json-mode { order: 1; display: flex; width: 100%; }
+  .help-skill .json-mode button { flex: 1; min-height: 40px; }
   .help-start { gap: 20px; }
   .help-tabs { gap: 16px; }
   .help-topics { grid-template-columns: minmax(0, 1fr); }

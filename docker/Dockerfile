@@ -42,6 +42,7 @@ COPY asr-service/ /app
 # 复制文档（/web-ui/docs 文档中心；/app 的父目录即 /，与源码仓库布局一致）
 COPY docs/ /docs/
 COPY README.md README_zh.md /
+COPY skills/qwen3-asr-service/SKILL.md /skills/qwen3-asr-service/
 
 # 创建模型 / 日志 / 数据（SQLite 库）挂载目录
 RUN mkdir -p /app/models /app/logs /app/data

@@ -158,7 +158,7 @@ All startup params are defined **once** in `ARG_SPECS` (`app/utils/arg_schema.py
 
 - Public docs live under `docs/`, **bilingual**: Chinese base name + English `_EN` suffix.
 - Help scans both READMEs and Markdown directly under `docs`, `docs/api`, `docs/api/v2` and `docs/api/compat`. Set navigation order and short titles in `_NAV_ORDER` and `_NAV_TITLES` in `app/web/docs_site.py`. Include bundled media in `docker/Dockerfile.web`.
-- `docs/plan/` is **local research material** (gitignored, never versioned, never indexed by `docs_site`); put public docs under whitelisted dirs like `docs/api/`.
+- The home page reads the agent prompt from the localized README and the full skill from `skills/qwen3-asr-service/SKILL.md` at the repository root. Keep the URL and prompt in separate `text` code blocks.
 
 ### 5.3 Compatibility-layer extension
 

@@ -58,9 +58,14 @@ export const test = base.extend({
           .map(title => '<a href="#guide">' + title + '</a>').join('')
         const article = en ? '<h1 id="guide">Qwen3-ASR Service</h1><p>Choose an audio file and review the transcript.</p>' :
           '<h1 id="guide">Qwen3-ASR 服务</h1><p>选择录音并检查转写稿。</p>'
+        const home = slug === 'readme' || slug === 'readme_zh'
+        const address = 'https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md'
+        const snippets = home ? [address, (en ? 'Use ' : '请使用 ') + address]
+          .map(text => '<pre><code class="language-text">' + text + '\n</code></pre>').join('') : ''
         const body = readFileSync(new URL('docs_template.html', web), 'utf8')
           .replace('__DOC_LANG__', en ? 'en' : 'zh').replace('__DOC_ALT_SLUG__', alt)
-          .replace('__DOC_NAV__', navigation).replace('__DOC_BODY__', article + '<pre><code>curl -H "Authorization: Bearer $ASR_API_KEY" http://localhost:8765/v2/tasks</code></pre>')
+          .replace('__DOC_SKILL__', home ? fixture.skill ?? '' : '')
+          .replace('__DOC_NAV__', navigation).replace('__DOC_BODY__', article + snippets + '<pre><code>curl -H "Authorization: Bearer $ASR_API_KEY" http://localhost:8765/v2/tasks</code></pre>')
         return route.fulfill({ body: render(body), contentType: 'text/html' })
       }
       const custom = await fixture.respond(path, route.request(), u)
