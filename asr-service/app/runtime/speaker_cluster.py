@@ -13,6 +13,7 @@
 scipy / scikit-learn 仅在离线聚类函数内延迟导入：依赖缺失只影响说话人分离，不拖垮主链路。
 """
 
+from itertools import combinations
 import logging
 
 import numpy as np
@@ -99,9 +100,11 @@ class OnlineSpeakerClusterer:
 
 # ─── 离线全局聚类 ───
 
-def cluster_offline(embeddings: np.ndarray, max_speakers: int = 8) -> np.ndarray:
+def cluster_offline(embeddings: np.ndarray, max_speakers: int = 8, *,
+                    windows: list[tuple[float, float]] | None = None) -> np.ndarray:
     """全局聚类入口。输入 L2 归一 [N,192]，返回等长整型标签数组。
 
+    windows 按时间顺序对应各向量使用的音频区间，供短音频判断小簇是否有独立证据。
     标签已按簇首次出现顺序重排（0 = 最先开口的人），调用方映射 A/B/C… 即稳定可测。
     """
     n = len(embeddings)
@@ -115,7 +118,7 @@ def cluster_offline(embeddings: np.ndarray, max_speakers: int = 8) -> np.ndarray
     else:
         labels = _spectral(embeddings, max_spks=min(max_speakers, MAX_NUM_SPKS))
 
-    labels = _filter_minor_clusters(labels, embeddings)
+    labels = _filter_minor_clusters(labels, embeddings, windows=windows if n < CLUSTER_LINE else None)
     labels = _merge_close_clusters(labels, embeddings)
     return _reorder_by_first_appearance(labels)
 
@@ -172,7 +175,8 @@ def _spectral(embs: np.ndarray, max_spks: int,
 
 
 def _filter_minor_clusters(labels: np.ndarray, embs: np.ndarray,
-                           min_cluster_size: int = MIN_CLUSTER_SIZE) -> np.ndarray:
+                           min_cluster_size: int = MIN_CLUSTER_SIZE, *,
+                           windows: list[tuple[float, float]] | None = None) -> np.ndarray:
     """小簇（≤ min_cluster_size 窗）并入最近大簇。
 
     偏离上游：全员皆小簇（短音频，如 <8s 双人对话）时上游坍缩为单簇
@@ -182,6 +186,14 @@ def _filter_minor_clusters(labels: np.ndarray, embs: np.ndarray,
     uniq, counts = np.unique(labels, return_counts=True)
     major = uniq[counts > min_cluster_size]
     if len(major) == len(uniq) or len(major) == 0:
+        return labels
+    if len(major) == 1 and windows is not None:
+        # 只有一个大簇时，强制就近合并会抹去短发言。两窗须独立取音且声纹相符。
+        for label in uniq[counts <= min_cluster_size]:
+            idx = np.flatnonzero(labels == label)
+            if not any(windows[i][1] <= windows[j][0] and embs[i] @ embs[j] >= AHC_SIM_THR
+                       for i, j in combinations(idx, 2)):
+                labels[idx] = major[0]
         return labels
     centers = np.stack([embs[labels == c].mean(axis=0) for c in major])
     for i in np.where(~np.isin(labels, major))[0]:
@@ -229,6 +241,31 @@ class DiarizationResult:
         self._windows = list(windows)
         self._labels = np.asarray(labels, dtype=int)
         self._embs = np.asarray(embeddings)
+
+    def refine_tail(self, previous_end, start, end, embed, max_speakers, cancelled):
+        """末句只有一个跨句窗覆盖时，复核前窗结束后未单独取音的部分。"""
+        if max_speakers < 2 or len(self._windows) < 2 or len(self.labels_in_order) != 1:
+            return self
+        left, right = self._windows[-1]
+        split = self._windows[-2][1]
+        if not (left < previous_end <= split <= start < end <= right and previous_end < start):
+            return self
+        overlap, tail, sentence = embed([(left, split), (split, right), (start, end)])
+        if cancelled and cancelled():
+            return self
+        prev, mixed = self._embs[-2:]
+        # 重叠部分归前窗。尾部须与末句相符，且两者都不匹配任一原窗。
+        if not (overlap @ prev >= AHC_SIM_THR and overlap @ prev > overlap @ mixed
+                and tail @ sentence >= AHC_SIM_THR > (self._embs @ tail).max()
+                and (self._embs @ sentence).max() < AHC_SIM_THR):
+            return self
+        windows = self._windows[:-1] + [(split, right)]
+        embeddings = self._embs.copy()
+        embeddings[-1] = tail
+        labels = cluster_offline(embeddings, max_speakers=max_speakers, windows=windows)
+        if labels[-1] == labels[-2] or not np.array_equal(labels[:-1], self._labels[:-1]):
+            return self
+        return DiarizationResult(windows, labels, embeddings)
 
     def label_for(self, start: float, end: float, *, require_single=False) -> str | None:
         """按窗口重叠时长投票。无词时间的粗分段可要求所有重叠窗口同属一人。"""

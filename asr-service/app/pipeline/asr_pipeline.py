@@ -212,7 +212,9 @@ class ASRPipeline:
                 if len(diar.labels_in_order) > 1:
                     segments = list(split_speaker_turns(segments, diar))
                 service = self.speaker_service if identify_speakers and not (cancelled and cancelled()) else None
-                speakers_result = label_speakers(diar, segments, service, opts, warnings, cancelled)
+                speakers_result = label_speakers(diar, segments, service, opts, warnings, cancelled,
+                                                 engine=self.speaker, wav_path=wav_path,
+                                                 max_speakers=self.settings.SPEAKER_MAX)
             if speaker_active and progress_callback:
                 progress_callback(0.95)
 

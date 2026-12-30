@@ -4,35 +4,109 @@ import logging
 import soundfile as sf
 
 from app.engines.forced_alignment import valid_words
+from app.pipeline.sentence_segmenter import has_sentence_punctuation
 
 logger = logging.getLogger(__name__)
 
 
 def diarize_audio(engine, wav_path, vad_segments, settings, cancelled):
-    from app.engines.speaker_embedding_engine import make_windows
-    from app.runtime.speaker_cluster import DiarizationResult, cluster_offline
+    from app.engines.speaker_embedding_engine import STEP_SEC, WIN_SEC, make_windows
+    from app.runtime.speaker_cluster import AHC_SIM_THR, DiarizationResult, cluster_offline
 
-    windows = []
+    # 切窗全程用整数毫秒，避免带偏移的整窗因浮点误差多切一个尾窗。
+    win_ms, step_ms = round(WIN_SEC * 1000), round(STEP_SEC * 1000)
+    spans = []
     for start_ms, end_ms in vad_segments:
-        windows.extend(make_windows(start_ms / 1000, end_ms / 1000))
-    if not windows:
+        for left, right in make_windows(start_ms, end_ms, win_ms, step_ms):
+            spans.append((start_ms, left, right))
+    if not spans:
         return DiarizationResult([], [], [])
     # 限制谱聚类亲和矩阵的规模，保留原有的等间隔抽稀策略。
-    if len(windows) > settings.SPEAKER_MAX_WINDOWS:
-        stride = -(-len(windows) // settings.SPEAKER_MAX_WINDOWS)
-        windows = windows[::stride]
+    if len(spans) > settings.SPEAKER_MAX_WINDOWS:
+        stride = -(-len(spans) // settings.SPEAKER_MAX_WINDOWS)
+        spans = spans[::stride]
+    windows = [(left / 1000, right / 1000) for _, left, right in spans]
     wav, _ = sf.read(wav_path, dtype="float32")  # 已转换为 16 kHz 单声道
     if cancelled and cancelled():
         return None
     embeddings = engine.embed_windows(wav, windows)
     if cancelled and cancelled():
         return None
-    labels = cluster_offline(embeddings, max_speakers=settings.SPEAKER_MAX)
+    labels = cluster_offline(embeddings, max_speakers=settings.SPEAKER_MAX, windows=windows)
+
+    # 同一 VAD 段出现不同标签时，用段内真实音频复核截短的尾窗。
+    # 只替换声学特征，投票和声纹登记时长仍按原窗计算。
+    retry = {}
+    segment_labels = set()
+    for i, (start_ms, left, right) in enumerate(spans):
+        if i and start_ms != spans[i - 1][0]:
+            segment_labels.clear()
+        segment_labels.add(labels[i])
+        if right - left < win_ms and len(segment_labels) > 1:
+            retry[i] = ((right - win_ms) / 1000, right / 1000)
+    acoustic_windows = windows
+    if retry:
+        if cancelled and cancelled():
+            return None
+        embeddings[list(retry)] = engine.embed_windows(wav, list(retry.values()))
+        if cancelled and cancelled():
+            return None
+        acoustic_windows = [retry.get(i, w) for i, w in enumerate(windows)]
+        labels = cluster_offline(embeddings, max_speakers=settings.SPEAKER_MAX, windows=acoustic_windows)
+
+    # 换人点的混合窗可能聚成第三人，往返换人时还可能重复出现。
+    # 仅复核同一语音段内由两个不同说话人的相邻窗口完全覆盖的第三个标签。
+    candidates, halves = [], []
+    for i in range(1, len(spans) - 1):
+        if len(set(labels[i - 1:i + 2])) != 3:
+            continue
+        start, left, right = spans[i]
+        split = spans[i - 1][2]
+        if (spans[i - 1][0] == start == spans[i + 1][0]
+                and left < split == spans[i + 1][1] < right):
+            candidates.append(i)
+            halves.extend([(left / 1000, split / 1000), (split / 1000, right / 1000)])
+    if candidates:
+        if cancelled and cancelled():
+            return None
+        parts = engine.embed_windows(wav, halves)
+        if cancelled and cancelled():
+            return None
+        mixed = set()
+        for i, first, last in zip(candidates, parts[::2], parts[1::2]):
+            prev, center, following = embeddings[i - 1:i + 2]
+            if (first @ prev >= AHC_SIM_THR > first @ following and first @ prev > first @ center
+                    and last @ following >= AHC_SIM_THR > last @ prev and last @ following > last @ center):
+                mixed.add(i)
+        # 相邻候选依赖彼此覆盖，不能同时排除。
+        drop = {i for i in mixed if i - 1 not in mixed and i + 1 not in mixed}
+        if drop:
+            keep = [i for i in range(len(windows)) if i not in drop]
+            windows = [windows[i] for i in keep]
+            embeddings = embeddings[keep]
+            # 混合窗会改变簇间平均相似度，仅重排旧标签无法恢复原本同一人的两轮发言。
+            labels = cluster_offline(embeddings, max_speakers=settings.SPEAKER_MAX,
+                                     windows=[acoustic_windows[i] for i in keep])
     return DiarizationResult(windows, labels, embeddings)
 
 
-def label_speakers(diar, segments, service, opts, warnings, cancelled=None):
+def label_speakers(diar, segments, service, opts, warnings, cancelled, *, engine, wav_path, max_speakers):
     """按最终句子投票。声纹库失败保留匿名标签，未命中不视为失败。"""
+    if len(segments) >= 2 and not (cancelled and cancelled()):
+        previous, last = segments[-2:]
+        if previous.get("words") and last.get("words") and has_sentence_punctuation(previous["text"]):
+            def embed_tail(windows):
+                offset = windows[0][0]
+                stop = max(e for _, e in windows)
+                wav, _ = sf.read(wav_path, start=round(offset * 16000), stop=round(stop * 16000), dtype="float32")
+                return engine.embed_windows(wav, [(round(s - offset, 3), round(e - offset, 3))
+                                                  for s, e in windows])
+
+            try:
+                diar = diar.refine_tail(previous["end"], last["start"], last["end"], embed_tail,
+                                        max_speakers, cancelled)
+            except Exception as exc:
+                logger.warning("末句声纹复核失败，保留原标签: %s", exc)
     for seg in segments:
         if cancelled and cancelled():
             return diar.labels_in_order

@@ -7,11 +7,13 @@ import types
 
 import numpy as np
 import pytest
+import soundfile as sf
 
 from app.engines.asr_result import ASRResult, BackendCapabilities, WordTime
 from app.engines.remote_asr_engine import RemoteASREngine
 from app.pipeline.asr_pipeline import ASRPipeline
 from app.runtime.speaker_cluster import DiarizationResult
+from app.runtime.vllm_offline import run_vllm_offline
 
 DIM = 192
 
@@ -95,6 +97,73 @@ def test_short_turns_in_one_recognition_chunk(make_wav, mode, case):
     assert result.get("warnings", []) == (["diarize"] if case in ("untimed", "missing") else [])
 
 
+@pytest.mark.parametrize("mode", ["standard", "vllm"])
+@pytest.mark.parametrize("case", ["turn", "same", "uncertain", "continuous", "untimed", "failed", "cancel",
+                                  "limit", "minor", "multi"])
+def test_final_sentence_inside_mixed_window(tmp_path, monkeypatch, mode, case):
+    # 末句只有混合窗覆盖。延长首人发言形成大簇时，单个尾窗仍须经过小簇过滤。
+    if case == "limit":
+        monkeypatch.setattr("app.config.SPEAKER_MAX", 1)
+    split = 5.25 if case == "minor" else 2.25
+    path = str(tmp_path / "turn.wav")
+    samples = np.repeat([.5, -.5], [round(split * 16000), 550 * 16])
+    if case == "multi":
+        samples[:24000] = .25
+    sf.write(path, samples, 16000)
+    gap = 0 if case == "continuous" else .15
+    words = (WordTime("到", .1, .6), WordTime("结束", 1.6, split - gap), WordTime("好", split + gap, split + .45))
+    engine = types.SimpleNamespace(
+        capabilities=BackendCapabilities(word_timestamps=True),
+        new_speech_detector=lambda: lambda samples: True,
+        transcribe=lambda *a, **kw: ASRResult("到。结束。好！", words=words))
+    vad = types.SimpleNamespace(detect=lambda path: [(0, len(samples) // 16)])
+    cancelled = False
+
+    def voice(clip):
+        nonlocal cancelled
+        if clip.max() == .25:
+            return _unit(3)
+        if clip.max() > 0:
+            return _unit(0) if clip.min() > 0 else .8 * _unit(0) + .6 * _unit(2)
+        if case == "failed":
+            raise RuntimeError("声纹复核失败")
+        cancelled = case == "cancel"
+        if case == "uncertain" and len(clip) == 300 * 16:
+            return _unit(2)
+        return _unit(0 if case == "same" else 1)
+
+    def embed(wav, windows):
+        return np.stack([voice(wav[round(s * 16000):round(e * 16000)]) for s, e in windows])
+
+    enrolled = []
+
+    def identify(clusters, **kwargs):
+        enrolled.extend(clusters)
+        return [{"label": c["label"]} for c in clusters]
+
+    speaker = types.SimpleNamespace(embed_windows=embed)
+    service = types.SimpleNamespace(map_and_enroll_clusters=identify)
+    options = dict(identify_speakers=True, options={"with_words": case != "untimed"}, cancelled=lambda: cancelled)
+    if mode == "standard":
+        pipe = ASRPipeline(engine, vad, speaker_engine=speaker, speaker_service=service)
+        result = pipe.run(path, **options)
+    else:
+        result = run_vllm_offline(engine, path, speaker_engine=speaker, speaker_service=service, energy_vad=vad, **options)
+    assert result["full_text"] == "到。结束。好！"
+    if case == "cancel":
+        assert cancelled and not enrolled
+        return
+    if case == "turn":
+        assert [s["speaker"] for s in result["segments"]] == ["A", "A", "B"]
+        assert [c["dur_sec"] for c in enrolled] == pytest.approx([2.25, .55])
+        assert np.array_equal(enrolled[1]["centroid"], _unit(1))
+    elif case == "multi":
+        assert [s["speaker"] for s in result["segments"]] == ["A", "B", "B"]
+    else:
+        assert {s["speaker"] for s in result["segments"]} == {"A"}
+        assert [c["dur_sec"] for c in enrolled] == [split + .55]
+
+
 # ─── DiarizationResult ───
 
 def _result_two_speakers():
@@ -151,6 +220,87 @@ def test_run_diarization_windows_from_raw_vad(fake_wav_io):
     assert fake.calls[0][3] == (8.0, 9.5)
     assert len(fake.calls[0]) == 6
     assert diar.labels_in_order == ["A", "B"]
+
+
+def test_diarization_tail_uses_real_audio_within_each_vad(fake_wav_io):
+    fake = FakeSpeakerEngine()
+    # 110 ms 偏移的整窗不能多切一次，末尾独立的短发言不能向前借音频。
+    diar = _make_pipe(fake, [])._run_diarization("x.wav", [(110, 1610), (4300, 6100), (6400, 6900)])
+    assert fake.calls[0] == [(.11, 1.61), (4.3, 5.8), (5.05, 6.1), (6.4, 6.9)]
+    assert fake.calls[1] == [(4.6, 6.1)]
+    assert diar.label_for(5.8, 6.1) == "A"
+    assert diar.label_for(6.4, 6.9) == "B"
+
+
+def test_diarization_rechecks_only_mixed_vad_even_if_last_two_windows_agree(fake_wav_io):
+    fake = FakeSpeakerEngine()
+    # 第一段 A A B B，第二段 B B。仅复核第一段的短尾窗。
+    diar = _make_pipe(fake, [])._run_diarization("x.wav", [(3500, 6800), (7600, 9500)])
+    assert fake.calls[1] == [(5.3, 6.8)]
+    assert diar.labels_in_order == ["A", "B"]
+
+
+def test_diarization_tail_context_does_not_extend_votes_or_enrollment(fake_wav_io):
+    fake = FakeSpeakerEngine()
+    diar = _make_pipe(fake, [])._run_diarization("x.wav", [(4800, 6700)])
+    # 第二窗从 5.2 s 提取特征，但从原步长对应的 5.55 s 才参与投票和登记时长计算。
+    assert fake.calls[1] == [(5.2, 6.7)]
+    assert diar.label_for(5.2, 5.5, require_single=True) == "A"
+    assert diar.label_for(6.4, 6.7) == "B"
+    assert diar.clusters[1]["dur_sec"] == pytest.approx(1.15)
+
+
+@pytest.mark.parametrize("left,right,mixed", [
+    (0, 2, True),    # 两半分别属于相邻两人
+    (1, 1, False),   # 中间确有第三人
+    (0, 1, False),   # 只有一侧支持
+    (2, 0, False),   # 两侧次序相反
+])
+def test_overlapping_turn_requires_both_halves(fake_wav_io, left, right, mixed):
+    voices = {(0., 1.5): 0, (.75, 2.25): 1, (1.5, 3.): 2,
+              (.75, 1.5): left, (1.5, 2.25): right}
+    engine = types.SimpleNamespace(embed_windows=lambda wav, windows: np.stack(
+        [_unit(voices[w]) for w in windows]))
+    diar = _make_pipe(engine, [])._run_diarization("x.wav", [(0, 3000)])
+    if mixed:
+        assert diar.labels_in_order == ["A", "B"]
+        assert diar.label_for(.75, 1.5, require_single=True) == "A"
+        assert diar.label_for(1.5, 2.25, require_single=True) == "B"
+        assert [c["dur_sec"] for c in diar.clusters] == [1.5, 1.5]
+        assert np.array_equal(diar.clusters[1]["centroid"], _unit(2))
+    else:
+        assert diar.labels_in_order == ["A", "B", "C"]
+
+
+def test_repeated_crossings_can_share_a_spurious_label(fake_wav_io):
+    # A 到 B 和 B 到 A 的两扇混合窗可以聚在同一簇。
+    voices = {(0., 1.5): 0, (.75, 2.25): 1, (1.5, 3.): 2, (2.25, 3.75): 1,
+              (3., 4.5): 0, (.75, 1.5): 0, (1.5, 2.25): 2, (2.25, 3.): 2, (3., 3.75): 0}
+    engine = types.SimpleNamespace(embed_windows=lambda wav, windows: np.stack(
+        [_unit(voices[w]) for w in windows]))
+    diar = _make_pipe(engine, [])._run_diarization("x.wav", [(0, 4500)])
+    assert diar.labels_in_order == ["A", "B"]
+    assert [diar.label_for(i, i + 1.5, require_single=True) for i in (0, 1.5, 3)] == ["A", "B", "A"]
+
+
+def test_short_independent_voice_keeps_only_its_own_audio(fake_wav_io):
+    # 另一 VAD 内的短发言需保留，但不能算上两半都有归属的混合窗。
+    voices = {(0., 1.5): 0, (.75, 2.25): 1, (1.5, 3.): 2, (4., 4.25): 1,
+              (.75, 1.5): 0, (1.5, 2.25): 2}
+    engine = types.SimpleNamespace(embed_windows=lambda wav, windows: np.stack(
+        [_unit(voices[w]) for w in windows]))
+    diar = _make_pipe(engine, [])._run_diarization("x.wav", [(0, 3000), (4000, 4250)])
+    assert diar.label_for(4., 4.25) == "C"
+    assert diar.clusters[2]["dur_sec"] == pytest.approx(.25)
+
+
+def test_adjacent_mixed_windows_do_not_leave_a_gap(fake_wav_io):
+    voices = {(0., 1.5): _unit(0), (.75, 2.25): _unit(1), (1.5, 3.): _unit(2),
+              (2.25, 3.75): _unit(3), (.75, 1.5): _unit(0), (2.25, 3.): _unit(3),
+              (1.5, 2.25): (_unit(1) + _unit(2)) / np.sqrt(2)}
+    engine = types.SimpleNamespace(embed_windows=lambda wav, windows: np.stack([voices[w] for w in windows]))
+    diar = _make_pipe(engine, [])._run_diarization("x.wav", [(0, 3750)])
+    assert diar.label_for(1.5, 2.25) is not None
 
 
 def test_run_diarization_dilution(fake_wav_io, monkeypatch):

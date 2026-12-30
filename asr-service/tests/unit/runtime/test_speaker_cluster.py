@@ -170,6 +170,32 @@ def test_offline_minor_cluster_absorbed():
     assert set(labels[20:]) <= {0, 1}  # 小簇成员并入大簇
 
 
+def test_short_turn_survives_longer_second_speaker(make_wav):
+    from types import SimpleNamespace
+    from app import config
+    from app.pipeline.offline_auxiliary import diarize_audio
+
+    # 第一个人有三窗，首尾窗不共享音频。第二个人说得更久，最后有一扇孤立噪声窗。
+    voices = [unit(0)] * 3 + [unit(1)] * 5 + [unit(2)]
+    engine = SimpleNamespace(embed_windows=lambda wav, windows: np.stack(voices))
+    diar = diarize_audio(engine, make_wav(7.5), [(0, 7500)], config, None)
+    assert diar.labels_in_order == ["A", "B"]
+    assert diar.label_for(0, 1.5) == "A"
+    assert diar.label_for(6, 7.5) == "B"
+
+
+def test_short_turn_requires_independent_matching_audio():
+    embs = np.stack([unit(0)] * 5 + [unit(1)] * 3)
+    windows = [(i * .75, i * .75 + 1.5) for i in range(len(embs))]
+    assert cluster_offline(embs, windows=windows).tolist() == [0] * 5 + [1] * 3
+    assert cluster_offline(embs).tolist() == [0] * 8
+    assert cluster_offline(embs[:-1], windows=windows[:-1]).tolist() == [0] * 7
+    # 中间窗使三窗平均相似度足以归簇，但首尾两个独立窗不互相支持。
+    embs[-1] = mix(unit(1), unit(2), .3, .95)
+    embs[-2] = mix(embs[-3], embs[-1], 1, 1)
+    assert cluster_offline(embs, windows=windows).tolist() == [0] * 8
+
+
 def test_offline_spectral_branch_two_clusters():
     embs = np.stack(
         [around(unit(0)) for _ in range(30)] + [around(unit(1)) for _ in range(30)]
