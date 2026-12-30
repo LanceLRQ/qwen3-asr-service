@@ -49,6 +49,21 @@ def test_long_chunk_not_cut_by_duration_default(run_env, tmp_path):
     assert result["segments"][0]["text"] == "这是一句没有句末标点的较长句子"
 
 
+def test_merged_aligner_words_survive_sentence_boundaries(run_env):
+    text = "Check-in! Re‑enter."
+    pipe = _pipe(text)
+    pipe.aligner = types.SimpleNamespace(align=lambda *args: [
+        {"text": "Checkin", "start": 0.1, "end": 0.8},
+        {"text": "Reenter", "start": 1.0, "end": 1.6},
+    ])
+    result = pipe.run("input.wav", language="en", options={"with_words": True})
+    assert result["full_text"] == text
+    assert "warnings" not in result
+    first, second = result["segments"]
+    assert first["words"] == [{"text": "Check-in", "start": 0.1, "end": 0.8}]
+    assert second["words"] == [{"text": "Re‑enter", "start": 1.0, "end": 1.6}]
+
+
 @pytest.mark.parametrize("batch", [False, True])
 @pytest.mark.parametrize("requested", [False, True])
 def test_local_words_use_backend_once_after_punctuation(run_env, batch, requested):
