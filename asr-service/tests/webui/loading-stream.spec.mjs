@@ -181,6 +181,11 @@ test('两场各 125 条去重定稿，声纹同意与回执不跨人或跨场，
   await visit(page, fixture)
   const draft = page.getByPlaceholder('输入姓名')
   for (let index = 0; index < 2; index++) {
+    if (index) {
+      await expect(page.locator('.session-settings')).toBeHidden()
+      await page.getByRole('button', { name: '输入与会话设置' }).click()
+      await expect(page.locator('.session-settings')).toBeVisible()
+    }
     await expect(page.locator('[name=identify_speakers]')).not.toBeChecked()
     await page.locator('[name=identify_speakers]').check()
     await page.locator('#micStart').click()
@@ -270,4 +275,58 @@ test('握手前 1006 可检查密钥，不将通用断线当作鉴权拒绝', as
   await page.getByRole('button', { name: '检查密钥' }).click()
   await expect(page.locator('#access-key')).toBeVisible()
   await expect(page.getByRole('dialog')).not.toContainText('需要有效密钥')
+})
+
+test('文件模拟按实际入队帧展示进度，提前停止和自然推完都须等待尾句', async ({ page, fixture }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await visit(page, fixture)
+  await page.getByText('文件模拟', { exact: true }).click()
+  await page.locator('input[type=file]').setInputFiles(audio)
+  await page.evaluate(() => {
+    // 恰好四帧。第一帧之后人为保持缓冲满，直到用户停止。
+    window.OfflineAudioContext.prototype.decodeAudioData = async () => ({
+      length: 12800, numberOfChannels: 1, getChannelData: () => new Float32Array(12800),
+    })
+    const send = window.WebSocket.prototype.send
+    window.WebSocket.prototype.send = function (frame) {
+      send.call(this, frame)
+      if (typeof frame !== 'string' && window.sockets.length === 1) this.bufferedAmount = 8388608
+    }
+  })
+  const progress = page.getByRole('progressbar', { name: '已推送音频' })
+  for (let i = 0; i < 2; i++) {
+    await page.locator('#fileStart').click()
+    await handshake(page, i)
+    await expect(progress).toHaveAttribute('value', i ? '100' : '25')
+    await expect(page.locator('.transfer-step')).toContainText(i ? '00:00.80 / 00:00.80' : '00:00.20 / 00:00.80')
+    expect((await progress.boundingBox()).width).toBeGreaterThan(200)
+    if (!i) await page.locator('#fileStop').click()
+    await expect(page.locator('.status-pill')).toContainText(i ? '推流完成，等待末段结果' : '已停止推流，等待末段结果')
+    await expect(page.locator('.reader')).toHaveCount(0)
+    await page.evaluate(() => {
+      const ws = window.sockets.at(-1)
+      ws.emit({ type: 'final', seg_id: 0, text: '尾句', start: 0, end: 200 })
+      ws.emit({ type: 'session.closed', reason: 'end' })
+    })
+    await expect(page.locator('.reader .line')).toContainText('尾句')
+    await expect(progress).toHaveCount(0)
+  }
+})
+
+test('英文窄屏切换音源无横向溢出，选中长文件名后主操作仍在首屏', async ({ page, fixture }) => {
+  await page.addInitScript(() => localStorage.setItem('asr_lang', 'en'))
+  await visit(page, fixture)
+  for (const width of [320, 600]) {
+    await page.setViewportSize({ width, height: 720 })
+    for (const source of ['Microphone', 'File simulation']) {
+      await page.getByRole('button', { name: source, exact: true }).click()
+      if (source === 'File simulation') {
+        await page.locator('input[type=file]').setInputFiles({ ...audio, name: 'recording'.repeat(16) + '.wav' })
+        await expect(page.locator('#fileStart')).toBeInViewport()
+      }
+      const clipped = await page.locator('.source-switch, .input-panel, .monitor, .page-title').evaluateAll(
+        nodes => nodes.filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.className))
+      expect(clipped).toEqual([])
+    }
+  }
 })

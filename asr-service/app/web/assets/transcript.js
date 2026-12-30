@@ -233,7 +233,9 @@ export default {
       const { words, total, speakers } = doc.coverage
       if (missing.has('asr') && !doc.gaps.length) msgs.push(tr('部分语音未能转写，请对照录音。', 'Transcription is incomplete. Check the audio.'))
       if (missing.has('with_words') || words > 0 && words < total || total && !words && props.job.options?.with_words) {
-        msgs.push(tr('部分词时间不可用，对应片段按句回听。', 'Some word timings are missing. Use segment playback.'))
+        msgs.push(doc.source === 'live' && !props.src
+          ? tr('部分片段缺少词级时间戳。', 'Some segments have no word timestamps.')
+          : tr('部分词时间不可用，对应片段按句回听。', 'Some word timings are missing. Use segment playback.'))
       }
       if (doc.hasSpeakers && speakers < total) {
         msgs.push(tr('有些片段无法区分说话人，已标出。', 'Some speakers could not be distinguished.'))

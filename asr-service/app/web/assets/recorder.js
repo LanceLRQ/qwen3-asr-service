@@ -9,7 +9,7 @@ export async function prepareRecorder({ signal, canvas, deviceId, onEnded, onLev
     for (const track of tracks) track.stop()
     return
   }
-  let context, source, node, animation, level = 0
+  let context, source, node
   let released = false, interrupted = false, flushing, settleFlush
   function ended(reason) {
     if (released || interrupted) return
@@ -34,7 +34,6 @@ export async function prepareRecorder({ signal, canvas, deviceId, onEnded, onLev
     }
     source?.disconnect()
     context?.close()
-    cancelAnimationFrame(animation)
     meter?.clearRect(0, 0, canvas.width, canvas.height)
     onLevel?.(0)
   }
@@ -57,11 +56,21 @@ export async function prepareRecorder({ signal, canvas, deviceId, onEnded, onLev
     release()
     throw error
   }
-  function draw() {
-    meter.clearRect(0, 0, canvas.width, canvas.height)
-    meter.fillRect(0, 0, canvas.width * Math.min(1, level * 4), canvas.height)
-    level *= 0.86
-    animation = requestAnimationFrame(draw)
+  // 每个 128 ms 音频帧绘制四个 RMS 柱，仅保留画布像素，不缓存录音。
+  function draw(pcm) {
+    const { width, height } = canvas
+    const step = width / 160
+    const columns = Math.ceil(pcm.length / 512)
+    meter.globalCompositeOperation = 'copy'
+    meter.drawImage(canvas, -step * columns, 0)
+    meter.globalCompositeOperation = 'source-over'
+    for (let i = 0; i < columns; i++) {
+      const start = i * 512, end = Math.min(start + 512, pcm.length)
+      let sum = 0
+      for (let j = start; j < end; j++) sum += pcm[j] ** 2
+      const size = height * Math.min(1, 4 * Math.sqrt(sum / (end - start)) / 32768)
+      meter.fillRect(width - step * (columns - i), (height - size) / 2, step * 0.65, size)
+    }
   }
   function start(send) {
     node.port.onmessage = ({ data }) => {
@@ -77,16 +86,13 @@ export async function prepareRecorder({ signal, canvas, deviceId, onEnded, onLev
         pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff
       }
       const rms = Math.sqrt(sum / pcm.length)
-      level = Math.max(level, rms)
+      if (meter) draw(pcm)
       onLevel?.(rms)
       send(pcm)
     }
     source.connect(node)
     node.connect(context.destination)
-    if (meter) {
-      meter.fillStyle = getComputedStyle(canvas).getPropertyValue('--accent')
-      draw()
-    }
+    if (meter) meter.fillStyle = getComputedStyle(canvas).getPropertyValue('--accent')
   }
   // 同一端口按序送达尾帧和确认。调用方等待确认后才取消输入并发送 stop。
   start.flush = () => flushing ??= new Promise((resolve, reject) => {
