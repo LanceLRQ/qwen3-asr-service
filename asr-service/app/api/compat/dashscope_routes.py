@@ -14,6 +14,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 import anyio
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
@@ -131,7 +132,7 @@ async def _process_parent(rec: ParentRec) -> None:
                 sub.inner_id = await asyncio.to_thread(
                     _task_manager.submit,
                     file_path=path, owns_file=True, language=rec.language,
-                    wav_name=os.path.basename(sub.file_url) or "audio.wav",
+                    wav_name=os.path.basename(urlsplit(sub.file_url).path) or "audio.wav",
                     options=rec.options)
                 return  # 入队成功后文件归 TaskManager 管理
             except FetchError as e:

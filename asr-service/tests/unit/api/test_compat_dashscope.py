@@ -126,6 +126,35 @@ def test_poll_openapi_operation_ids(ds_client):
     }
 
 
+@pytest.mark.parametrize("path, expected", [
+    ("/dir/interview.wav", "interview.wav"), ("/dir/", "audio.wav"), ("", "audio.wav"),
+])
+def test_only_url_path_reaches_task_history(ds_client, tm_factory, tmp_path, path, expected):
+    from app.runtime.task_store import TaskStore
+
+    url = f"https://example.invalid{path}?signature=private/path#fragment"
+    fetched = []
+
+    async def fetch(source, **kwargs):
+        fetched.append(source)
+        return str(tmp_path / "local.wav")
+
+    store = TaskStore(str(tmp_path / "tasks.db"))
+    try:
+        tm = tm_factory(start=True, processor=lambda task: RESULT, store=store)
+        client = ds_client(task_manager=tm, fetch=fetch)
+        tid = _submit(client, [url]).json()["output"]["task_id"]
+        task, = tm.list_tasks()
+        assert tm.wait_done(task["task_id"], timeout=3)["wav_name"] == expected
+        assert store.get_task(task["task_id"])["wav_name"] == expected
+        assert [row["wav_name"] for row in store.list_history()] == [expected]
+        assert not store.list_history(filename="signature")
+        result = client.get(f"/compat/dashscope/api/v1/tasks/{tid}").json()["output"]["results"][0]
+        assert fetched == [url] and result["file_url"] == url
+    finally:
+        store.close()
+
+
 def test_full_flow_succeeded(ds_client):
     tm = FakeTM()
     client = ds_client(task_manager=tm)
