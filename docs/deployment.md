@@ -112,7 +112,7 @@ Windows 可使用 Python Embeddable Package 实现独立便携部署：
 
 启用密钥后，提交任务、查询历史和策略等受保护的请求需携带 Bearer Token。`GET /v2/health` 和 `GET /v2/capabilities` 免认证，声纹库必须配置密钥。实时鉴权见[协议说明](api/v2/transcription.md#鉴权)。
 
-用运行环境提供 `ASR_API_KEY`。优先级由高到低为命令行、YAML、支持的环境变量、内置默认值。普通模板含 `api_key: ""`，使用环境变量时请去掉这一行，或在全新实例用 `--no-config` 跳过配置。Docker 在镜像名前加 `-e ASR_API_KEY`，GPU 和 vLLM 的 Compose 示例还需显式启用环境变量转发。
+用运行环境提供 `ASR_API_KEY`。优先级由高到低为命令行、YAML、支持的环境变量、内置默认值。新模板默认从环境读取密钥。旧配置中的 `api_key: ""` 会关闭鉴权，使用环境变量时请注释或删除该行。Docker 在镜像名前加 `-e ASR_API_KEY`，GPU 和 vLLM 的 Compose 示例还需显式启用环境变量转发。
 
 配置后先匿名访问 `/v2/policy`，预期 401，再带认证头访问，预期 200。匿名也返回 200 表示接口允许匿名访问。旧服务请先检查 `task_history.policy`。
 

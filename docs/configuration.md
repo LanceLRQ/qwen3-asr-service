@@ -212,6 +212,7 @@ bash start.sh --no-config
 - **同步缺失项（`--update-config`）**：`--update-config` 是一个**独立的维护命令**——只更新配置文件，完成后**直接退出，不启动服务**。它把 `config.example.yaml` 里目标配置**缺失的项**追加进去，**只补不覆盖**：既有值与你已注释/声明的键一律不动。追加的行**去掉行内注释、不加额外标记**，保持 `config.yaml` 简洁。
   - **默认只补推荐项**：即 example 里**激活（未注释）**的项，以 `键: 默认值` 形式补入。
   - **`--all` 连高级项一起补**：example 里**注释掉的高级/可选项**也补，但保持注释态（`# 键: 默认值`，禁用 + 默认值引用，随时可取消注释启用）——避免把「启用时的推荐值」误当默认值写成激活态。
+  - 省略的 `api_key`、`model_source`、`remote_base_url` 和 `remote_api_key` 在更新时不会被启用。维护命令无需继承服务的环境变量。已显式填写的 YAML 仍优先。
   - 目标文件优先级：`--config` 指定文件 > 自动发现的 `config.yaml`/`config.yml`；本地都不存在时由 example 引导生成。`--update-config` 与 `--no-config` 互斥。
 
   ```bash

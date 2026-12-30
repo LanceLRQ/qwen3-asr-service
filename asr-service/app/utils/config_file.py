@@ -22,6 +22,12 @@ logger = logging.getLogger(__name__)
 # 扫描根 = 服务根目录（start.sh 已 cd 至此），不扫调用者任意 cwd
 SERVICE_ROOT = cfg.BASE_DIR
 EXAMPLE_NAME = "config.example.yaml"
+_ENV_KEYS = {
+    "model_source": "MODEL_SOURCE",
+    "api_key": "ASR_API_KEY",
+    "remote_base_url": "ASR_REMOTE_BASE_URL",
+    "remote_api_key": "ASR_REMOTE_API_KEY",
+}
 
 # 顶层键（无缩进；可前缀 # 表示注释项）。配置为扁平结构，按行提取即可
 _TOP_KEY_RE = re.compile(r"^(#\s*)?([A-Za-z_]\w*)\s*:")
@@ -97,8 +103,14 @@ def sync_config_with_example(config_path: str, example_path: str, *,
 
     have = _mentioned_keys(config_text)
     valid = {spec.key for spec in ARG_SPECS}    # 防 example/schema 漂移引入非法键
-    missing = [(k, line) for k, line in _example_entries(example_text, include_all)
-               if k not in have and k in valid]
+    missing = []
+    for key, line in _example_entries(example_text, include_all):
+        if key in have or key not in valid:
+            continue
+        # 维护进程未必有服务的环境变量。即使旧模板启用了这些键，也不能覆盖部署值。
+        if key in _ENV_KEYS and not line.startswith("#"):
+            line = "# " + line
+        missing.append((key, line))
     if not missing:
         return []
 
@@ -297,19 +309,9 @@ def merge_runtime_config(cli_ns: argparse.Namespace) -> argparse.Namespace:
     merged = schema_defaults()
 
     # ② 环境变量（空值视为未设置）
-    env_model_source = os.environ.get("MODEL_SOURCE")
-    if env_model_source:
-        merged["model_source"] = env_model_source
-    env_api_key = os.environ.get("ASR_API_KEY")
-    if env_api_key:
-        merged["api_key"] = env_api_key
-
-    env_remote_url = os.environ.get("ASR_REMOTE_BASE_URL")
-    if env_remote_url:
-        merged["remote_base_url"] = env_remote_url
-    env_remote_key = os.environ.get("ASR_REMOTE_API_KEY")
-    if env_remote_key:
-        merged["remote_api_key"] = env_remote_key
+    for key, env in _ENV_KEYS.items():
+        if value := os.environ.get(env):
+            merged[key] = value
 
     # ③ 配置文件
     path = resolve_config_path(config_arg, no_config)

@@ -201,6 +201,7 @@ bash start.sh --no-config
 - **Sync missing keys (`--update-config`)**: `--update-config` is a **standalone maintenance command** — it only updates the config file, then **exits without starting the service**. It appends keys **missing** from the target config, **only adding, never overwriting**: existing values and keys you've commented/declared stay untouched. Appended lines have **inline comments stripped and no extra marker**, keeping `config.yaml` concise.
   - **Default adds recommended keys only**: the **active (uncommented)** keys in the example, written as `key: default`.
   - **`--all` also adds advanced keys**: the **commented** advanced/optional keys in the example are added too, but kept commented out (`# key: default`, a disabled default reference, ready to uncomment) — this avoids mistaking an "enabled recommended value" for the default and writing it active.
+  - The updater leaves omitted environment settings inactive, even when run outside the service environment. This applies to `api_key`, `model_source`, `remote_base_url` and `remote_api_key`. Explicit YAML values still override the environment.
   - Target precedence: the file given via `--config` > the auto-discovered `config.yaml`/`config.yml`; if neither exists locally it is bootstrapped from the example. `--update-config` is mutually exclusive with `--no-config`.
 
   ```bash

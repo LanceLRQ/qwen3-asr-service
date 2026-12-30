@@ -112,7 +112,7 @@ Windows can use the Python Embeddable Package for standalone portable deployment
 
 When an API key is configured, send a Bearer token on protected requests such as task submission, history and policy. `GET /v2/health` and `GET /v2/capabilities` are public. The voiceprint library requires a configured key. For [WebSocket authentication](api/v2/transcription_EN.md#authentication) follow the selected protocol.
 
-Use an existing secret in `ASR_API_KEY`. The order from highest priority to lowest is CLI, YAML, supported environment variables, then defaults. The standard example includes `api_key: ""`. Remove that line to use the environment or run a fresh instance with `--no-config`. Docker needs `-e ASR_API_KEY` before the image name. The GPU and vLLM Compose examples require enabling environment forwarding explicitly.
+Use an existing secret in `ASR_API_KEY`. The order from highest priority to lowest is CLI, YAML, supported environment variables, then defaults. The new template inherits the key from the environment. In older files, remove or comment out `api_key: ""` to avoid disabling authentication. Docker needs `-e ASR_API_KEY` before the image name. The GPU and vLLM Compose examples require enabling environment forwarding explicitly.
 
 After setup, request `/v2/policy` without a key and expect 401, then repeat with the header below and expect 200. An anonymous 200 means the route is public. Check `task_history.policy` on older servers first.
 
