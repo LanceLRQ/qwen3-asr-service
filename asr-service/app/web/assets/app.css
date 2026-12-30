@@ -453,6 +453,8 @@ aside.inspector {
 }
 .line .rename { min-width: 32px; min-height: 30px; padding: 4px 8px; border-radius: 6px; font-weight: 630; font-size: 14px; overflow-wrap: anywhere; }
 .mode-text .line:not(.gap) { grid-template-columns: minmax(0, 1fr) 44px; border-bottom-color: transparent; padding-block: 2px; }
+.mode-text .line-body:has(.line-meta) { display: grid; grid-template-columns: fit-content(28%) minmax(0, 1fr); column-gap: clamp(4px, 1cqi, 12px); }
+.mode-text .line-meta { align-self: start; min-height: 48px; }
 .mode-text .line-text { line-height: 1.85; }
 .mode-subtitles .line { grid-template-columns: minmax(0, 1fr) 44px; }
 .mode-subtitles .line-clock { grid-column: 1 / -1; }

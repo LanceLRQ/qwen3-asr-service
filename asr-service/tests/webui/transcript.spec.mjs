@@ -193,6 +193,31 @@ test('稿件工具桌面支持键盘切换，手机纵向展开，示例和 JSON
   expect(fixture.calls.filter(path => path === '/v2/asr')).toHaveLength(1)
 })
 
+test('全文里说话人和正文首行并排，窄屏换行不挤出编辑区', async ({ page, fixture }) => {
+  const longText = '正文换行时，下一行仍与正文起点对齐。'.repeat(6)
+  await visit(page, fixture, [example[0], { ...example[1], text: longText, speaker_name: '项目讨论主持人' },
+    { ...example[2], speaker: null }], { scene_timeline: [{ label: 'speech', start_ms: 200, end_ms: 500 }] })
+  await page.locator('#mode-text').click()
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: 844 })
+    await expect(page.locator('.mode-text .rename')).toHaveText(['A', '项目讨论主持人'])
+    const rows = await page.locator('.mode-text .line:has(.rename)').evaluateAll(lines => lines.map(line => {
+      const speaker = line.querySelector('.rename').getBoundingClientRect()
+      const range = document.createRange()
+      range.selectNodeContents(line.querySelector('.line-text'))
+      const rects = [...range.getClientRects()]
+      return {
+        inline: speaker.right <= rects[0].left && speaker.top < rects[0].bottom && speaker.bottom > rects[0].top,
+        aligned: rects.every(rect => Math.abs(rect.left - rects[0].left) < 1),
+        wrapped: rects.length > 1, overflow: line.scrollWidth > line.clientWidth,
+      }
+    }))
+    expect(rows).toEqual([false, true].map(wrapped => ({ inline: true, aligned: true, wrapped, overflow: false })))
+  }
+  await page.locator('.mode-text .rename').first().click()
+  await expect(page.locator('#alias-edit')).toHaveValue('A')
+})
+
 test('改字和本稿改名可独立撤销，导出不改原稿', async ({ page, fixture }) => {
   await visit(page, fixture, example)
   await page.locator('[data-index="1"] .line-text').press('F2')
