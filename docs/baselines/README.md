@@ -2,6 +2,53 @@
 
 [S5](s5-offline/README.md) 固定了四种入口的结果，[S6](s6-capabilities/README.md) 去掉已有原生标点或静音时的 `with_punc` 误报，[S7](s7-acceptance/README.md) 修正了说话人聚类。旧脚本仍按各自版本断言。检查新版本用 [regression.py](regression.py)，复现当时的记录用[历史提交](#历史复现)。
 
+## 固定语料回归
+
+日常跑 Quick，准备发版时跑 Benchmark。用同一组录音检查服务的转写、分段、时间戳及说话人输出，不给模型权重打分。接口一致性、故障注入及装配组合沿用下文的[工程回归](#当前分支回归)。
+
+| 档位 | 转写录音 | 转写时长 | 覆盖 |
+|---|---:|---:|---|
+| Quick | 56 | 8 分 46 秒 | S7 九条工程样本、AISHELL-1 全部 20 位说话人、FLEURS 四种语言、英语会议和口音、4 组同句噪声对照 |
+| Benchmark | 157 | 25 分 22 秒 | 含 Quick，扩至 12 组噪声对照，增加技术口述和 194.4 秒的中文四人会议 |
+
+两档都复查 S7 的中英文换人顺序，发版档还列出四人会议的轮次和缺标签情况。专项请求单独计时，不改变转写服务的配置。
+
+| 档位 | 分人和身份识别 | 声音事件和场景 | 缓存文件总数 |
+|---|---|---|---:|
+| Quick | CAM++ 无间隔换人 3 次，同人异录、异人各 1 次，共 5 次 | 狗叫、雨声、喷嚏、直升机、人声、静音，另用雨声关闭场景，共 7 次 | 63 |
+| Benchmark | 含 Quick，复用 AISHELL-1 的 066、014、016 再做同人和异人对照，共 7 次 | 含 Quick，加婴儿哭声和链锯，共 9 次 | 166 |
+
+三条换人用例都在 CAM++ 的 `1_a` 后直接拼接 `2_a` 的开头。服务开启分人和词时间时，向 `/v2/asr/sync` 只传音频和转写选项，检查两轮正文与说话人列表是否一致。`cam-joined` 保留第二人的前 3 秒。`cam-tail-short` 取前 0.75 秒检查末句漏分，`cam-tail-grid` 取前 1 秒检查末词越界。这两条短发言还要求词时间完整、与正文一致且未降级。
+
+S7 的全零 PCM 必须无声音事件，场景时间线须全程为 `silence`。以上用例都复用缓存，不需要新下载。
+
+在仓库根目录执行。GPU 脚本使用 `asr-service/venv`、本地 S1 权重和配置，在 `127.0.0.1:18785` 临时启动 standard 服务，结束时关闭本次进程。首次准备 S7 需要带 flite 的 FFmpeg。专项还需要本地 PANNs 16k 权重和对应运行依赖。
+
+```bash
+bash docs/baselines/corpus/gpu.sh             # 日常，默认 quick
+bash docs/baselines/corpus/gpu.sh benchmark   # 仅发版前
+bash docs/baselines/corpus/gpu.sh quick --baseline .cache/corpus/reports/历史报告.json
+```
+
+GPU 脚本通过 `--local-specials` 在测试进程里调用项目的真实 v2 路由。`/v2/speakers/identify` 对照内存中的匿名参照，不发登记请求，不读写业务声纹库，报告不含声纹向量。`/v2/audio/tag` 使用 PANNs 16k，独立于关闭打标的转写服务。任一专项加载失败都记为异常。
+
+已有 v2 服务时也可直接运行客户端。省略 `--local-specials` 时，只向声明开启打标的服务发送事件请求，报告列出跳过的身份识别或事件专项。鉴权使用 `ASR_API_KEY`。下载遵循 `HTTPS_PROXY` 和 `HTTP_PROXY`，服务请求不走环境代理。
+
+```bash
+PY=asr-service/venv/bin/python
+RUN=docs/baselines/corpus/run.py
+"$PY" "$RUN" quick --prepare-only
+"$PY" "$RUN" quick --url http://127.0.0.1:8765
+"$PY" -B -m unittest discover -s docs/baselines/corpus -v
+```
+
+- [清单](corpus/samples.json)固定来源、版本、行号、ID 和 WAV 摘要。首次自动下载缺失录音，S7 沿用原生成器并优先读取本地 CAM++ 示例。MultiTalk 取四人各自的左声道等权混音。缓存位于 `.cache/corpus/audio/`，下次只补缺失或损坏项。上游版本或内容改变时先核对清单。音频和报告不提交。
+- 环境声取自 Karol J. Piczak 的 [ESC-10 子集](https://github.com/karolpiczak/ESC-50/tree/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6)，保留原始 WAV 和逐条作者信息，见[来源与署名](https://github.com/karolpiczak/ESC-50/blob/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/LICENSE)及 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)。
+- 预热一次，逐条请求 `/v2/asr/sync`。显式传语种和 `max_segment=5`，按服务声明开启词时间与分人。RTF 为正式请求总秒数除以音频总秒数。首次下载、启动、预热单独看，不计入 RTF。
+- `.cache/corpus/reports/` 每次生成 Markdown 明细和 JSON 原始响应。默认对比同档、同清单和相同后端能力下最早通过的记录。首次开启词时间与分人时，另对照 S7 归档的九条输出，不跨环境比较速度。用 `--baseline 历史报告.json` 指定兼容的通过记录。`--work-dir` 可切换缓存和报告根目录。
+- 专项在上述通过记录中另按清单、引擎和配置找基线，优先取首份覆盖全部专项的记录。旧报告可对比共有项，首次出现的用例标为新增。命中关系、事件与场景的标签或时间变化供复查。拒识时泄露身份、事件时间越界、置信度非法、场景覆盖不连续、关闭场景后事件改变均计为异常。不同事件允许重叠。
+- 正文差异、分段和词时间变化、已声明的功能降级供复查。请求失败、有声空结果、静音出字、时间越界、部分识别失败及 S7 双人合并等计为异常。客户端退出码 0 表示完整性通过，1 表示发现异常，2 表示准备或运行条件不满足。失败记录不进入自动基线。
+
 ## 当前分支回归
 
 在装好 standard 和 vLLM 两套环境的 Linux GPU 测试机上，从仓库根目录用 Bash 运行。vLLM 环境须按 [requirements-vllm.txt](../../asr-service/requirements-vllm.txt) 安装随包提供检测权重的 `silero-vad`。需要 S1 的五份权重、支持 flite 的 FFmpeg 和 [S7 中文样本来源](s7-acceptance/criteria.md)。使用独占的 18785 回环端口，串行启动各组服务。standard 正常组还会在客户端加载一份模型。

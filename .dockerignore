@@ -9,6 +9,7 @@ asr-service/bin/
 asr-service/data/
 
 # 开发/调研与测试物：运行时 app 不引用，且 e2e/.venv 体积巨大（~200MB）
+.cache/corpus/
 asr-service/scripts/
 asr-service/tests/
 
