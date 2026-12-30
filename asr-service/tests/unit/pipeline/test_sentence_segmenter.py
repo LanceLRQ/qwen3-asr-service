@@ -120,6 +120,30 @@ def test_max_segment_subsplit_at_commas():
     assert [s["text"] for s in segs] == ["甲，", "乙，", "丙。"]       # 超 5s → 逗号细切
 
 
+def test_max_segment_avoids_isolating_zero_duration_tails():
+    words = [_w("甲", 0, 0.8), _w("乙", 0.8, 1.3), _w("丙", 1.3, 1.3),
+             _w("丁", 1.7, 1.7), _w("戊", 1.7, 1.7),
+             _w("己", 1.7, 2.5), _w("庚", 2.5, 3), _w("辛", 3.4, 3.4)]
+    chunk = {"start": 0, "end": 3.4, "text": "甲乙丙丁戊，己庚辛。", "words": words}
+    segs = segment_sentences([chunk], max_segment=1.5)
+    assert [s["text"] for s in segs] == ["甲", "乙丙丁戊，", "己", "庚辛。"]
+    assert all(0 < s["end"] - s["start"] <= 1.5 for s in segs)
+    assert [w for s in segs for w in s["words"]] == words
+
+
+@pytest.mark.parametrize(("text", "times", "expected"), [
+    ("甲乙，丙。", [(0, 0.8), (0.8, 1.4), (1.7, 1.7)], ["甲乙，", "丙。"]),
+    ("甲乙丙。", [(0, 0.2), (0.2, 1.5), (1.8, 1.8)], ["甲乙", "丙。"]),
+    ("甲乙丙。", [(0, 1.4), (1.4, 1.4), (1.8, 1.8)], ["甲乙", "丙。"]),
+])
+def test_zero_duration_tail_cannot_cross_clause_or_exceed_limit(text, times, expected):
+    words = [_w(c, *span) for c, span in zip("甲乙丙", times)]
+    segs = segment_sentences([{"start": 0, "end": times[-1][1], "text": text, "words": words}],
+                             max_segment=1.5)
+    assert [s["text"] for s in segs] == expected
+    assert segs[-1]["start"] == segs[-1]["end"] == times[-1][1]
+
+
 def test_max_segment_time_slice_when_no_punct():
     words = [_w(str(i), 0.3 * i, 0.3 * (i + 1)) for i in range(10)]
     chunk = {"start": 0.0, "end": 3.0, "text": "0123456789", "words": words}

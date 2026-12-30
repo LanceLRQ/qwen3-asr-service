@@ -1,7 +1,9 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
+import soundfile as sf
 
 from app.engines.forced_alignment import ForcedAlignment, resolve_words, valid_words
 
@@ -35,6 +37,33 @@ def test_merged_hyphens_keep_backend_times_and_source_spelling():
     assert result == [dict(words[0], text="up-to-date"), words[1]]
     assert words[0]["text"] == "uptodate"
     aligner.align.assert_not_called()
+
+
+def test_merged_punctuation_preserves_repeated_numbers_and_source_spelling():
+    text = "“7,654”, 7654 v3.8.2 can't—stop."
+    tokens = ["7654", "7654", "v382", "can'tstop"]
+    words = [{"text": token, "start": i, "end": i + 0.5} for i, token in enumerate(tokens)]
+    aligner = Mock()
+    result = resolve_words(text, words, 0, 4, aligner, "chunk.wav", "en")
+    assert result == [dict(words[0], text="7,654"), words[1], dict(words[2], text="v3.8.2"),
+                      dict(words[3], text="can't—stop")]
+    assert [w["text"] for w in words] == tokens
+    aligner.align.assert_not_called()
+
+
+@pytest.mark.parametrize(("text", "token", "end"), [
+    ("1,234", "134", 1),
+    ("src/new/lib", "srclib", 1),
+    ("src/ lib", "srclib", 1),
+    ("src/\u200blib", "srclib", 1),
+    ("can't-stop", "cantstop", 1),
+    ("x+y =", "xy", 1),
+    ("x$y", "xy", 1),
+    ("3.14", "314", 1.1),
+])
+def test_merged_punctuation_requires_full_coverage_and_valid_times(text, token, end):
+    words = [{"text": token, "start": 0, "end": end}]
+    assert not valid_words(text, words, 0, 1)
 
 
 @pytest.mark.parametrize(("text", "start", "end"), [
@@ -126,3 +155,69 @@ def test_oversized_chunk_does_not_reach_independent_aligner():
     aligner = Mock()
     assert resolve_words("long", None, 10, 191, aligner, "long.wav", "en") is None
     aligner.align.assert_not_called()
+
+
+@pytest.mark.parametrize(("step_ms", "stop", "recovered", "as_path"), [
+    (80, 1.12, 1.04, False),
+    (50, 1.05, 1.0, True),
+])
+def test_tail_retry_adds_one_silent_tick_to_alignment_only(tmp_path, step_ms, stop, recovered, as_path):
+    pcm = np.full(15824, 0.25, dtype=np.float32)  # 0.989 秒
+    audio = (pcm, 16000)
+    if as_path:
+        path = tmp_path / "clip.wav"
+        sf.write(path, pcm, 16000)
+        original = path.read_bytes()
+        audio = str(path)
+    first = ("go", 0, 0.4)
+    aligner = _local_aligner(step_ms, first, ("on", 0.8, stop))
+    retry = _local_aligner(step_ms, first, ("on", 0.8, recovered))
+    aligner.model.align.side_effect = [aligner.model.align.return_value, retry.model.align.return_value]
+    assert resolve_words("go on!", None, 1.023, 2.012, aligner, audio, "en") == [
+        {"text": "go", "start": 1.023, "end": 1.423},
+        {"text": "on", "start": 1.823, "end": 2.012},
+    ]
+    padded, rate = aligner.model.align.call_args.kwargs["audio"]
+    assert rate == 16000
+    np.testing.assert_array_equal(padded, np.pad(pcm, (0, step_ms * 16)))
+    assert pcm.shape == (15824,) and np.all(pcm == 0.25)
+    if as_path:
+        assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize(("first", "last"), [
+    (("go", 0, 0.32), ("on", 0.8, 1.04)),
+    (("go", 0, 0.4), ("on", 0.88, 1.04)),
+    (("go", 0, 0.4), ("up", 0.8, 1.04)),
+    (("go", 0, 0.4), ("on", 0.8, 1.12)),
+    (("go", 0, 0.4), ("on", 0.8, 0.96)),
+])
+def test_tail_retry_requires_only_end_to_move_to_original_boundary(first, last):
+    aligner = _local_aligner(80, ("go", 0, 0.4), ("on", 0.8, 1.12))
+    retry = _local_aligner(80, first, last)
+    aligner.model.align.side_effect = [aligner.model.align.return_value, retry.model.align.return_value]
+    audio = (np.zeros(16000, dtype=np.float32), 16000)
+    assert resolve_words("go on", None, 0, 1, aligner, audio, "en") is None
+    assert aligner.model.align.call_count == 2
+
+
+@pytest.mark.parametrize(("duration", "frames", "start", "stop"), [
+    (1, 16000, 0.8, 1.11),  # 终点不在模型刻度上
+    (1, 16000, 1.04, 1.12),
+    (1, 16800, 0.8, 1.12),  # 输出边界在下一块起点，不能用音频尾部确认
+    (180, 180 * 16000, 179.92, 180.08),
+])
+def test_ineligible_overrun_does_not_retry(duration, frames, start, stop):
+    audio = (np.zeros(frames, dtype=np.float32), 16000)
+    aligner = _local_aligner(80, ("go", start, stop))
+    assert resolve_words("go", None, 0, duration, aligner, audio, "en") is None
+    assert aligner.model.align.call_count == 1
+
+
+def test_unknown_aligner_cannot_retry_even_with_grid_and_pcm():
+    audio = (np.zeros(16000, dtype=np.float32), 16000)
+    aligner = Mock()
+    aligner.model.timestamp_segment_time = 80
+    aligner.align.return_value = [{"text": "go", "start": 0.8, "end": 1.12}]
+    assert resolve_words("go", None, 0, 1, aligner, audio, "en") is None
+    assert aligner.align.call_count == 1

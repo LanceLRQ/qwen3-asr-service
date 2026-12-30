@@ -257,7 +257,14 @@ def _segment(full_text: str, words, duration: float, max_segment, settings=cfg) 
     # 仅当调用方显式给定 max_segment 时，超长句才按逗号和词边界细切并对损坏时间戳钳制。
     max_seg = float(max_segment) if max_segment else None
 
-    cuts = list(sentence_cuts(full_text))
+    # 句点可能在已对齐的词内（如文件扩展名），切点必须落在词边界或词间。
+    cuts = []
+    i = 0
+    for cut in sentence_cuts(full_text):
+        while i < len(words) and positions[i] + len(words[i]["text"]) <= cut:
+            i += 1
+        if i == len(words) or cut <= positions[i]:
+            cuts.append(cut)
     if not cuts:
         return _clamp_segments(
             _segment_by_word_gap(full_text, words, positions, max_seg, settings), duration)

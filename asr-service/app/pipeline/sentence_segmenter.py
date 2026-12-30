@@ -322,16 +322,28 @@ def _apply_max_segment(sentences, max_seg, short_pause):
 def split_long_words(text, words, max_seg):
     """超长句优先按词间逗号细切。单个词超过上限时保留其完整时间。"""
     positions = _word_positions(text, words)
-    cuts = []
-    first = 0
+    boundaries = [0]
+    duration_cuts = []
     for i in range(1, len(words)):
         prev_end = positions[i - 1] + len(words[i - 1]["text"])
         gap = text[prev_end:positions[i]]
-        if (words[i]["end"] - words[first]["start"] > max_seg
-                or any(ch in _CLAUSE_PUNCT for ch in gap)):
-            cuts.append(i)
-            first = i
-    return list(_word_slices(text, words, positions, cuts))
+        if any(ch in _CLAUSE_PUNCT for ch in gap):
+            boundaries.append(i)
+        elif words[i]["end"] - words[boundaries[-1]]["start"] > max_seg:
+            duration_cuts.append(len(boundaries))
+            boundaries.append(i)
+    boundaries.append(len(words))
+
+    # 硬切孤立出零时长片段时，同一子句内给它留一个有时长的词，两侧才能按声音投票。
+    for k in duration_cuts:
+        left, cut, right = boundaries[k - 1:k + 2]
+        end = words[right - 1]["end"]
+        if words[cut]["start"] != end:
+            continue
+        timed = [i for i in range(left, cut) if words[i]["start"] < words[i]["end"]]
+        if len(timed) >= 2 and end - words[timed[-1]]["start"] <= max_seg:
+            boundaries[k] = timed[-1]
+    return list(_word_slices(text, words, positions, boundaries[1:-1]))
 
 
 def _subsplit(s, max_seg):

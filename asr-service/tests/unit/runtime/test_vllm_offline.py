@@ -442,6 +442,16 @@ def test_cancel_during_untimed_embedding_keeps_asr_and_enrollment_idle(patched_s
     assert not result["segments"] and not eng.transcribe_calls and not service.calls
 
 
+def test_timed_cut_keeps_speaker_without_inventing_word_times(patched_spk):
+    engine = _Engine(result=_trans("Try again later.", [("Try", 0.0, 0.9), ("again", 1.0, 1.8),
+                                                        ("later", 2.2, 2.2)]))
+    result = vo.run_vllm_offline(engine, "/x.wav", speaker_engine=_SpeakerEngine(),
+                                 options={"diarize": True, "with_words": True, "max_segment": 2})
+    segments = result["segments"]
+    assert [(s["text"], s.get("speaker")) for s in segments] == [("Try ", "A"), ("again later.", "A")]
+    assert segments[-1]["words"][-1] == {"text": "later", "start": 2.2, "end": 2.2}
+
+
 def test_zero_duration_sentence_cannot_vote_for_speaker(patched_spk):
     """真实静音回放中，vLLM 可能给出同起止时间的句子，零重叠不代表分离失败。"""
     engine = _Engine(result=_trans("First. Second.", [("First", 0.0, 0.08), ("Second", 2.88, 2.88)]))
@@ -610,6 +620,19 @@ def test_timestamp_inference_failure_retries_text_only(patched):
     assert r["full_text"] == "保留文本"
     assert r["warnings"] == ["with_words"]
     assert "words" not in r["segments"][0]
+
+
+@pytest.mark.parametrize(("path", "flag"), [("src/ReadMe.MD", "dry=true"), ("srcReadMeMD", "drytrue")])
+def test_segments_protect_word_internal_period_but_split_between_words(patched, path, flag):
+    text = "Open src/ReadMe.MD --dry=true now.Next task."
+    eng = _Engine(result=_trans(text, [("Open", 0, 0.3), (path, 0.3, 1), (flag, 1, 1.6),
+                                      ("now", 1.6, 2), ("Next", 2, 2.5), ("task", 2.5, 3)]))
+    result = vo.run_vllm_offline(eng, "/x.wav")
+    segments = result["segments"]
+    assert [s["text"] for s in segments] == ["Open src/ReadMe.MD --dry=true now.", "Next task."]
+    assert [[w["text"] for w in s["words"]] for s in segments] == [
+        ["Open", "src/ReadMe.MD", "dry=true", "now"], ["Next", "task"]]
+    assert "warnings" not in result
 
 
 def test_segments_preserve_leading_punctuation_with_verified_words(patched):
