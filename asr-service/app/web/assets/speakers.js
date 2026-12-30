@@ -1,7 +1,7 @@
 import './common.js'
 
 const { computed, ref, watch, nextTick, onBeforeUnmount } = Vue
-const { tr, locale, docLink, apiKey, service, ready, request, loadPolicy, openKey, refreshService, fmtDate, mountApp } = window.AsrCommon
+const { tr, locale, docLink, apiKey, service, ready, request, loadPolicy, openKey, refreshService, fmtDate, fmtBytes, spkIdx, mountApp } = window.AsrCommon
 
 // 错误可能带有解码器日志、路径或鉴权信息，只映射公开原因。
 function problem({ status, detail }) {
@@ -47,6 +47,21 @@ mountApp({
       const text = query.value.trim().toLowerCase()
       return (library.value.rows || []).filter(row => (!source.value || row.source === source.value)
         && [row.name, row.note, row.id].some(value => value?.toLowerCase().includes(text)))
+    })
+    const pageSize = 50
+    const page = ref(0), list = ref(null)
+    const visible = computed(() => rows.value.slice(page.value * pageSize, (page.value + 1) * pageSize))
+    const manualCount = computed(() => library.value.rows?.filter(row => row.source === 'manual').length ?? 0)
+    const duration = computed(() => detail.value?.info?.templates?.reduce((sum, item) => sum + item.dur_sec, 0) ?? 0)
+    const preview = ref(''), sampleIndex = ref(0), previewError = ref(false)
+    // 只为当前试听文件创建临时 URL，切换样本、清空授权表单或离开页面时释放。
+    watch(() => draft.value?.files[sampleIndex.value], (file, _, cleanup) => {
+      previewError.value = false
+      preview.value = file ? URL.createObjectURL(file) : ''
+      if (file) {
+        const url = preview.value
+        cleanup(() => URL.revokeObjectURL(url))
+      }
     })
     const messages = computed(() => ({
       loading: tr('正在读取说话人库…', 'Loading speaker library…'),
@@ -137,7 +152,14 @@ mountApp({
       reset()
       if (!access.value) load()
     }, { immediate: true })
-    watch([query, source], closeDetail)
+    watch([query, source], () => { page.value = 0 })
+    watch(() => rows.value.length, count => {
+      if (page.value * pageSize >= count) page.value = Math.max(0, Math.ceil(count / pageSize) - 1)
+    })
+    watch([query, source, page], () => {
+      closeDetail()
+      list.value?.scrollTo(0, 0)
+    })
     function resume(event) { if (event.persisted) refreshService() }
     window.addEventListener('pagehide', reset)
     window.addEventListener('pageshow', resume)
@@ -147,6 +169,18 @@ mountApp({
       window.removeEventListener('pageshow', resume)
     })
 
+    function dismissDetail(event) {
+      event.currentTarget.closest('article').querySelector('.voice-person').focus()
+      closeDetail()
+    }
+    function toggleDetail(row, button) {
+      if (detail.value?.id === row.id) return closeDetail()
+      showDetail(row)
+      nextTick(() => {
+        const panel = button.closest('article').querySelector('aside')
+        if (panel && getComputedStyle(panel).position === 'static') button.scrollIntoView({ block: 'start' })
+      })
+    }
     async function showDetail(row) {
       closeDetail()
       detail.value = { id: row.id }
@@ -163,6 +197,7 @@ mountApp({
     async function open(kind, row, template) {
       if (detail.value?.pending) closeDetail()
       result.value = null
+      sampleIndex.value = 0
       draft.value = {
         kind, row, template, name: row?.name || '', note: row?.note || '', consent: false, files: [],
         upload: ['enroll', 'identify', 'append'].includes(kind),
@@ -213,140 +248,193 @@ mountApp({
         row.template_count = data.templates ?? data.remaining
         showDetail(row)
       } else if (kind !== 'identify') {
-        if (kind === 'enroll') query.value = source.value = ''
+        if (kind === 'enroll') {
+          query.value = source.value = ''
+          page.value = 0
+        }
         load()
       }
       await nextTick()
       feedback.value?.focus()
     }
-    return { tr, docLink, service, openKey, refreshService, fmtDate, access, library, labels, messages, flag, retention,
-      rows, query, source, detail, showDetail, closeDetail, canUpload, mismatch, sheet, draft, open, dismiss,
-      allowed, submit, result, feedback }
+    return { tr, docLink, service, openKey, refreshService, fmtDate, fmtBytes, spkIdx, access, library, labels, messages, flag, retention,
+      rows, visible, list, page, pageSize, manualCount, duration, query, source, detail, showDetail, toggleDetail, dismissDetail,
+      canUpload, mismatch, sheet, draft, open, dismiss, preview, sampleIndex, previewError, allowed, submit, result, feedback }
   },
   template: `
     <main class="speakers-page">
-      <n-card :bordered="false" class="panel library-sheet" size="small">
-        <template #header>
+      <header class="spread page-title library-heading">
+        <div class="spread">
           <h1>{{ tr('说话人库', 'Speaker library') }}</h1>
-        </template>
-        <template #header-extra>
-          <button class="btn library-refresh" :disabled="service.checking" @click="refreshService">
+          <button class="btn quiet library-refresh" :disabled="service.checking" @click="refreshService">
             <a-icon name="refresh" size="16"></a-icon>{{ tr('刷新', 'Refresh') }}
           </button>
+        </div>
+        <div class="actions" v-if="!access">
+          <button class="btn" :disabled="!canUpload" @click="open('identify')"><a-icon name="logo" size="17"></a-icon>{{ labels.identify }}</button>
+          <button class="btn primary" :disabled="!canUpload" @click="open('enroll')"><a-icon name="speakers" size="17"></a-icon>{{ labels.enroll }}</button>
+        </div>
+      </header>
+      <div v-if="result" ref="feedback" class="library-feedback" role="status" tabindex="-1" :class="result.kind === 'uncertain' ? 'notice' : 'note'">
+        <template v-if="result.kind === 'uncertain'">{{ messages.uncertain }}</template>
+        <template v-else-if="result.kind === 'identify'">
+          <template v-if="result.data.matched">
+            {{ tr('已匹配库中说话人', 'Matched existing speaker') }} · {{ result.name }} · {{ result.id }}
+            <span v-if="result.data.score != null"> · {{ tr('相似度', 'Similarity') }} {{ result.data.score }}</span>
+          </template>
+          <template v-else>{{ tr('未匹配到说话人，未登记。', 'No match. No enrollment was made.') }}</template>
         </template>
-        <div class="stack" style="overflow-wrap:anywhere">
-          <div v-if="result" ref="feedback" role="status" tabindex="-1" :class="result.kind === 'uncertain' ? 'notice' : 'note'">
-            <template v-if="result.kind === 'uncertain'">{{ messages.uncertain }}</template>
-            <template v-else-if="result.kind === 'identify'">
-              <template v-if="result.data.matched">
-                {{ tr('已匹配库中说话人', 'Matched existing speaker') }} · {{ result.name }} · {{ result.id }}
-                <span v-if="result.data.score != null"> · {{ tr('相似度', 'Similarity') }} {{ result.data.score }}</span>
-              </template>
-              <template v-else>{{ tr('未匹配到说话人，未登记。', 'No match. No enrollment was made.') }}</template>
-            </template>
-            <template v-else-if="result.kind === 'enroll' || result.kind === 'append'">
-              {{ result.kind === 'enroll' ? tr('已新建说话人', 'Speaker created') : tr('已追加模板', 'Template added') }}
-              · {{ result.name }} · {{ result.id }} · {{ tr('模板', 'Templates') }} {{ result.data.templates }}
-              <p v-if="result.data.quality_hint">{{ tr(result.data.quality_hint, 'Use at least three recordings from different settings for more reliable matching.') }}</p>
-            </template>
-            <template v-else-if="result.kind === 'drop'">
-              {{ tr('已删除模板', 'Template deleted') }} #{{ result.data.template_id }} · {{ result.name }}
-              · {{ tr('剩余模板', 'Remaining templates') }} {{ result.data.remaining }}
-              <p v-if="result.data.hint">{{ tr(result.data.hint, 'The speaker remains. Matching still uses the last centroid. Add a sample or delete the speaker.') }}</p>
-            </template>
-            <template v-else>{{ result.kind === 'edit' ? tr('已保存', 'Saved') : tr('已删除说话人', 'Speaker deleted') }} · {{ result.name }} · {{ result.id }}</template>
-          </div>
-          <div v-if="access" class="access-state stack">
-            <div class="spread access-line" role="status">
-              <div class="actions"><a-icon name="key" size="18"></a-icon>{{ messages[access] }}</div>
-              <button v-if="access === 'key' || access === 'unauthorized'" class="btn primary" @click="openKey">{{ tr('配置 API Key', 'Set API key') }}</button>
+        <template v-else-if="result.kind === 'enroll' || result.kind === 'append'">
+          {{ result.kind === 'enroll' ? tr('已新建说话人', 'Speaker created') : tr('已追加模板', 'Template added') }}
+          · {{ result.name }} · {{ result.id }} · {{ tr('模板', 'Templates') }} {{ result.data.templates }}
+          <p v-if="result.data.quality_hint">{{ tr(result.data.quality_hint, 'Use at least three recordings from different settings for more reliable matching.') }}</p>
+        </template>
+        <template v-else-if="result.kind === 'drop'">
+          {{ tr('已删除模板', 'Template deleted') }} #{{ result.data.template_id }} · {{ result.name }}
+          · {{ tr('剩余模板', 'Remaining templates') }} {{ result.data.remaining }}
+          <p v-if="result.data.hint">{{ tr(result.data.hint, 'The speaker remains. Matching still uses the last centroid. Add a sample or delete the speaker.') }}</p>
+        </template>
+        <template v-else>{{ result.kind === 'edit' ? tr('已保存', 'Saved') : tr('已删除说话人', 'Speaker deleted') }} · {{ result.name }} · {{ result.id }}</template>
+      </div>
+      <div v-if="access" class="access-state stack">
+        <div class="spread access-line" role="status">
+          <div class="actions"><a-icon name="key" size="18"></a-icon>{{ messages[access] }}</div>
+          <button v-if="access === 'key' || access === 'unauthorized'" class="btn primary" @click="openKey">{{ tr('配置 API Key', 'Set API key') }}</button>
+        </div>
+        <template v-if="access !== 'loading'">
+          <div class="spread access-topic">
+            <div>
+              <h2>{{ tr('只区分不同说话人', 'Separate speakers') }}</h2>
+              <p class="note">{{ tr('转写时开启说话人分离，按 A、B 等标签校对，无需登记声纹。', 'Use speaker separation to review A, B and other labels without enrollment.') }}</p>
             </div>
-            <template v-if="access !== 'loading'">
-              <div class="spread access-topic">
-                <div>
-                  <h2>{{ tr('只区分不同说话人', 'Separate speakers') }}</h2>
-                  <p class="note">{{ tr('转写时开启说话人分离，按 A、B 等标签校对，无需登记声纹。', 'Use speaker separation to review A, B and other labels without enrollment.') }}</p>
-                </div>
-                <a class="btn" href="/web-ui">{{ tr('文件转写', 'Transcribe') }}<a-icon name="arrow"></a-icon></a>
-              </div>
-              <div class="spread access-topic">
-                <div>
-                  <h2>{{ tr('通过声纹识别身份', 'Identify by voice') }}</h2>
-                  <p class="note">{{ tr('登记前需获得本人同意，并确认样本的留存方式。', 'Check consent and sample retention before enrollment.') }}</p>
-                </div>
-                <a class="btn" :href="docLink('api/v2/speakers')">{{ tr('管理文档', 'Speaker guide') }}<a-icon name="arrow"></a-icon></a>
-              </div>
-            </template>
+            <a class="btn" href="/web-ui">{{ tr('文件转写', 'Transcribe') }}<a-icon name="arrow"></a-icon></a>
           </div>
-          <template v-else>
+          <div class="spread access-topic">
+            <div>
+              <h2>{{ tr('通过声纹识别身份', 'Identify by voice') }}</h2>
+              <p class="note">{{ tr('登记前需获得本人同意，并确认样本的留存方式。', 'Check consent and sample retention before enrollment.') }}</p>
+            </div>
+            <a class="btn" :href="docLink('api/v2/speakers')">{{ tr('管理文档', 'Speaker guide') }}<a-icon name="arrow"></a-icon></a>
+          </div>
+        </template>
+      </div>
+      <template v-else>
+        <p v-if="!canUpload" role="alert" class="notice">{{ mismatch ? messages.mismatch : '' }} {{ messages.restricted }}</p>
+        <div class="library-layout">
+          <section class="library-directory">
             <div class="spread library-tools">
+              <h2>{{ tr('说话人', 'Speakers') }} <span class="note">{{ rows.length }}</span></h2>
               <div class="actions">
-                <input class="field" type="search" v-model="query" :placeholder="tr('姓名、备注或 ID', 'Name, note or ID')" :aria-label="tr('搜索说话人', 'Find speakers')">
+                <label class="actions reader-search">
+                  <a-icon name="search" size="16"></a-icon>
+                  <input class="field" type="search" v-model="query" :placeholder="tr('姓名、备注或 ID', 'Name, note or ID')" :aria-label="tr('搜索说话人', 'Find speakers')">
+                </label>
                 <select class="field" v-model="source" :aria-label="tr('来源', 'Source')">
                   <option value="">{{ tr('全部来源', 'All sources') }}</option>
                   <option value="auto">{{ tr('自动登记', 'Auto-enrolled') }}</option>
                   <option value="manual">{{ tr('手动登记', 'Manual') }}</option>
                 </select>
               </div>
-              <div class="actions">
-                <button class="btn" :disabled="!canUpload" @click="open('identify')">{{ labels.identify }}</button>
-                <button class="btn primary" :disabled="!canUpload" @click="open('enroll')">{{ labels.enroll }}</button>
+            </div>
+            <div v-if="!rows.length" class="empty-studio">
+              <a-icon :name="library.rows?.length ? 'search' : 'speakers'" size="36"></a-icon>
+              <h2>{{ library.rows?.length ? tr('没有符合条件的说话人', 'No matching speakers') : tr('暂无说话人', 'No speakers yet') }}</h2>
+              <button v-if="library.rows?.length" class="btn" @click="query = source = ''">{{ tr('清除筛选', 'Clear filters') }}</button>
+              <p v-else-if="canUpload" class="note">{{ tr('登记已获授权的单人录音，供后续转写识别。', 'Enroll an authorized recording of one speaker for future transcripts.') }}</p>
+            </div>
+            <div v-else class="library-rows" ref="list">
+              <div class="voice-columns note" aria-hidden="true">
+                <span>{{ tr('姓名 / 备注', 'Name / Note') }}</span>
+                <span>{{ tr('来源', 'Source') }}</span>
+                <span>{{ tr('模板', 'Templates') }}</span>
+                <span class="voice-date">{{ tr('登记时间', 'Created') }}</span>
+                <span>{{ tr('操作', 'Actions') }}</span>
               </div>
-            </div>
-            <p v-if="!canUpload" role="alert" class="notice">{{ mismatch ? messages.mismatch : '' }} {{ messages.restricted }}</p>
-            <div class="note">
-              <p>{{ tr('本稿改名只影响当前稿件。库中改名用于后续匹配，不改写已有稿件。', 'Renaming in a transcript affects only that draft. Library names apply to future matches.') }}</p>
-              <p>{{ tr('转写时自动登记', 'Auto-enrollment during transcription') }} · {{ tr('文件', 'File') }} {{ flag(service.policy?.speaker_auto_enroll) }}
-                · {{ tr('实时', 'Live') }} {{ flag(service.policy?.stream_speaker_auto_enroll) }}
-                <span v-if="service.policy?.speaker_auto_enroll == null || service.policy?.stream_speaker_auto_enroll == null">
-                  · {{ tr('策略未知时，转写中的声纹匹配可能产生持久记录。', 'When the policy is unknown, matching during transcription may create permanent records.') }}
-                </span>
-              </p>
-            </div>
-            <p v-if="!rows.length" class="empty-studio">{{ library.rows?.length ? tr('没有符合条件的说话人', 'No matching speakers') : tr('暂无说话人', 'No speakers yet') }}</p>
-            <div v-else class="library-rows">
-              <h2>{{ tr('说话人', 'Speakers') }} · {{ rows.length }}</h2>
-              <article v-for="row in rows" :key="row.id" :data-speaker="row.id" class="model-row">
-                <div>
-                  <h2>{{ row.name }}</h2>
-                  <p v-if="row.note">{{ row.note }}</p>
-                  <p class="note">{{ row.source === 'auto' ? tr('自动登记', 'Auto-enrolled') : tr('手动登记', 'Manual') }}
-                    · {{ tr('模板', 'Templates') }} {{ row.template_count ?? '—' }} · {{ fmtDate(row.created_at) }}</p>
-                </div>
-                <div class="actions">
-                  <button class="btn" :aria-expanded="detail?.id === row.id" @click="detail?.id === row.id ? closeDetail() : showDetail(row)">
-                    {{ detail?.id === row.id ? tr('收起', 'Collapse') : tr('详情', 'Details') }}
+              <article v-for="row in visible" :key="row.id" :data-speaker="row.id" :aria-label="row.name">
+                <div class="voice-line" :class="{ selected: detail?.id === row.id }">
+                  <button class="voice-person" :aria-expanded="detail?.id === row.id" :aria-describedby="'voice-' + row.id"
+                    :aria-label="detail?.id === row.id ? tr('收起', 'Collapse') : tr('详情', 'Details')"
+                    @click="toggleDetail(row, $event.currentTarget)">
+                    <span class="voice-avatar" aria-hidden="true" :class="'spk-' + spkIdx(row.id.slice(-1))">{{ Array.from(row.name)[0] }}</span>
+                    <span class="voice-caption" :id="'voice-' + row.id">
+                      <strong :title="row.name">{{ row.name }}<a-icon name="chev" size="14"></a-icon></strong>
+                      <span class="note" :title="row.note || row.id">{{ row.note || row.id }}</span>
+                    </span>
+                    <span class="voice-source">{{ row.source === 'auto' ? tr('自动登记', 'Auto') : tr('手动登记', 'Manual') }}</span>
+                    <span class="voice-templates" :class="{ notice: row.template_count === 0 }"><span>{{ tr('模板 ', 'Templates ') }}</span>{{ row.template_count ?? '—' }}</span>
+                    <span class="voice-date note" :title="fmtDate(row.created_at)">{{ fmtDate(row.created_at).split(' ')[0] }}</span>
                   </button>
-                  <button class="btn" @click="open('edit', row)">{{ labels.edit }}</button>
-                  <button class="btn danger" @click="open('remove', row)">{{ tr('删除', 'Delete') }}</button>
+                  <div class="voice-actions">
+                    <button class="iconbtn" :aria-label="labels.edit" :title="labels.edit" @click="open('edit', row)"><a-icon name="edit" size="16"></a-icon></button>
+                    <button class="iconbtn remove-voice" :aria-label="tr('删除', 'Delete')" :title="labels.remove" @click="open('remove', row)"><a-icon name="trash" size="16"></a-icon></button>
+                  </div>
                 </div>
-                <div v-if="detail?.id === row.id" class="stack" style="width:100%">
+                <aside v-if="detail?.id === row.id" class="voice-detail" :aria-label="tr('说话人详情', 'Speaker details')">
+                  <div class="spread">
+                    <h2>{{ tr('说话人详情', 'Speaker details') }}</h2>
+                    <button class="iconbtn" :aria-label="tr('关闭详情', 'Close details')" @click="dismissDetail"><a-icon name="close" size="16"></a-icon></button>
+                  </div>
+                  <div class="voice-profile">
+                    <span class="voice-avatar" aria-hidden="true" :class="'spk-' + spkIdx(row.id.slice(-1))">{{ Array.from(row.name)[0] }}</span>
+                    <div><h2>{{ row.name }}</h2><p v-if="row.note" class="note">{{ row.note }}</p></div>
+                  </div>
                   <p v-if="detail.pending" role="status">{{ messages.loading }}</p>
                   <p v-else-if="detail.error" role="alert">{{ messages[detail.error] }}
                     <button class="btn" @click="showDetail(row)">{{ tr('重试', 'Retry') }}</button>
                   </p>
                   <template v-else-if="detail.info">
-                    <div class="spread">
-                      <div class="note">ID · {{ row.id }}
-                        <p v-if="detail.info.model_tag">{{ tr('声纹模型', 'Model') }} · {{ detail.info.model_tag }}</p>
-                        <p>{{ tr('更新于', 'Updated') }} {{ fmtDate(detail.info.updated_at) }}</p>
-                      </div>
+                    <dl class="voice-meta">
+                      <dt>ID</dt><dd>{{ row.id }}</dd>
+                      <template v-if="detail.info.model_tag"><dt>{{ tr('声纹模型', 'Model') }}</dt><dd>{{ detail.info.model_tag }}</dd></template>
+                      <dt>{{ tr('登记时间', 'Created') }}</dt><dd>{{ fmtDate(row.created_at) }}</dd>
+                      <dt>{{ tr('更新于', 'Updated') }}</dt><dd>{{ fmtDate(detail.info.updated_at) }}</dd>
+                    </dl>
+                    <div class="spread template-heading">
+                      <h3>{{ tr('声纹模板', 'Voiceprints') }} <span class="note">{{ row.template_count }}</span></h3>
                       <button class="btn" :disabled="!canUpload" @click="open('append', row)">{{ labels.append }}</button>
                     </div>
-                    <p v-if="!detail.info.templates">{{ tr('模板详情未知', 'Template details unavailable') }}</p>
+                    <p v-if="!detail.info.templates" class="note">{{ tr('模板详情未知', 'Template details unavailable') }}</p>
                     <p v-else-if="!detail.info.templates.length" class="notice">{{ tr('已无模板，说话人仍在库中，匹配仍使用最后一次质心。', 'No templates remain. This speaker is still in the library and matching still uses the last centroid.') }}</p>
-                    <div class="spread" v-for="item in detail.info.templates" :key="item.id">
-                      <span>#{{ item.id }} · {{ item.dur_sec.toFixed(1) }} s · {{ fmtDate(item.created_at) }}</span>
-                      <button class="btn danger" @click="open('drop', row, item)">{{ labels.drop }}</button>
-                    </div>
+                    <template v-else>
+                      <p class="note">{{ tr('总时长', 'Total duration') }} · {{ duration.toFixed(1) }} s</p>
+                      <div class="template-line" v-for="item in detail.info.templates" :key="item.id">
+                        <div>
+                          <div class="spread"><strong>#{{ item.id }} · {{ item.dur_sec.toFixed(1) }} s</strong><span class="note" :title="fmtDate(item.created_at)">{{ fmtDate(item.created_at).split(' ')[0] }}</span></div>
+                          <div class="speaker-bar" aria-hidden="true"><i :style="{ width: (duration ? 100 * item.dur_sec / duration : 0) + '%' }"></i></div>
+                        </div>
+                        <button class="iconbtn remove-voice" :aria-label="labels.drop" :title="labels.drop" @click="open('drop', row, item)"><a-icon name="trash" size="16"></a-icon></button>
+                      </div>
+                    </template>
                   </template>
-                </div>
+                </aside>
               </article>
             </div>
-          </template>
+            <nav class="spread voice-pages" v-if="rows.length > pageSize" :aria-label="tr('说话人分页', 'Speaker pages')">
+              <button class="btn" :disabled="!page" @click="page--">{{ tr('上一页', 'Previous') }}</button>
+              <span class="note">{{ page + 1 }} / {{ Math.ceil(rows.length / pageSize) }}</span>
+              <button class="btn" :disabled="(page + 1) * pageSize >= rows.length" @click="page++">{{ tr('下一页', 'Next') }}</button>
+            </nav>
+          </section>
+          <aside v-if="!detail" class="voice-overview">
+            <div class="voice-summary">
+              <h2>{{ tr('库概览', 'Library overview') }}</h2>
+              <div class="voice-totals">
+                <div><strong>{{ manualCount }}</strong><span class="note">{{ tr('手动登记', 'Manual') }}</span></div>
+                <div><strong>{{ (library.rows?.length ?? 0) - manualCount }}</strong><span class="note">{{ tr('自动登记', 'Auto-enrolled') }}</span></div>
+              </div>
+            </div>
+            <h3>{{ tr('转写时自动登记', 'Auto-enrollment during transcription') }}</h3>
+            <p>{{ tr('文件', 'File') }} {{ flag(service.policy?.speaker_auto_enroll) }} · {{ tr('实时', 'Live') }} {{ flag(service.policy?.stream_speaker_auto_enroll) }}</p>
+            <p v-if="service.policy?.speaker_auto_enroll == null || service.policy?.stream_speaker_auto_enroll == null" class="notice">
+              {{ tr('策略未知时，转写中的声纹匹配可能产生持久记录。', 'When the policy is unknown, matching during transcription may create permanent records.') }}
+            </p>
+            <p class="note">{{ retention }}</p>
+            <p class="note">{{ tr('库中改名用于后续匹配，不改写已有稿件。', 'Library names apply to future matches. Existing transcripts stay unchanged.') }}</p>
+            <a :href="docLink('api/v2/speakers')">{{ tr('管理文档', 'Speaker guide') }}</a>
+          </aside>
         </div>
-      </n-card>
-      <dialog ref="sheet" class="sheet" aria-labelledby="speaker-title" @cancel.prevent="dismiss">
+      </template>
+      <dialog ref="sheet" class="sheet voice-sheet" aria-labelledby="speaker-title" @cancel.prevent="dismiss">
         <form v-if="draft" autocomplete="off" @submit.prevent="submit">
           <h2 id="speaker-title">{{ labels[draft.kind] }}</h2>
           <p v-if="draft.row"><strong>{{ draft.row.name }}</strong> · {{ draft.row.id }} <span v-if="draft.template"> · #{{ draft.template.id }}</span></p>
@@ -370,13 +458,21 @@ mountApp({
             <p class="note">{{ tr('请提供同一人的清晰录音，每份都要有足够的人声。服务会检查时长、人数和格式。', 'Use clear recordings of one person. The service checks speech duration, speaker count and format.') }}</p>
             <p v-if="draft.kind === 'identify'" class="note">{{ tr('仅上传一份已获授权的录音进行匹配，不会新建或追加声纹。', 'Upload one authorized recording to match only. No voiceprints are created or added.') }}</p>
             <p v-else class="note">{{ tr('手动登记或追加会长期保存声纹。', 'Manual enrollment and added templates persist in the library.') }} {{ retention }}</p>
-            <label>{{ draft.kind === 'enroll' ? tr('单人音频（可多选，修改姓名需重选）', 'Recordings (multiple allowed, reselect after renaming)') : tr('单人音频', 'Single-speaker recording') }}
-              <input class="field" type="file" :key="draft.name" :multiple="draft.kind === 'enroll'"
+            <label class="sample-picker"><a-icon name="upload" size="20"></a-icon>
+              {{ draft.kind === 'enroll' ? tr('单人音频（可多选，修改姓名需重选）', 'Recordings (multiple allowed, reselect after renaming)') : tr('单人音频', 'Single-speaker recording') }}
+              <input type="file" :key="draft.name" :multiple="draft.kind === 'enroll'"
                      accept=".wav,.mp3,.flac,.m4a,.aac,.ogg,.wma,.amr,.opus"
                      :disabled="!!draft.pending || (draft.kind === 'enroll' && !draft.name.trim())"
-                     @change="draft.files = Array.from($event.target.files); draft.consent = false">
+                     @change="sampleIndex = 0; draft.files = Array.from($event.target.files); draft.consent = false">
             </label>
-            <p v-if="draft.files.length" class="note">{{ draft.files.map(file => file.name).join(' · ') }}</p>
+            <div v-if="preview" class="sample-preview">
+              <select v-if="draft.files.length > 1" class="field" v-model="sampleIndex" :aria-label="tr('试听样本', 'Preview recording')">
+                <option v-for="(file, i) in draft.files" :key="i" :value="i">{{ i + 1 }} / {{ draft.files.length }} · {{ file.name }} · {{ fmtBytes(file.size) }}</option>
+              </select>
+              <div v-else class="file-meta"><span class="file-name" :title="draft.files[0].name">{{ draft.files[0].name }}</span>{{ fmtBytes(draft.files[0].size) }}</div>
+              <audio :key="preview" :src="preview" :aria-label="tr('本地试听', 'Local preview')" preload="metadata" controls @error="previewError = true"></audio>
+              <p v-if="previewError" class="note">{{ tr('浏览器无法试听此文件，仍可提交给服务检查。', 'Your browser cannot preview this file. The service can still check it.') }}</p>
+            </div>
             <label v-if="draft.kind !== 'identify'">
               <input type="checkbox" name="consent" v-model="draft.consent" :disabled="!draft.files.length || !!draft.pending">
               {{ draft.kind === 'append' ? tr('确认样本属于上述说话人，且已获得本人同意追加模板。', 'This sample belongs to the speaker above and they consent to this additional template.')
@@ -384,7 +480,7 @@ mountApp({
             </label>
           </template>
           <p v-if="draft.error" role="alert" class="notice">{{ messages[draft.error] }}</p>
-          <div class="actions">
+          <div class="actions sheet-actions">
             <button type="button" class="btn" @click="dismiss">{{ draft.pending ? tr('停止等待', 'Stop waiting') : tr('取消', 'Cancel') }}</button>
             <button type="submit" class="btn" :class="draft.destructive ? 'danger' : 'primary'" :disabled="!allowed">
               {{ draft.pending ? tr('处理中…', 'Working…') : draft.kind === 'edit' ? tr('保存', 'Save') : draft.destructive ? tr('确认删除', 'Confirm deletion') : labels[draft.kind] }}

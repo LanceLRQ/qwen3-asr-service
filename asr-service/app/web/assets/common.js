@@ -319,6 +319,7 @@ window.AsrCommon = (function () {
     sliders: 'M3 7h3m4 0h11M3 17h11m4 0h3|M10 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0z|M18 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0z',
     history: 'M3 12a9 9 0 1 1 2.6 6.4|M3 5v7h6|M12 7v5l3 2',
     pause: 'M8 5v14M16 5v14',
+    trash: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
     edit: 'M15 5l4 4|M4 20l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L5 15z',
     menu: 'M3 6h18|M3 12h18|M3 18h18',
     close: 'M6 6l12 12|M6 18L18 6',

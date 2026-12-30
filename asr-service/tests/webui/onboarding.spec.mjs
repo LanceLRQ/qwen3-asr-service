@@ -116,7 +116,7 @@ for (const [name, path] of Object.entries({ files: '', live: '/stream', speakers
           if (name === 'help' && lang === 'zh') expect(fixture.calls).toContain('/web-ui/docs/readme_zh')
           expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
           await expect(page.locator('html')).toHaveAttribute('lang', lang === 'zh' ? 'zh-CN' : 'en')
-          const selector = { files: '.drop', live: '#micStart', speakers: '.n-card-header__extra button', help: '.docs-sidebar a' }[name]
+          const selector = { files: '.drop', live: '#micStart', speakers: '.library-refresh', help: '.docs-sidebar a' }[name]
           const action = page.locator(selector).first()
           await expect(action).toBeVisible()
           await action.scrollIntoViewIfNeeded()
