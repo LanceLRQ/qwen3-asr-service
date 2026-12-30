@@ -124,9 +124,12 @@ test('事件按首次重叠对齐，独立行不改变字幕编号、回听和�
   expect(JSON.parse((await download(page, 'json')).text).result.audio_events).toEqual(events)
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 })
-    const text = await first.locator('.line').boundingBox()
-    expect((await first.locator('.events-cell').boundingBox()).y).toBeGreaterThanOrEqual(text.y + text.height)
-    expect(await page.locator('.timeline').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
+    await expect.poll(() => first.evaluate(row => {
+      const line = row.querySelector('.line').getBoundingClientRect()
+      const cell = row.querySelector('.events-cell').getBoundingClientRect()
+      const timeline = row.closest('.timeline')
+      return { stacked: cell.top >= line.bottom, overflow: timeline.scrollWidth - timeline.clientWidth }
+    })).toEqual({ stacked: true, overflow: 0 })
   }
 })
 
@@ -512,6 +515,8 @@ test('词时间警告带有可读标签和解释，原始数据与实际覆盖�
   await expect(tags.first()).toContainText('词时间不完整')
   expect(await tags.first().innerText()).not.toContain('with_words')
   await expect(page.locator('.coverage dd').first()).toHaveText('1 / 3')
+  // 提交按钮的位置可能变成另一条警告，先移开鼠标再单独验证键盘焦点。
+  await page.mouse.move(0, 0)
   await tags.first().locator('button').focus()
   await expect(page.getByRole('tooltip')).toContainText('with_words')
   await expect(page.getByRole('tooltip')).toContainText('起止时间')
