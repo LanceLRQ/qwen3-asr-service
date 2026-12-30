@@ -1,6 +1,6 @@
 # S6 能力选择、补齐和降级验收
 
-2026-12-26，`feature/asr-capability-evolution`，以 S5 的 `d7a7be7` 为比较起点。使用独立测试目录和回环端口，复用 RTX 3090 24 GiB、Python 3.12.3 和 [S1 权重](../s1-standard-gpu/weights.sha256)。standard 为 torch 2.5.1+cu121、transformers 4.57.6、FunASR 1.3.1，vLLM 为 0.14.0、torch 2.9.1。两套环境均为 qwen-asr 0.0.6。vLLM 启动时有本地模型路径不符合远端仓库名格式、分词器正则等依赖提示，离线权重加载和推理成功。测试结束后单独清理了 streaming demo 遗留的推理子进程。
+2026-12-26，以 S5 的 `d7a7be7` 为比较起点。使用独立测试目录和回环端口，复用 RTX 3090 24 GiB、Python 3.12.3 和 [S1 权重](../s1-standard-gpu/weights.sha256)。standard 为 torch 2.5.1+cu121、transformers 4.57.6、FunASR 1.3.1，vLLM 为 0.14.0、torch 2.9.1。两套环境均为 qwen-asr 0.0.6。vLLM 启动时有本地模型路径不符合远端仓库名格式、分词器正则等依赖提示，离线权重加载和推理成功。测试结束后单独清理了 streaming demo 遗留的推理子进程。
 
 [离线记录](offline.json)包含 30 组样本、四入口结果摘要、组件调用次数和分句对照。[实时记录](realtime.json)包含 14 次开关验证、48 个场景的事件统计及 4 次连续提交。原生、OpenAI、DashScope 的结果按各自协议解析，省略请求 ID、凭据和每帧的重复字段。
 

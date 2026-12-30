@@ -39,7 +39,7 @@ up() { dc up -d --force-recreate --no-build --pull never; }
 ## 受控上游
 
 1. 在同一环境另开进程 `python "$P/controlled.py" "$UPSTREAM_IP" "$W/deny"`。网关设 `export ASR_REMOTE_BASE_URL=http://host.docker.internal:18765/v1`。仅启动网关时将上游密钥换成无效测试值，核对启动日志 HTTP 401。还原密钥，改为无监听的端口，核对连接失败。两次均不应 ready。
-2. 恢复 18765，目录中只有 FSMN。在 `"$Y"` 里设 `remote_enable_align: true`。执行 `up`，核对启动降级和 `word_timestamps=false`。保持网关运行，按下列顺序检查。另可在鉴权失败和停服阶段运行[联调工具的故障模式](ascend.md)。
+2. 恢复 18765，目录中只有 FSMN。在 `"$Y"` 里设 `remote_enable_align: true`。执行 `up`，核对启动降级和 `word_timestamps=false`。保持网关运行，按下列顺序检查。
 
 ```bash
 python "$P/gateway.py" missing "$W/audio" "$W/out/missing.json"
@@ -77,14 +77,7 @@ for mode in plain align speaker both; do
 done
 ```
 
-在最后一次 `both` 实例关闭前，可用本轮 NVIDIA 测试条件复核文件协议。客户端直连地址使用宿主机可达的 IP，覆盖仅对下列进程生效。以下命令包含未知模型和错误凭据，只在获授权的独占环境运行。调试其他上游先阅读[联调清单](ascend.md)。
-
-```bash
-ASR_REMOTE_BASE_URL="http://$UPSTREAM_IP:18764/v1" \
-  python "$P/ascend.py" --authorized --gateway "$GATEWAY" --negative --model qwen3-asr \
-  --short "$W/audio/zh-short.wav" --long "$W/audio/zh-long.wav" --out "$W/out/qwen.json"
-dc down
-```
+最后一轮检查完成后执行 `dc down`，释放网关端口。
 
 本地对照另用只含 OpenVINO 0.6B、FSMN 和 CAM++ 的模型副本，恢复 standard，`model_size: 0.6b`，关闭对齐、说话人和 Web UI。按上述两阶段调用 `gateway.py local` 和 `container.py` 的 local 模式。本地验证完成后执行 `dc down`，换回仅含 FSMN、CAM++ 和对齐器的模型目录，恢复循环最后一轮的双开配置。基线与候选的应用目录不同，基础镜像、入口、参数、权重、硬件和输入一致。基线不解析地址环境变量，故两版都把地址写入同一份配置。先以英文短句预热独立上游。按[固定口径](criteria.md)先基线再候选，各轮串行，只在最后两轮之间复用网关进程。
 
@@ -107,7 +100,7 @@ python "$P/score.py" "$W/out" >"$W/out/metrics.json"
 dc down
 ```
 
-已归档的数据无需启动模型即可复算。执行 `python "$P/score.py" "$P" >"$W/replayed.json" && cmp "$W/replayed.json" "$P/metrics.json"`。实时测试另开终端，见[逐协议命令](realtime.md)。昇腾另见[授权与联调清单](ascend.md)。
+已归档的数据无需启动模型即可复算。执行 `python "$P/score.py" "$P" >"$W/replayed.json" && cmp "$W/replayed.json" "$P/metrics.json"`。实时测试另开终端，见[逐协议命令](realtime.md)。
 
 ## 旧客户端与迁移
 

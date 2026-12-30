@@ -59,14 +59,14 @@ The gateway still needs FFmpeg and local FSMN speech detection weights. Load ali
 
 Read `GET /v2/capabilities` first. Top-level flags describe offline transcription. Check `stream` for live features. Within `features`, `native` describes backend support (`null` means unknown), `auxiliary` names a supporting component and `can_disable` indicates whether a caller can turn the feature off. Then inspect `warnings`, `segments[].words` and `segments[].speaker` in the [result](api/v2/tasks_EN.md#result-structure).
 
-In an [archived CPU gateway experiment](baselines/s7-acceptance/README.md), the upstream returned plain text for a three-line English conversation. Every request specified `with_words=true` and `diarize=true`. The counts apply only to that recording.
+For example, suppose the upstream returns only text for a three-sentence conversation. The client requests both `with_words=true` and `diarize=true`. The table shows the expected result when the selected components process all three sentences successfully.
 
-| Components loaded on the gateway | Timed words | Speaker sequence | Warnings |
-| --- | ---: | --- | --- |
-| Neither | 0 | None | `with_words`, `diarize` |
-| Aligner only | 18 | None | `diarize` |
-| Diarization only | 0 | A → B → A | `with_words` |
-| Both | 18 | A → B → A | None |
+| Gateway components | Word timings | Speaker labels | Warnings |
+| --- | --- | --- | --- |
+| Neither | No | No | `with_words`, `diarize` |
+| Aligner only | Yes | No | `diarize` |
+| Diarization only | No | Yes | `with_words` |
+| Both | Yes | Yes | None |
 
 **Silence, missing features and inference failures differ.** Silence can produce an empty successful transcript. Missing timings or speaker labels can leave text intact with warnings. In standard mode, partial chunk failure preserves successful segments and marks failed spans with an `asr` warning in native results. OpenAI file transcription reports an error. Total failure returns 500 for native sync, upstream failure returns 502 and queued jobs enter `failed`.
 
@@ -103,4 +103,4 @@ Start in [asr-service/app](../asr-service/app). These modules can run in a singl
 - **Three UI options.** Bundled mode serves UI and API on the same port. `--no-web` disables the UI. The CPU `--target api` build also removes the web files and docs. A standalone UI uses a same-origin proxy to route `/web-ui` to the web host and `/v2/` to ASR, including WebSocket upgrades. See [deployment and rollback](webui_EN.md#deployment).
 - **Task history and browser edits have different lifetimes.** With persistence enabled, `data/tasks.db` stores results. Unfinished jobs become failed on restart. `/web-ui?task=TASK_ID` reloads the server record. It cannot restore the local playback file or unsaved edits.
 - **Model weights and identity data are separate.** `models/` stores weights. `data/speakers.db` stores voiceprint records. Back up configuration and data before replacing images. Protect the library and any retained enrollment audio. `GET /v2/policy` describes retention and enrollment settings.
-- **Verification scope.** See the [offline example](../asr-service/examples/offline.py), [gateway example](../asr-service/examples/gateway.py) and [regression records](baselines/README.md). Cold starts on the incremental remote backend can delay the first partial beyond the first pause. Test again after a speech warm-up. [Ascend NPU validation](baselines/s7-acceptance/ascend.md) is pending.
+- **Integration examples.** Reuse a model in your process with the [Python offline example](../asr-service/examples/offline.py) or call a running service with the [gateway client](../asr-service/examples/gateway.py).

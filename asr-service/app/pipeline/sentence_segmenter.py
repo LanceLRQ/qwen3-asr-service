@@ -1,7 +1,6 @@
 """句子级分句（accurate sentence segmentation）。
 
-evolution.md §二.4 的落地：把"处理用的 ASR 切块（受 MAX_SEGMENT_DURATION 约束的音频块）"
-重组为"真正的句子"。切句依据组合多种信号，而不是只按时长硬切：
+将受 MAX_SEGMENT_DURATION 限制的 ASR 处理块重组为句子。分句时综合以下信号：
 
   - 标点：句末标点（。！？!?;； 及句末英文句点 .）为强切；子句标点（，、,）为弱切
   - 停顿：词/块间静音 >= long_pause 为强切，>= short_pause 为弱切

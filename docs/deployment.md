@@ -123,7 +123,7 @@ curl -fsS -H "Authorization: Bearer $ASR_API_KEY" http://127.0.0.1:8765/v2/polic
 
 ## Docker 部署
 
-以下命令从仓库根目录执行。[发布镜像](https://hub.docker.com/r/lancelrq/qwen3-asr-service/tags)随版本标签构建，分支推送或介绍页更新不会重新构建它们。请固定包含所需接口的版本或摘要。使用当前检出的代码时，按表中命令构建。
+以下命令从仓库根目录执行。从 [Docker Hub](https://hub.docker.com/r/lancelrq/qwen3-asr-service/tags) 选择包含所需接口的版本，固定标签或镜像摘要。需要自行构建时，按下表选择镜像。
 
 | 目标 | 发布标签 | 当前源码构建命令 |
 | --- | --- | --- |
@@ -161,8 +161,6 @@ docker compose -f docker/docker-compose.cpu.yml up -d
 
 ![网关切片和处理结果，上游识别语音](images/gateway.svg)
 
-接入独立部署的 Qwen3-ASR HTTP 服务，见[远端离线部署与验证](baselines/s2-remote/README.md)。
-
 从干净的仓库根目录构建。先启动提供 `GET /v1/models` 和 `POST /v1/audio/transcriptions` 的服务，确认别名为 `qwen3-asr`。示例假设上游监听宿主机上容器可达的地址，已导出网关密钥 `ASR_API_KEY` 与上游密钥 `ASR_REMOTE_API_KEY`，且已备好 FSMN。分机部署请换成可达的上游基址，含 `/v1`。同一 Compose 网络也可用服务名。容器内 `127.0.0.1` 只指向网关。
 
 ```bash
@@ -184,7 +182,7 @@ curl -fsS http://127.0.0.1:8765/
 curl -fsS http://127.0.0.1:8765/v2/capabilities
 ```
 
-`run` 用于隔离验证，长期运行请改为持久目录，保留其中的配置、模型、日志和数据。等待服务就绪后核对版本、`device=cpu`、`asr_backend=remote`、`stream.backend=vad-offline`。用[三种调用示例](api/v2/transcription.md)验证有声返回。Compose 未指定镜像时仍默认使用发布的 `latest-cpu`，验收须保留显式镜像名。
+示例中的 `run` 是临时目录。长期运行请使用持久目录保存配置、模型、日志和数据。服务就绪后核对 `device=cpu`、`asr_backend=remote`、`stream.backend=vad-offline`，用[三种调用示例](api/v2/transcription.md)处理有声录音。要使用自己构建的镜像，请保留 `ASR_CPU_IMAGE`，省略时 Compose 默认使用 `latest-cpu`。
 
 | 功能 | CPU 镜像中的依赖 | 放入网关 models 目录的权重 |
 |---|---|---|
@@ -200,29 +198,27 @@ curl -fsS http://127.0.0.1:8765/v2/capabilities
 2. 用数据副本和新镜像先验证原 OpenVINO 配置，再用独立副本切至上述 remote 配置。保留原鉴权、任务持久化开关和保留期。使用声纹库时还需原 CAM++ 权重、`enable_speaker`、`enable_speaker_db` 与原登记策略。未获授权请关闭自动登记。
 3. 用原客户端提交 `POST /v1/asr`，核对 `GET /v1/asr/{task_id}`、`/v2/tasks?history=true` 和 `/v2/speakers`。重启后再次查询新旧任务并用获授权样本验证匹配。回退时停掉网关，单独保存升级后的新数据，用原镜像、原配置和升级前数据快照重新启动。升级后新增记录不在旧快照中，旧版本只读原格式配置。
 
-[复现实验和验收范围](baselines/s7-acceptance/README.md) · [昇腾待联调清单](baselines/s7-acceptance/ascend.md)
-
 ### 远端整句实时
 
 远端整句实时可复用同一配置，在服务启动命令后加 `--enable-stream`，按客户端需要添加 `--enable-openai-api` 或 `--enable-dashscope-api`。本地 VAD 切出语音段后，上游逐段转写。客户端在结束时发送协议规定的结束信号以接收尾句。
 
-远端整句模式的词级对齐和说话人标注仅用于离线任务；实时会话的能力见 `GET /v2/capabilities` 中的 `stream`。三种实时协议的延迟与断连实测见[实时验收](baselines/s4-realtime/README.md)。替换识别模型的配置和结果见 [PocketSphinx 英文离线验收](baselines/s4-second-model/README.md)。
+远端整句模式只在文件转写时提供词级对齐和说话人标注。实时会话可用的功能见 `GET /v2/capabilities` 中的 `stream`。接入方式见[原生实时转写](api/v2/transcription.md#实时转写)和[兼容接口](api/compat.md)。
 
-### 远端增量部署与验收矩阵
+### 远端增量实时转写
 
 在上游 Qwen ASR 环境运行 `qwen-asr-demo-streaming --host 127.0.0.1 --port 8000`。网关保留离线 API 基址和模型配置，加上 `--enable-stream --remote-stream-url http://127.0.0.1:8000`。分机部署时填写网关可访问的 demo 地址，只填 origin，省略 API 路径。原生和兼容端点共享一个实时会话名额，每个 demo 实例应专供一个网关进程使用。
 
-客户端通过 `/compat/dashscope/api-ws/v1/realtime` 接入 Qwen 实时协议。网关通过 `/api/start`、`/api/chunk` 和 `/api/finish` 调用独立的 HTTP demo。该上游仅自动识别语种，请在可信网络部署。见[四协议验收步骤](baselines/s7-acceptance/realtime.md)。
+客户端通过 `/compat/dashscope/api-ws/v1/realtime` 接入 Qwen 实时协议。网关通过 `/api/start`、`/api/chunk` 和 `/api/finish` 调用独立的 HTTP demo。该上游仅自动识别语种，请在可信网络部署。详见 [DashScope 接入指南](api/compat/dashscope.md)。
 
-| remote 网关配置 | 预期 `stream.backend` | 验收项 |
+| remote 网关配置 | `stream.backend` | 返回行为 |
 |---|---|---|
 | 关闭实时，demo 地址可填可不填 | `null` | 离线请求使用 `remote_base_url`。 |
 | 开启实时，省略 demo 地址 | `vad-offline` | 每个 VAD 段返回一个 final。 |
-| 开启实时，提供 demo 地址 | `remote-qwen-streaming` | 原生先返回 partial，再返回 final。核对 `partial_results=true`、`max_sessions=1`，实时词时间和说话人标注均关闭。 |
+| 开启实时，提供 demo 地址 | `remote-qwen-streaming` | 句中返回 `partial`，句末返回 `final`。`partial_results=true`、`max_sessions=1`，实时无词时间和说话人标签。 |
 
-按需打开两个兼容开关，在 `GET /v2/capabilities` 核对 `compat.realtime_protocols`、`compat.realtime_partial` 和 `stream.language_hint`。保持第一条连接时，第二条并发连接应被拒绝；关闭第一条后，新连接应能接入。三个配置下均应能通过独立的离线上游完成离线转写。
+按需启用兼容协议，查看 `GET /v2/capabilities` 的 `compat.realtime_protocols`、`compat.realtime_partial` 和 `stream.language_hint`。已有会话时，第二个连接会被拒绝。先结束当前会话，再发起新连接。文件转写仍使用独立的离线上游。
 
-实测上游版本、三种协议的逐事件记录和积压实验见[远端增量验收](baselines/s4-upstream/README.md)。 独立 demo 刚启动时，首条增量可能晚于句末。只在完成有声预热后按句中增量验收，见 [S7 冷热对照](baselines/s7-acceptance/README.md)。
+独立 demo 刚启动时，首条增量可能晚于句末。接入实时流量前，请先用一段有声录音预热，收到 `session.closed` 后再开始正式会话。
 
 ### vLLM 原生流式镜像（独立）
 

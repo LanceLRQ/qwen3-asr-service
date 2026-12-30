@@ -41,7 +41,7 @@ curl -fsS http://127.0.0.1:8765/v2/health
 curl -fsS http://127.0.0.1:8765/v2/capabilities
 ```
 
-[Docker 部署](docs/deployment.md#docker-部署)提供已发布镜像、GPU、vLLM、CPU 网关和 Compose 说明。`latest` 系列跟随镜像发布，体验当前分支改动请从源码构建。只需 API 时用 `--no-web`，已有 ASR 时可[单独安装网页](docs/webui.md#独立网页)。
+[Docker 部署](docs/deployment.md#docker-部署)提供已发布镜像、GPU、vLLM、CPU 网关和 Compose 说明。`latest` 系列跟随镜像发布，要使用特定版本，请固定镜像标签或从对应源码构建。只需 API 时用 `--no-web`，已有 ASR 时可[单独安装网页](docs/webui.md#独立网页)。
 
 ### 第一次调用 API
 

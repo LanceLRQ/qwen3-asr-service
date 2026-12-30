@@ -240,7 +240,7 @@ def _segment(full_text: str, words, duration: float, max_segment, settings=cfg) 
     """标点优先分段：用 full_text 原生句末标点切句，词时间戳仅用于定位 start/end。
 
     默认（max_segment 缺省）只按标点/词间隙分句，不按时长二次切——句子边界与处理切块
-    时长解耦（evolution.md §二.4）。仅当显式给定 max_segment 时，超长句才按逗号和词边界细切，
+    时长解耦。仅当显式给定 max_segment 时，超长句才按逗号和词边界细切，
     并对跨块损坏的时间戳钳制（min/max + 钳制，免疫对齐器伪间隙/时间戳回退）。
 
     段文本取自 full_text 切片（非词拼接）→ 保留模型原生标点、concat(segments)==full_text。

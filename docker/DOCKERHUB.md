@@ -18,7 +18,7 @@ Transcribe files, follow live speech and review timed segments in a browser. Use
 
 Replace `X.Y.Z` with an available release. Pin a version or digest for repeatable upgrades. Both CPU architectures use `-cpu`. GPU images require a compatible NVIDIA driver and container GPU support.
 
-**This page tracks the source tree.** Publishing the description and releasing the images are separate steps. Older releases such as 2.4.2 predate the native sync endpoint, remote gateway and redesigned UI. To use unreleased features, [build the matching checkout](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/deployment_EN.md#docker-deployment). The standalone web host and CPU API-only target are source builds.
+**Choose a compatible version.** Older images such as 2.4.2 lack native synchronous transcription, the remote gateway and the current UI. Check the version and enabled features before connecting. See [source builds](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/deployment_EN.md#docker-deployment) for the standalone web host and CPU API-only image.
 
 ### Quick start
 
@@ -124,7 +124,7 @@ docker compose -f docker/docker-compose.cpu.yml up -d
 
 `X.Y.Z` 需替换为已有的版本号。生产部署建议固定版本或镜像摘要。两种 CPU 架构共用 `-cpu` 标签。显卡版需要匹配的 NVIDIA 驱动和容器 GPU 支持。
 
-**介绍页与镜像分别发布。** 2.4.2 等旧镜像没有新版原生同步、remote 网关和新版网页。体验尚未发布的功能，请[用对应源码构建](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/deployment.md#docker-部署)。独立网页和 CPU 纯 API 镜像需要从源码构建。
+**选择合适的版本。** 2.4.2 等旧镜像没有原生同步接口、remote 网关和新版网页。接入前请核对版本和已启用的能力。独立网页和 CPU 纯 API 镜像请[从源码构建](https://github.com/LanceLRQ/qwen3-asr-service/blob/main/docs/deployment.md#docker-部署)。
 
 ### 快速启动
 

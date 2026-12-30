@@ -59,14 +59,14 @@
 
 先用 `GET /v2/capabilities` 查看本次启动的能力。顶层字段对应离线，实时查看 `stream`。`features` 中 `native` 表示后端原生能力（`null` 表示未知），`auxiliary` 指明辅助来源，`can_disable` 说明调用方能否关闭。再看单次[结果](api/v2/tasks.md#结果结构)的 `warnings`、`segments[].words` 和 `segments[].speaker`。
 
-下表来自[已归档的 CPU 网关实验](baselines/s7-acceptance/README.md)。同一段三句英文对话，上游只给文字，四次都请求 `with_words=true` 和 `diarize=true`。表里的数字只对应这段样本。
+例如，上游只返回一段三句对话的文字，客户端同时请求 `with_words=true` 和 `diarize=true`。下表说明网关正常处理时，不同配置会返回哪些内容。
 
-| 网关加载的组件 | 带时间的词 | 三句的说话人 | 缺项提示 |
-| --- | ---: | --- | --- |
-| 两项都关 | 0 | 无 | `with_words`、`diarize` |
-| 仅对齐 | 18 | 无 | `diarize` |
-| 仅分离 | 0 | A → B → A | `with_words` |
-| 对齐与分离 | 18 | A → B → A | 无 |
+| 网关加载的组件 | 词时间 | 说话人标签 | 缺项提示 |
+| --- | --- | --- | --- |
+| 两项都关 | 无 | 无 | `with_words`、`diarize` |
+| 仅对齐 | 有 | 无 | `diarize` |
+| 仅分离 | 无 | 有 | `with_words` |
+| 对齐与分离 | 有 | 有 | 无 |
 
 **静音、缺项和失败有不同含义。** 正常无声可成功返回空正文。对齐或分人不完整时，可保留正文并提示缺项。standard 部分块识别失败时，原生结果保留成功段、失败时间范围和 `asr` 提示，OpenAI 文件转写会报错。所有块失败时原生同步返回 500，远端主转写失败返回 502，排队任务进入 `failed`。
 
@@ -103,4 +103,4 @@
 - **三种网页部署。** 一体部署在同一端口提供网页和 API。`--no-web` 关闭网页，CPU 镜像的 `--target api` 还会去掉网页和文档。独立部署由同源代理把 `/web-ui` 送到网页宿主、`/v2/` 送到 ASR，实时路径需转发 WebSocket 升级。见[部署与回退](webui.md#部署方式)。
 - **任务与本地校对分开保存。** 启用任务持久化后，`data/tasks.db` 可保留任务结果，重启时未完成的任务标记为失败。`/web-ui?task=任务号` 重新读取服务器记录。回放音频和浏览器内的未下载编辑不会随任务号恢复。
 - **模型和身份数据分开管理。** `models/` 存放权重，`data/speakers.db` 存放声纹登记信息。换镜像前备份配置和数据，保护好声纹库与可选的登记音频。`GET /v2/policy` 提供当前留存和登记策略。
-- **验证范围。** [离线示例](../asr-service/examples/offline.py)、[网关示例](../asr-service/examples/gateway.py) 和[回归记录](baselines/README.md)可用于复查。远端增量冷启动可能晚于首个句末，需实测预热后的表现。昇腾 NPU 仍[待真机联调](baselines/s7-acceptance/ascend.md)。
+- **接入示例。** [Python 离线调用](../asr-service/examples/offline.py)适合在进程内复用模型。[网关客户端](../asr-service/examples/gateway.py)演示如何调用已经运行的服务。

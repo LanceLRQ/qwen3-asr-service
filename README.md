@@ -41,7 +41,7 @@ curl -fsS http://127.0.0.1:8765/v2/health
 curl -fsS http://127.0.0.1:8765/v2/capabilities
 ```
 
-See [Docker deployment](docs/deployment_EN.md#docker-deployment) for published images, GPU, vLLM, CPU gateways and Compose. The `latest` tags follow image releases. Build from source to try the current branch. Use `--no-web` for API only, or [install the UI independently](docs/webui_EN.md#standalone-ui) alongside an existing ASR service.
+See [Docker deployment](docs/deployment_EN.md#docker-deployment) for published images, GPU, vLLM, CPU gateways and Compose. The `latest` tags follow image releases. Pin an image tag or build the corresponding source revision for a specific version. Use `--no-web` for API only, or [install the UI independently](docs/webui_EN.md#standalone-ui) alongside an existing ASR service.
 
 ### Make your first API call
 

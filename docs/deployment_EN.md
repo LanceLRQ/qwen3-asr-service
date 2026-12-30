@@ -123,7 +123,7 @@ curl -fsS -H "Authorization: Bearer $ASR_API_KEY" http://127.0.0.1:8765/v2/polic
 
 ## Docker Deployment
 
-Run these commands from the repository root. [Published images](https://hub.docker.com/r/lancelrq/qwen3-asr-service/tags) follow release tags. A branch push or a description update does not rebuild them. Choose a version or digest containing the required endpoints. For this checkout, use the matching local build below.
+Run these commands from the repository root. Choose a [published image](https://hub.docker.com/r/lancelrq/qwen3-asr-service/tags) with the required endpoints and pin the version or digest. To build locally, choose the corresponding command below.
 
 | Target | Release tag | Source build |
 | --- | --- | --- |
@@ -161,8 +161,6 @@ For a locally built CPU image, export `ASR_CPU_IMAGE=qwen-asr:cpu` before `up`. 
 
 ![The gateway handles file segmentation and calls a separate recognizer](images/gateway-en.svg)
 
-For an independently deployed Qwen3-ASR HTTP server, see the [remote offline deployment and validation guide](baselines/s2-remote/README.md).
-
 Build from a clean checkout at the repository root. Start a server exposing `GET /v1/models` and `POST /v1/audio/transcriptions` with alias `qwen3-asr`. This example assumes an upstream listening on a host address reachable from the container, pre-staged FSMN weights and exported gateway and upstream keys (`ASR_API_KEY` and `ASR_REMOTE_API_KEY`). For another machine, use its reachable URL including `/v1`. On a shared Compose network, use the upstream service name. Loopback inside the gateway points to the gateway itself.
 
 ```bash
@@ -184,7 +182,7 @@ curl -fsS http://127.0.0.1:8765/
 curl -fsS http://127.0.0.1:8765/v2/capabilities
 ```
 
-The temporary directory isolates verification. For ongoing use, choose a persistent directory for configuration, models, logs and data. Once ready, check the version, `device=cpu`, `asr_backend=remote` and `stream.backend=vad-offline`. Exercise [all three clients](api/v2/transcription_EN.md) with speech. Keep the explicit image name during verification. Compose defaults to the published `latest-cpu` when unset.
+The example uses a temporary directory for `run`. Use a persistent directory for configuration, models, logs and data on a long-running server. Check for `device=cpu`, `asr_backend=remote` and `stream.backend=vad-offline`, then try [the three clients](api/v2/transcription_EN.md) with a speech sample. Keep `ASR_CPU_IMAGE` set for local builds. Otherwise Compose uses `latest-cpu`.
 
 | Feature | Packages in the CPU image | Weights under the gateway models directory |
 |---|---|---|
@@ -200,29 +198,27 @@ Mount only the required auxiliary weights. The gateway needs neither local ASR w
 2. Check the old OpenVINO configuration with the new image on a data copy. Switch a separate copy to the remote configuration above. Preserve authentication, task persistence and retention. Voiceprint users also need the original CAM++ weights, `enable_speaker`, `enable_speaker_db` and enrollment policy. Disable automatic enrollment without consent.
 3. Submit `POST /v1/asr` with the old client and check `GET /v1/asr/{task_id}`, `/v2/tasks?history=true` and `/v2/speakers`. After restart query both tasks and verify a match with an authorized sample. To roll back, stop the gateway, archive new data separately and restore the original image, original configuration and pre-upgrade snapshot. That snapshot excludes later writes. Keep the remote configuration separate from the old service.
 
-[Reproduction and scope](baselines/s7-acceptance/README.md) · [Pending Ascend checks](baselines/s7-acceptance/ascend.md)
-
 ### Whole-utterance remote streaming
 
 To enable whole-utterance realtime on the same remote deployment, add `--enable-stream` and the client’s compatibility flag (`--enable-openai-api` or `--enable-dashscope-api`). Local VAD segments the audio before each upstream transcription. Send the protocol’s stop signal to receive the last utterance.
 
-In remote mode, word alignment and speaker labels apply to offline jobs. Inspect the `stream` object in `GET /v2/capabilities` for realtime features. See the [realtime measurements](baselines/s4-realtime/README.md) and the [PocketSphinx offline example](baselines/s4-second-model/README.md).
+The whole-utterance remote backend provides word alignment and speaker labels for files only. Check `stream` in `GET /v2/capabilities` for live features. See [native streaming](api/v2/transcription_EN.md#real-time-transcription) and [compatibility APIs](api/compat_EN.md).
 
-### Remote incremental deployment and acceptance matrix
+### Remote incremental streaming
 
 Run `qwen-asr-demo-streaming --host 127.0.0.1 --port 8000` in the upstream Qwen ASR environment. On the gateway, keep the offline API base and model configured and add `--enable-stream --remote-stream-url http://127.0.0.1:8000`. Use an address reachable from the gateway when deploying on separate hosts. Supply the demo origin without an API path. Each demo instance serves one active realtime session across the native and compatibility endpoints. Dedicate one demo instance to one gateway process.
 
-The incoming Qwen WebSocket (`/compat/dashscope/api-ws/v1/realtime`) and the upstream HTTP demo (`/api/start`, `/api/chunk`, `/api/finish`) serve different roles. The demo uses automatic language detection. Keep it on a trusted network. See the [four-protocol tests](baselines/s7-acceptance/realtime.md).
+The incoming Qwen WebSocket (`/compat/dashscope/api-ws/v1/realtime`) and the upstream HTTP demo (`/api/start`, `/api/chunk`, `/api/finish`) serve different roles. The demo uses automatic language detection. Keep it on a trusted network. See the [DashScope guide](api/compat/dashscope_EN.md).
 
-| Gateway configuration in remote mode | Expected `stream.backend` | Expected result |
+| Remote gateway settings | `stream.backend` | Behavior |
 |---|---|---|
 | Streaming disabled, with or without a demo URL | `null` | Offline requests use `remote_base_url`. |
 | Streaming enabled, demo URL omitted | `vad-offline` | One final per VAD segment. |
-| Streaming enabled, demo URL supplied | `remote-qwen-streaming` | Native partials followed by a final. Verify `partial_results=true`, `max_sessions=1`, and no realtime word timestamps or speaker labels. |
+| Streaming enabled, demo URL supplied | `remote-qwen-streaming` | Native partials followed by a final. `partial_results=true`, `max_sessions=1`. No live word times or speaker labels. |
 
-Enable each compatibility flag under test. Check `compat.realtime_protocols`, `compat.realtime_partial` and `stream.language_hint` in `GET /v2/capabilities`. Verify a second concurrent connection is refused and a new connection succeeds after the first closes. The offline endpoint should still transcribe via its own upstream in all three cases.
+Enable the protocols you use. Check `compat.realtime_protocols`, `compat.realtime_partial` and `stream.language_hint` in `GET /v2/capabilities`. The demo refuses a second concurrent connection. Close the current session before reconnecting. File transcription continues to use the separate offline upstream.
 
-The [remote streaming validation](baselines/s4-upstream/README.md) records the upstream version, events for all three protocols, and the backlog test. After a fresh demo start, the first partial may arrive after the utterance ends. Verify mid-utterance results after a speech warm-up. See the [S7 cold and warm trials](baselines/s7-acceptance/README.md).
+The first partial can arrive after the end of an utterance on a cold start. Warm up the demo with a speech sample and wait for `session.closed` before starting a live session.
 
 ### vLLM Native Streaming Image (standalone)
 

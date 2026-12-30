@@ -1,6 +1,6 @@
 # S5 离线四入口验收
 
-2026-12-26，在 RTX 3090 24 GiB 上对照 `feature/asr-capability-evolution` 的 `20907e2` 与本次工作区。两份代码使用独立的临时目录，复用同一套环境和权重。standard 使用 Python 3.12、torch 2.5.1+cu121、Qwen3-ASR 1.7B、0.6B 对齐器、FSMN VAD 和 CAM++。五个[权重文件](../s1-standard-gpu/weights.sha256)的 SHA-256 均通过校验。
+2026-12-26，在 RTX 3090 24 GiB 上对照 `20907e2` 与测试版本。两份代码使用独立的临时目录，复用同一套环境和权重。standard 使用 Python 3.12、torch 2.5.1+cu121、Qwen3-ASR 1.7B、0.6B 对齐器、FSMN VAD 和 CAM++。五个[权重文件](../s1-standard-gpu/weights.sha256)的 SHA-256 均通过校验。
 
 ## 验收结果
 
