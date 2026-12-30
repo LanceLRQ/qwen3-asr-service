@@ -32,6 +32,11 @@ COPY asr-service/requirements.txt asr-service/requirements-api.txt /app/
 RUN pip install --no-cache-dir --ignore-installed -r requirements.txt \
         --extra-index-url https://download.pytorch.org/whl/cu121
 
+# 为 Ubuntu 的 PyGObject 补齐同源 Cairo 绑定，并在构建时检查依赖。
+RUN apt-get update && apt-get install -y --no-install-recommends python3-cairo \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m pip check
+
 # 镜像版本号（CI 按 git tag 注入，本地构建默认 dev）；置于依赖安装后，避免版本变更使 pip 层缓存失效
 ARG APP_VERSION=dev
 ENV APP_VERSION=$APP_VERSION
