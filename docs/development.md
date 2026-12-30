@@ -235,6 +235,6 @@ git push origin v2.0.1
 | CPU | `docker/Dockerfile.cpu` | linux/amd64, linux/arm64 | `X.Y.Z-cpu` + `latest-cpu` |
 | vLLM | `docker/Dockerfile.vllm` | linux/amd64 | `X.Y.Z-vllm` + `latest-vllm` |
 
-- **版本号注入**：tag 的版本号（去掉 `v` 前缀）经 `--build-arg APP_VERSION` 写入镜像，`main.py` 通过 `os.environ.get("APP_VERSION")` 读取，体现在 FastAPI `/openapi.json` 的 `info.version`。未注入时回退 `dev`（本地手工构建）/ `2.4.0`（源码直跑）。
+- 发布镜像时，CI 去掉 Git 标签的 `v` 前缀，通过 `--build-arg APP_VERSION` 写入版本号。`main.py` 读取该变量，写入 `/openapi.json` 的 `info.version`。本地手工构建镜像默认为 `dev`，直接运行源码时默认为 `2.5.0`。
 - **首次发版前置**：需在仓库 **Settings → Secrets and variables → Actions** 配置 `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN`（Docker Hub Access Token，权限 Read & Write），否则登录步骤失败。
 - **本地手工构建**：仍可用 `bash docker/build.sh` 交互式构建单个变体（已同步注入 `APP_VERSION`）；CI 无 GPU，GPU 镜像的运行验证需本地有卡环境。

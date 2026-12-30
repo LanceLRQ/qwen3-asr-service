@@ -235,6 +235,6 @@ git push origin v2.0.1
 | CPU | `docker/Dockerfile.cpu` | linux/amd64, linux/arm64 | `X.Y.Z-cpu` + `latest-cpu` |
 | vLLM | `docker/Dockerfile.vllm` | linux/amd64 | `X.Y.Z-vllm` + `latest-vllm` |
 
-- **Version injection**: the tag's version (with the `v` prefix stripped) is passed via `--build-arg APP_VERSION` into the image; `main.py` reads it through `os.environ.get("APP_VERSION")`, surfacing as `info.version` in FastAPI `/openapi.json`. Falls back to `dev` (local manual build) / `2.4.0` (running source directly) when unset.
+- CI strips the leading `v` from the Git tag and passes the version to the image with `--build-arg APP_VERSION`. `main.py` reads this value for `info.version` in `/openapi.json`. Local image builds default to `dev`. Running from source defaults to `2.5.0`.
 - **First-release prerequisite**: configure `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (a Docker Hub Access Token with Read & Write) under repo **Settings → Secrets and variables → Actions**, otherwise the login step fails.
 - **Local manual build**: `bash docker/build.sh` still builds a single variant interactively (now also injects `APP_VERSION`); CI has no GPU, so runtime verification of the GPU image requires a local machine with a card.
