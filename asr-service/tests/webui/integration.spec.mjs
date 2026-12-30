@@ -21,7 +21,7 @@ function pythonOptions(source) {
 
 async function openExamples(page, fixture) {
   expect(fixture.calls.some(p => /examples\.js|\/snippets\//.test(p))).toBe(false)
-  await page.locator(topic + ' > summary').click()
+  await page.getByRole('tab', { name: '接入示例' }).or(page.locator(topic + ' > summary:visible')).click()
   await expect(page.locator(codeField)).toBeVisible()
   return page.locator(codeField)
 }
@@ -113,7 +113,7 @@ test('历史无快照时仅有通用参数，可独立重试加载失败的示�
   await page.goto(url)
   await page.getByText('服务任务', { exact: true }).click()
   await page.locator('.task-row').click()
-  await page.locator(topic + ' > summary').click()
+  await page.getByRole('tab', { name: '接入示例' }).or(page.locator(topic + ' > summary:visible')).click()
   await page.getByText('加载失败，点击重试').click()
   await expect(page.locator(topic)).toContainText('通用示例')
   await expect(page.locator(codeField)).toHaveValue(/route=asr/)

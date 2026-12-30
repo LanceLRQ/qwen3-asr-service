@@ -86,7 +86,7 @@ test('同标签自动匹配甲、未命中、匹配乙，逐句保留身份且�
   ])
   await expect(page.locator('.reader .rename')).toHaveText(['甲', 'A', '乙'])
   expect((await download(page, '#download-finals')).split('\n').slice(1)).toEqual(['甲 · 句0', 'A · 句1', '乙 · 句2'])
-  await page.getByText('查看原始 JSON').click()
+  await page.getByRole('tab', { name: '原始 JSON' }).click()
   expect(JSON.parse(await page.locator('.json-pre').innerText()).finals).toEqual(lines)
 })
 
@@ -118,7 +118,7 @@ test('当前标签的身份变化撤销同意，只有显式登记回执能回�
   await close(page)
   await expect(page.locator('.reader .rename')).toHaveText(names)
   expect((await download(page, '#download-finals')).split('\n').slice(1)).toEqual(names.map((name, i) => name + ' · 句' + i))
-  await page.getByText('查看原始 JSON').click()
+  await page.getByRole('tab', { name: '原始 JSON' }).click()
   const raw = JSON.parse(await page.locator('.json-pre').innerText())
   expect(raw.finals.map(line => line.speaker_name)).toEqual([undefined, '甲', undefined, undefined, undefined])
   expect(raw.finals[1].speaker_id).toBe('first-id')

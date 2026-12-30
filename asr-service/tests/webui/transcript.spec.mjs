@@ -88,6 +88,109 @@ test('点句、词定位、搜索与播放进度一致', async ({ page, fixture 
   expect(await player.evaluate(node => node.currentTime)).toBe(4.686)
 })
 
+test('事件按首次重叠对齐，独立行不改变字幕编号、回听和导出', async ({ page, fixture }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const events = [
+    { label: '跨句', start_ms: 2400, end_ms: 6000, confidence: 0 },
+    { label: '片头', start_ms: 0, end_ms: 1001 },
+    { label: '句间', start_ms: 3000, end_ms: 4686 },
+    { label: '未知时间' },
+  ]
+  await visit(page, fixture, [{ ...example[0], start: 1.001 }, ...example.slice(1)], {
+    audio_events: events, scene_timeline: [{ label: 'music', start_ms: 8000, end_ms: 8500 }],
+  })
+  await expect(page.locator('.event-only .event-label')).toHaveText(['片头', '句间', '未知时间'])
+  await expect(page.locator('.event-row:disabled')).toHaveCount(1)
+  const first = page.locator('.reader-row:has([data-index="0"])')
+  await expect(first.locator('.event-label')).toHaveText('跨句')
+  await expect(first.locator('.event-conf')).toHaveText('0%')
+  await expect(page.locator('.event-row')).toHaveCount(5)
+  await first.locator('.event-row').click()
+  expect(await page.locator('.reader audio').evaluate(el => el.currentTime)).toBe(2.4)
+  await page.locator('#mode-subtitles').click()
+  const line = await first.locator('.line').boundingBox()
+  const cell = await first.locator('.events-cell').boundingBox()
+  expect(cell.x).toBeCloseTo(line.x + line.width, 0)
+  expect(cell.y).toBe(line.y)
+  await page.getByRole('button', { name: '下一句' }).click()
+  await expect(page.locator('.line[aria-current] .subtitle-index')).toHaveText('#2')
+  await expect(page.locator('.reader-row.current .event-row')).toHaveCount(0)
+  await page.getByRole('button', { name: '下一句' }).click()
+  await expect(page.locator('.reader-row.current .event-label')).toHaveText('音乐')
+  const srt = (await download(page, 'srt')).text
+  expect(srt).toContain('3\n00:00:08,000 --> 00:00:09,000')
+  expect(srt).not.toContain('跨句')
+  expect(JSON.parse((await download(page, 'json')).text).result.audio_events).toEqual(events)
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 })
+    const text = await first.locator('.line').boundingBox()
+    expect((await first.locator('.events-cell').boundingBox()).y).toBeGreaterThanOrEqual(text.y + text.height)
+    expect(await page.locator('.timeline').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
+  }
+})
+
+test('长稿穿插独立事件仍能搜索首尾，密集事件可按行展开', async ({ page, fixture }) => {
+  const segments = Array.from({ length: 1000 }, (_, i) => ({ start: i + 0.2, end: i + 0.8, text: '第 ' + i + ' 句' }))
+  const gaps = segments.map((_, i) => ({ label: '片间', start_ms: i * 1000, end_ms: i * 1000 + 100 }))
+  const last = Array.from({ length: 5 }, (_, i) => ({ label: '声' + i, start_ms: 999210 + i, end_ms: 999700 }))
+  await visit(page, fixture, segments, { audio_events: [...gaps, ...last] })
+  const search = page.locator('.reader input[type=search]')
+  await search.fill(segments.at(-1).text)
+  await search.press('Enter')
+  const current = page.locator('.reader-row.current')
+  await expect(current.locator('[data-index="999"]')).toBeInViewport()
+  await expect(current.locator('.event-row')).toHaveCount(3)
+  await current.locator('.more-events').click()
+  await expect(current.locator('.event-label')).toHaveText(last.map(item => item.label))
+  await current.locator('.more-events').click()
+  await expect(current.locator('.event-row')).toHaveCount(3)
+  await search.fill(segments[0].text)
+  await search.press('Enter')
+  await expect(current.locator('[data-index="0"]')).toBeInViewport()
+  expect(await page.locator('.reader-row').count()).toBeLessThan(50)
+})
+
+test('纯事件列表按窗口渲染，手机可在详情与事件间往返', async ({ page, fixture }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const events = Array.from({ length: 1000 }, (_, i) => ({ label: '声' + i, start_ms: i * 10, end_ms: i * 10 + 5 }))
+  await visit(page, fixture, [], { audio_events: events })
+  await expect(page.locator('.reader .line')).toHaveCount(0)
+  await page.locator('.timeline').evaluate(el => { el.scrollTop = el.scrollHeight })
+  await expect(page.locator('.event-label').last()).toHaveText('声999')
+  expect(await page.locator('.event-row').count()).toBeLessThan(50)
+  await page.getByRole('button', { name: '详情与导出' }).click()
+  await expect(page.locator('[data-export=txt]')).toBeInViewport()
+  await page.getByRole('button', { name: '返回事件' }).click()
+  await expect(page.locator('.events-title')).toBeInViewport()
+})
+
+test('稿件工具桌面支持键盘切换，手机纵向展开，示例和 JSON 按需显示', async ({ page, fixture }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await visit(page, fixture, example)
+  const tabs = page.locator('.inspector-tabs [role=tab]')
+  const json = page.locator('.inspector .json-pre')
+  await expect(tabs).toHaveText(['识别详情', '接入示例', '原始 JSON'])
+  await expect(page.locator('.coverage')).toBeVisible()
+  await expect(json).toHaveCount(0)
+  expect(fixture.calls.some(path => path.endsWith('/examples.js'))).toBe(false)
+  await tabs.first().press('End')
+  await expect(tabs.last()).toBeFocused()
+  await expect(json).toContainText('B 回答。')
+  await tabs.last().press('ArrowLeft')
+  await expect(page.locator('#request-code')).toBeVisible()
+  await expect(json).toHaveCount(0)
+  await tabs.nth(1).press('Home')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(tabs).toHaveCount(0)
+  await expect(page.locator('.reader-tools details[open]')).toHaveCount(0)
+  await page.locator('#panel-raw summary').click()
+  await expect(json).toBeVisible()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await expect(tabs.first()).toHaveAttribute('aria-selected', 'true')
+  await expect(json).toHaveCount(0)
+  expect(fixture.calls.filter(path => path === '/v2/asr')).toHaveLength(1)
+})
+
 test('改字和本稿改名可独立撤销，导出不改原稿', async ({ page, fixture }) => {
   await visit(page, fixture, example)
   await page.locator('[data-index="1"] .line-text').press('F2')

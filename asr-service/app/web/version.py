@@ -1,4 +1,4 @@
 """网页版本独立于 ASR 服务。资源摘要由 tests/webui 的 npm run stamp 更新。"""
 
 WEB_UI_VERSION = "1.0.0-rc.1"
-ASSET_VERSION = "c8156d9a245a3c07"
+ASSET_VERSION = "557c1c5400956339"

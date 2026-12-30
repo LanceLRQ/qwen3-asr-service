@@ -47,6 +47,40 @@ export function normalizeTranscript(raw, source = 'file', enrollments) {
   }
 }
 
+// 事件和可定位句子都已按开始时间排序。区间左闭右开，跨句事件仅在首次重叠处出现。
+// 句间、片头、片尾保留独立行，未标时间的事件放到末尾，不改变原稿段号或导出顺序。
+export function alignEvents(rows, timedRows, events) {
+  // 事件时间是整数毫秒。消除秒转毫秒的浮点尾差，保留原稿时间供回听与导出。
+  const groups = rows.map(row => ({ index: row.index, events: [] }))
+  const before = new Map()
+  let cursor = 0
+  for (const event of events) {
+    const start = event.start
+    const valid = start != null && start >= 0
+    if (valid) {
+      while (cursor < timedRows.length && Math.round(timedRows[cursor].end) <= start) cursor++
+    }
+    const next = valid && timedRows[cursor]
+    const from = next && Math.round(next.start)
+    if (next && (from <= start || (event.end != null && from < event.end))) {
+      groups[next.index].events.push(event)
+    } else {
+      const at = next ? next.index : rows.length
+      if (!before.has(at)) before.set(at, [])
+      before.get(at).push(event)
+    }
+  }
+  const slots = [], positions = []
+  for (let i = 0; i <= rows.length; i++) {
+    for (const event of before.get(i) || []) slots.push({ events: [event] })
+    if (i < rows.length) {
+      positions.push(slots.length)
+      slots.push(groups[i])
+    }
+  }
+  return { slots, positions }
+}
+
 // 草稿跟随本页的具体任务。以段号改字、以本稿标签改名，绝不替换正文中的同名字符串。
 export function documentFor(job) {
   if (job.document) return job.document

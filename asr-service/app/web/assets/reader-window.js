@@ -1,12 +1,12 @@
 const { ref, computed, shallowRef, triggerRef, nextTick, onBeforeUnmount, watch } = Vue
 
 // 只测量已经挂载的行。换行、改字、展开词时间后，以实际高度修正滚动位置。
-export function useReaderWindow(rows) {
+export function useReaderWindow(slots) {
   const viewport = ref(null)
   const top = ref(0)
   const height = ref(0)
-  // 稿件的行数和顺序固定。用树状数组累计实测高度与预估值的差，单行换行不用重建整张偏移表。
-  const count = rows.value.length
+  // 显示行包含独立事件，与原稿段号分开计数。用树状数组累计实测高度与预估值的差，单行换行不用重建整张偏移表。
+  const count = slots.length
   const estimate = 64
   const sizes = new Uint32Array(count)
   const delta = shallowRef(new Float64Array(count + 1))
@@ -29,7 +29,7 @@ export function useReaderWindow(rows) {
     const start = Math.max(0, indexAt(top.value) - 4)
     const end = Math.min(count, indexAt(top.value + height.value) + 5)
     return {
-      rows: rows.value.slice(start, end),
+      start, rows: slots.slice(start, end),
       style: { paddingTop: offset(start) + 'px', paddingBottom: offset(count) - offset(end) + 'px' },
     }
   })
@@ -41,7 +41,7 @@ export function useReaderWindow(rows) {
         height.value = target.clientHeight
         continue
       }
-      const index = Number(target.dataset.index)
+      const index = Number(target.dataset.slot)
       const measured = target.offsetHeight
       if (!target.isConnected || !measured || measured === sizes[index]) continue
       const diff = measured - (sizes[index] || estimate)
@@ -77,7 +77,7 @@ export function useReaderWindow(rows) {
   onBeforeUnmount(() => observer.disconnect())
   async function reveal(index, focus = false, scrollPage = false) {
     const el = viewport.value
-    if (!el || index < 0 || index >= rows.value.length) return
+    if (!el || index < 0 || index >= count) return
     const start = offset(index)
     if (start < el.scrollTop || offset(index + 1) > el.scrollTop + el.clientHeight) {
       top.value = Math.max(0, start - el.clientHeight / 3)
@@ -86,7 +86,7 @@ export function useReaderWindow(rows) {
     // 显式定位时，内层滚动到末段仍可能落在浏览器可视区之外。播放跟随只滚动内层。
     if (scrollPage) {
       await nextTick()
-      const target = el.querySelector('[data-index="' + index + '"] .line-text')
+      const target = el.querySelector('[data-slot="' + index + '"] .line-text')
       target?.scrollIntoView({ block: 'nearest' })
       if (focus) target?.focus({ preventScroll: true })
     }

@@ -1,6 +1,6 @@
 // 重试入口时也更换依赖的 URL，绕开浏览器缓存的模块加载失败。
 const retry = new URL(import.meta.url).search
-const [{ documentFor, timed }, { useReaderWindow }] = await Promise.all([
+const [{ documentFor, timed, alignEvents }, { useReaderWindow }] = await Promise.all([
   import('./manuscript.js' + retry), import('./reader-window.js' + retry),
 ])
 
@@ -23,24 +23,50 @@ export default {
   setup(props, { emit }) {
     const doc = documentFor(props.job)
     const rows = computed(() => doc.read(true))
-    const { viewport, windowed, top, reveal, measure } = useReaderWindow(rows)
+    const timedRows = doc.rows.filter(timed).sort((a, b) => a.start - b.start)
+    const { slots, positions } = alignEvents(doc.rows, timedRows, doc.events)
+    const { viewport, windowed, top, reveal, measure } = useReaderWindow(slots)
+    const limits = reactive(new Map())
+    const visible = computed(() => windowed.value.rows.map(({ index, events }, i) => {
+      const limit = limits.get(index) || 3
+      return {
+        slot: windowed.value.start + i, row: rows.value[index], events: events.slice(0, limit),
+        remaining: Math.max(0, events.length - limit), expanded: limit > 3,
+      }
+    }))
+    const paired = doc.rows.length > 0 && doc.events.length > 0
     const view = ref(props.job.purpose === 'subtitles' ? 'subtitles' : 'segments')
     const modes = computed(() => [
       ['segments', tr('分段稿', 'Segments')], ['text', tr('全文', 'Text')], ['subtitles', tr('字幕', 'Subtitles')],
     ])
     function moveTab(event) {
       const tabs = event.currentTarget.children
-      const index = modes.value.findIndex(([id]) => id === view.value)
+      const index = Array.from(tabs).indexOf(event.target)
       const target = {
         ArrowLeft: (index + tabs.length - 1) % tabs.length, ArrowRight: (index + 1) % tabs.length,
         Home: 0, End: tabs.length - 1,
       }[event.key]
       if (target == null) return
       event.preventDefault()
-      view.value = modes.value[target][0]
+      tabs[target].click()
       tabs[target].focus()
     }
+    const media = window.matchMedia('(min-width: 801px)')
+    const desktop = ref(media.matches)
+    const activePanel = ref('info')
+    const hasExamples = !props.job.preview && (doc.source === 'live' || props.job.status === 'completed')
+    const panels = computed(() => [
+      ['info', tr('识别详情', 'Details')],
+      ...(hasExamples ? [['examples', tr('接入示例', 'API examples')]] : []),
+      ['raw', tr('原始 JSON', 'Raw JSON')],
+    ])
     const rawOpen = ref(false)
+    function changeLayout() {
+      desktop.value = media.matches
+      rawOpen.value = false
+    }
+    media.addEventListener('change', changeLayout)
+    onBeforeUnmount(() => media.removeEventListener('change', changeLayout))
     const rawText = computed(() => rawOpen.value ? JSON.stringify(doc.raw, null, 2) : '')
     const changed = computed(() => !!(doc.edits.size || doc.aliases.size))
     const dirty = computed(() => changed.value && doc.state.version !== doc.state.saved)
@@ -101,7 +127,6 @@ export default {
       if (cursor < row.text.length) parts.push({ text: row.text.slice(cursor) })
       return parts
     })
-    const timedRows = doc.rows.filter(timed).sort((a, b) => a.start - b.start)
     // 一人一轨，按真实发言间隔绘制。超出五人汇入第六轨，节点数不随句数增长。
     const playbackMs = ref(0)
     const paths = new Map()
@@ -132,7 +157,7 @@ export default {
       const row = rows.value[index]
       if (!row) return
       selected.value = index
-      reveal(index, focus, play || focus)
+      reveal(positions[index], focus, play || focus)
       if (play && timed(row)) seek(row.start)
     }
     function search(back = false) {
@@ -164,7 +189,7 @@ export default {
       if (props.src) following.value = false
     }
     // 模式切换会同时改变整个可见窗口的行高，按渲染后的实际位置重新定位。
-    watch(view, () => nextTick(() => reveal(selected.value, false, true)))
+    watch(view, () => nextTick(() => reveal(positions[selected.value], false, true)))
     watch(() => props.src, () => {
       playbackError.value = false
       paused.value = true
@@ -288,12 +313,11 @@ export default {
       }
     }
     watch(() => doc.state.version, () => { issues.value = []; info.value = copying.value = '' })
-    const eventLimit = ref(50)
     return { tr, fmtBytes, timed, clock, stamp, hover, paused, volume, muted, wordRuns, voices, speakerLimit, jump, foundIndices, sceneLabel, sceneDetails, spkIdx, doc, rows, view, modes, moveTab, rawOpen, rawText,
-      changed, dirty, viewport, windowed, top, measure, selected, following, playing, player, hasTime, time,
+      desktop, activePanel, panels, paired, visible, limits, changed, dirty, viewport, windowed, top, measure, selected, following, playing, player, hasTime, time,
       playbackMs, tracks, scrub, speed, playbackError, query, matches, select, search, seek, updateTime, follow, manualScroll,
       audioPicker, linkDialog, candidate, duration, durationUnknown, minimumDuration, mismatch, discardCandidate, propose, link,
-      editor, edit, openEditor, saveEdit, reset, notices, variant, issues, gapPage, issuePage, info, exporting, copying, deliver, eventLimit }
+      editor, edit, openEditor, saveEdit, reset, notices, variant, issues, gapPage, issuePage, info, exporting, copying, deliver }
   },
   template: `
     <div class="reader stack">
@@ -357,8 +381,8 @@ export default {
 
       <div class="review-body">
         <div class="reading-pane" ref="reading" tabindex="-1">
-          <template v-if="rows.length">
-            <div class="reader-nav spread">
+          <div v-if="rows.length || doc.events.length" class="reader-nav spread">
+            <template v-if="rows.length">
               <div class="actions" role="tablist" :aria-label="tr('阅读方式', 'Reading mode')" @keydown="moveTab">
                 <button class="btn" v-for="[id, title] in modes" :key="id" :id="'mode-' + id" role="tab"
                   :aria-selected="id === view" :tabindex="id === view ? 0 : -1" aria-controls="reader-text" @click="view = id">{{ title }}</button>
@@ -380,27 +404,37 @@ export default {
                   <button class="iconbtn" :disabled="!matches.length" :aria-label="tr('下一个', 'Next')" @click="search()"><a-icon name="arrow"></a-icon></button>
                 </template>
               </div>
-              <button class="btn quiet details-link" @click="$refs.inspector.scrollIntoView({ block: 'start' }); $refs.inspector.focus({ preventScroll: true })">
-                {{ tr('详情与导出', 'Details & export') }}<a-icon name="chev"></a-icon></button>
-            </div>
-            <div ref="viewport" class="timeline" :class="'mode-' + view" id="reader-text" role="tabpanel" :aria-labelledby="'mode-' + view" tabindex="0"
-              @scroll="top = $event.target.scrollTop" @wheel.passive="manualScroll" @touchmove.passive="manualScroll"
-              @pointerdown.self="manualScroll" @keydown.page-up="manualScroll" @keydown.page-down="manualScroll">
-              <div :style="windowed.style">
-                <article v-for="row in windowed.rows" :ref="el => measure(el, row.index)" :key="row.index"
-                  :data-index="row.index" :aria-current="selected === row.index ? 'true' : null" class="line"
+            </template>
+            <h3 v-else class="events-title">{{ tr('事件和场景', 'Events and scenes') }} · {{ doc.events.length }}</h3>
+            <button class="btn quiet details-link" @click="$refs.inspector.scrollIntoView({ block: 'start' }); $refs.inspector.focus({ preventScroll: true })">
+              {{ tr('详情与导出', 'Details & export') }}<a-icon name="chev"></a-icon></button>
+          </div>
+          <div v-if="paired" class="reader-columns" aria-hidden="true">
+            <span>{{ view === 'text' ? tr('全文', 'Text') : tr('时间', 'Time') }}</span>
+            <span v-if="view !== 'text'">{{ view === 'subtitles' ? tr('字幕', 'Subtitles') : tr('转写内容', 'Transcript') }}</span>
+            <span>{{ tr('事件和场景', 'Events and scenes') }} · {{ doc.events.length }}</span>
+          </div>
+          <div v-if="rows.length || doc.events.length" ref="viewport" class="timeline" :class="['mode-' + view, { paired }]"
+            id="reader-text" :role="rows.length ? 'tabpanel' : 'region'" :aria-labelledby="rows.length ? 'mode-' + view : null"
+            :aria-label="rows.length ? null : tr('事件和场景', 'Events and scenes')" tabindex="0"
+            @scroll="top = $event.target.scrollTop" @wheel.passive="manualScroll" @touchmove.passive="manualScroll"
+            @pointerdown.self="manualScroll" @keydown.page-up="manualScroll" @keydown.page-down="manualScroll">
+            <div :style="windowed.style">
+              <div v-for="{ slot, row, events, remaining, expanded } in visible" :key="slot" :ref="el => measure(el, slot)" :data-slot="slot"
+                class="reader-row" :class="{ current: row?.index === selected, 'event-only': !row }">
+                <article v-if="row" :data-index="row.index" :aria-current="selected === row.index ? 'true' : null" class="line"
                   :class="{ playing: playing === row.index, gap: row.failed, found: query && foundIndices.has(row.index) }">
                   <div v-if="view !== 'text' || row.failed" class="line-clock">
-                    <span v-if="view === 'subtitles'">{{ row.index + 1 }} · </span>{{ stamp(row.start) }}
+                    <span v-if="view === 'subtitles'" class="subtitle-index">#{{ row.index + 1 }}</span>{{ stamp(row.start) }}
                     <span v-if="view === 'subtitles' || row.failed"> → {{ stamp(row.end) }}</span>
                   </div>
                   <div class="line-body">
-                    <div v-if="row.label || (row.scene && row.scene !== 'speech') || row.changed || row.warnings.length" class="line-meta actions">
+                    <div v-if="row.label || (!paired && row.scene && row.scene !== 'speech') || row.changed || row.warnings.length" class="line-meta actions">
                       <button v-if="row.speaker && !row.failed" class="rename" :class="'spk-' + spkIdx(row.speaker)"
                         :title="tr('本稿改名', 'Rename here')" :aria-label="tr('本稿改名', 'Rename here') + ' ' + row.label"
                         @click="openEditor(row, 'alias')">{{ row.label }}</button>
                       <span v-else-if="row.label" class="note">{{ row.label }}</span>
-                      <span v-if="row.scene && row.scene !== 'speech'" class="note" :title="sceneDetails(row.scores)">{{ sceneLabel(row.scene) }}</span>
+                      <span v-if="!paired && row.scene && row.scene !== 'speech'" class="note" :title="sceneDetails(row.scores)">{{ sceneLabel(row.scene) }}</span>
                       <span v-if="row.changed" class="note">{{ tr('已校对 · 按句定位', 'Edited · segment timing') }}</span>
                       <span v-if="row.warnings.length" class="note">{{ tr('本句有附加结果缺失', 'Missing auxiliary data') }}</span>
                     </div>
@@ -427,31 +461,37 @@ export default {
                   <button v-if="!row.failed" class="iconbtn edit-line" :aria-label="tr('编辑第 ', 'Edit segment ') + (row.index + 1)"
                     :title="tr('编辑句子', 'Edit sentence') + ' (F2)'" @click="openEditor(row, 'text')"><a-icon name="edit"></a-icon></button>
                 </article>
+                <div v-else-if="paired" class="event-gap">
+                  <span>{{ events[0].start == null ? '—' : stamp(events[0].start) }}</span>
+                  <span>{{ tr('无对应字幕', 'No transcript') }}</span>
+                </div>
+                <div v-if="events.length || (paired && row?.scene && row.scene !== 'speech')" class="events-cell"
+                  :aria-label="tr('事件和场景', 'Events and scenes')" role="group">
+                  <span v-if="paired && row?.scene && row.scene !== 'speech'" class="scene-badge" :title="sceneDetails(row.scores)">{{ sceneLabel(row.scene) }}</span>
+                  <button v-for="(event, i) in events" :key="i" class="event-row"
+                    :disabled="!src || event.start == null || event.start < 0" @click="seek(event.start)">
+                    <span class="event-label">{{ sceneLabel(event.label) }}</span>
+                    <span v-if="event.confidence != null" class="event-conf">{{ Math.round(event.confidence * 100) }}%</span>
+                    <span class="event-span">{{ event.start == null ? '—' : stamp(event.start) }}<template v-if="event.end != null"> – {{ stamp(event.end) }}</template></span>
+                    <span v-if="event.scores" class="event-scores">{{ sceneDetails(event.scores) }}</span>
+                  </button>
+                  <button v-if="remaining || expanded" class="more-events" @click="limits.set(row.index, remaining ? events.length + 20 : 3)">
+                    {{ remaining ? tr('显示更多', 'Show more') + ' · ' + remaining : tr('收起', 'Collapse') }}
+                  </button>
+                </div>
               </div>
             </div>
-          </template>
-          <p v-else-if="!doc.events.length" class="note" role="status">
+          </div>
+          <p v-else class="note" role="status">
             {{ doc.source === 'events' ? tr('未检测到声音事件。', 'No sound events detected.') :
               doc.partial ? tr('没有收到可交付的片段。', 'No final segments received.') :
               tr('没有检测到可转写的语音。可试听或更换文件。', 'No speech detected. Listen or choose another file.') }}</p>
-
-          <section v-if="doc.events.length" class="stack">
-            <h3>{{ tr('事件和场景', 'Events and scenes') }}</h3>
-            <button v-for="(event, i) in doc.events.slice(0, eventLimit)" :key="i" class="event-row"
-              :aria-disabled="!src || event.start == null" @click="seek(event.start)">
-              <span class="event-span">{{ stamp(event.start) }}<template v-if="event.end != null"> – {{ stamp(event.end) }}</template></span>
-              <span>{{ sceneLabel(event.label) }}</span>
-              <span v-if="event.confidence != null" class="note">{{ Math.round(event.confidence * 100) }}%</span>
-              <span v-if="event.scores" class="note">{{ sceneDetails(event.scores) }}</span>
-            </button>
-            <button v-if="eventLimit < doc.events.length" class="btn" @click="eventLimit += 50">{{ tr('显示更多', 'Show more') }}</button>
-          </section>
         </div>
         <aside class="inspector" ref="inspector" tabindex="-1" :aria-label="tr('稿件详情', 'Transcript details')">
           <div class="spread">
             <h2>{{ tr('稿件详情', 'Transcript details') }}</h2>
-            <button v-if="rows.length" class="btn quiet details-link" @click="$refs.reading.scrollIntoView({ block: 'start' }); $refs.reading.focus({ preventScroll: true })">
-              <a-icon name="back"></a-icon>{{ tr('返回正文', 'Back to text') }}</button>
+            <button v-if="rows.length || doc.events.length" class="btn quiet details-link" @click="$refs.reading.scrollIntoView({ block: 'start' }); $refs.reading.focus({ preventScroll: true })">
+              <a-icon name="back"></a-icon>{{ rows.length ? tr('返回正文', 'Back to text') : tr('返回事件', 'Back to events') }}</button>
           </div>
           <div class="summary-meta">
             <span v-if="rows.length">{{ rows.length }} {{ tr('段', 'segments') }}</span>
@@ -468,6 +508,33 @@ export default {
               <button class="btn" v-for="gap in doc.gaps.slice(gapPage * 8, gapPage * 8 + 8)" :key="gap.index" @click="select(gap.index, true)">
                 #{{ gap.index + 1 }} · {{ stamp(gap.start) }}</button>
               <button v-if="(gapPage + 1) * 8 < doc.gaps.length" class="btn" @click="gapPage++">{{ tr('下一页', 'Next') }}</button>
+            </div>
+          </div>
+          <div class="reader-tools" :key="desktop">
+            <div v-if="desktop" class="inspector-tabs" role="tablist" :aria-label="tr('稿件工具', 'Transcript tools')" @keydown="moveTab">
+              <button v-for="[id, label] in panels" :key="id" role="tab" :id="'tab-' + id" :aria-controls="'panel-' + id"
+                :aria-selected="activePanel === id" :tabindex="activePanel === id ? 0 : -1" @click="activePanel = id">{{ label }}</button>
+            </div>
+            <div v-for="[id] in panels" :key="id" :id="'panel-' + id" :hidden="desktop && activePanel !== id"
+              :role="desktop ? 'tabpanel' : null" :aria-labelledby="desktop ? 'tab-' + id : null">
+              <tool-panel v-if="id === 'examples'" kind="examples" :open="desktop && activePanel === id"
+                :source="doc.source" :options="job.options"></tool-panel>
+              <details v-else-if="id === 'info'" :open="desktop && activePanel === id">
+                <summary>{{ tr('识别详情', 'Recognition details') }}</summary>
+                <dl class="coverage">
+                  <template v-if="doc.rows.length">
+                    <dt>{{ tr('原稿词时间覆盖', 'Original word timings') }}</dt><dd>{{ doc.coverage.words }} / {{ doc.coverage.total }}</dd>
+                    <dt>{{ tr('说话人标签', 'Speaker labels') }}</dt><dd>{{ doc.coverage.speakers }} / {{ doc.coverage.total }}</dd>
+                  </template>
+                  <template v-if="doc.events.length || !rows.length"><dt>{{ tr('事件和场景', 'Events and scenes') }}</dt><dd>{{ doc.events.length }}</dd></template>
+                  <template v-if="doc.duration != null"><dt>{{ tr('音频时长', 'Audio duration') }}</dt><dd>{{ doc.duration }} s</dd></template>
+                </dl>
+                <p v-if="doc.warnings.length" class="note">{{ doc.warnings.join(' · ') }}</p>
+              </details>
+              <details v-else :open="desktop && activePanel === id" @toggle="rawOpen = $event.target.open">
+                <summary>{{ tr('查看原始 JSON', 'View raw JSON') }}</summary>
+                <pre v-if="rawOpen" class="json-pre">{{ rawText }}</pre>
+              </details>
             </div>
           </div>
           <section v-if="voices.length" class="voice-summary">
@@ -518,19 +585,6 @@ export default {
             <span v-if="job.playbackFile" class="note">{{ job.playbackFile.name }}</span>
             <slot></slot>
           </div>
-          <tool-panel v-if="!job.preview && (doc.source === 'live' || job.status === 'completed')" kind="examples"
-            :source="doc.source" :options="job.options"></tool-panel>
-          <details v-if="doc.rows.length">
-            <summary>{{ tr('识别详情', 'Recognition details') }}</summary>
-            <p class="note">{{ tr('原稿词时间覆盖', 'Original word timings') }} {{ doc.coverage.words }}/{{ doc.coverage.total }}
-              · {{ tr('说话人标签', 'Speaker labels') }} {{ doc.coverage.speakers }}/{{ doc.coverage.total }}</p>
-            <p v-if="doc.warnings.length" class="note">{{ doc.warnings.join(' · ') }}</p>
-            <p v-if="doc.duration != null" class="note">{{ doc.duration }} s</p>
-          </details>
-          <details @toggle="rawOpen = $event.target.open">
-            <summary>{{ tr('查看原始 JSON', 'View raw JSON') }}</summary>
-            <pre v-if="rawOpen" class="json-pre">{{ rawText }}</pre>
-          </details>
         </aside>
       </div>
       <dialog class="sheet" ref="editor" aria-labelledby="edit-label">
