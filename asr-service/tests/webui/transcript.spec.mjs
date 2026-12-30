@@ -201,18 +201,21 @@ test('全文里说话人和正文首行并排，窄屏换行不挤出编辑区',
   for (const width of [1440, 390, 320]) {
     await page.setViewportSize({ width, height: 844 })
     await expect(page.locator('.mode-text .rename')).toHaveText(['A', '项目讨论主持人'])
-    const rows = await page.locator('.mode-text .line:has(.rename)').evaluateAll(lines => lines.map(line => {
+    // 视口变化后，字体和虚拟列表的列宽可能晚于文字更新。
+    await page.evaluate(() => document.fonts.ready)
+    const rows = page.locator('.mode-text .line:has(.rename)')
+    await expect.poll(() => rows.evaluateAll(lines => lines.map(line => {
       const speaker = line.querySelector('.rename').getBoundingClientRect()
       const range = document.createRange()
       range.selectNodeContents(line.querySelector('.line-text'))
       const rects = [...range.getClientRects()]
+      if (!rects.length) return null
       return {
         inline: speaker.right <= rects[0].left && speaker.top < rects[0].bottom && speaker.bottom > rects[0].top,
         aligned: rects.every(rect => Math.abs(rect.left - rects[0].left) < 1),
         wrapped: rects.length > 1, overflow: line.scrollWidth > line.clientWidth,
       }
-    }))
-    expect(rows).toEqual([false, true].map(wrapped => ({ inline: true, aligned: true, wrapped, overflow: false })))
+    }))).toEqual([false, true].map(wrapped => ({ inline: true, aligned: true, wrapped, overflow: false })))
   }
   await page.locator('.mode-text .rename').first().click()
   await expect(page.locator('#alias-edit')).toHaveValue('A')
