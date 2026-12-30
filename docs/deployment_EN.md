@@ -2,6 +2,18 @@
 
 [中文](deployment.md) | **English**
 
+For the shortest path, [run a bundled CPU container](../README.md#install-the-bundled-service) or hand the [Agent Skill](../skills/qwen3-asr-service/SKILL.md) to your agent. For an existing server, [deploy only the UI](webui_EN.md#standalone-ui) or use the [HTTP API](api/v2_EN.md).
+
+## Three operation modes
+
+| `--serve-mode` | Recognition | Live text | File word timings |
+| --- | --- | --- | --- |
+| `standard` | Local CUDA or OpenVINO on CPU | Whole utterances with `--enable-stream` | CUDA with alignment. Local CPU returns sentence times |
+| `vllm` | Local CUDA, dedicated image | Incremental by default | Optional vLLM aligner |
+| `remote` | HTTP model service, local segmentation | Whole utterances with `--enable-stream`. Add a streaming upstream for partials | Upstream word times or gateway alignment |
+
+Choose a mode before choosing a web layout. All three can run with the UI or with `--no-web`. Consult [the architecture diagrams](architecture_EN.md) and [feature matrix](api/v2/basics_EN.md#choosing-capabilities-by-mode). Model changes take effect on startup. Request options use what the service has loaded.
+
 ## Table of Contents
 
 - [System Requirements](#system-requirements)
@@ -20,10 +32,7 @@
 
 ## System Requirements
 
-- Python 3.10+
-- ffmpeg (required)
-- NVIDIA GPU + CUDA 12.1+ (required for GPU mode)
-- OpenVINO >= 2024.0 (required for CPU mode, auto-installed via pip)
+Docker builds include their own Python and FFmpeg dependencies. A standalone web host needs neither inference packages nor FFmpeg. For a source install, the Linux setup script checks for Python 3.12 and the macOS script checks for 3.10 or Homebrew 3.12. Install FFmpeg on the recognition host. CUDA deployments need a compatible NVIDIA GPU and driver. GPU containers also need NVIDIA container support.
 
 ```bash
 # Install ffmpeg (Ubuntu/Debian)
@@ -35,18 +44,7 @@ nvidia-smi
 
 ### GPU Mode PyTorch Version Requirements
 
-| CUDA Version | PyTorch Version |
-|-------------|----------------|
-| CUDA 12.4 | `torch==2.6.0+cu124` |
-| CUDA 12.1 | `torch==2.5.1+cu121` |
-
-Installation example (CUDA 12.4):
-
-```bash
-pip install torch==2.6.0+cu124 torchaudio==2.6.0+cu124 --index-url https://download.pytorch.org/whl/cu124
-```
-
-> Note: `qwen-asr` requires PyTorch 2.6+ or 2.5.1+cu121, and `funasr==1.3.1` to work properly.
+For standard mode, follow [requirements-api.txt](../asr-service/requirements-api.txt). It pins torch and torchaudio to 2.6.0 and torchvision to 0.21.0. Check the selected interpreter and installed versions with `python -m pip check`. Use a separate vLLM environment with its own dependency set.
 
 ## Linux Deployment
 
@@ -60,7 +58,7 @@ bash setup.sh
 ### 2. Start the Service
 
 ```bash
-# Default mode (auto-detects VRAM to select a model; first startup generates config.yaml and downloads models)
+# Default mode (first startup creates config.yaml from the template, which selects 0.6b)
 bash start.sh
 
 # GPU full-featured mode (1.7B model + alignment)
@@ -112,60 +110,122 @@ Windows can use the Python Embeddable Package for standalone portable deployment
 
 ## Enable API Authentication
 
-After setting an API key, all endpoints (except `/health` and `/capabilities`) require a Bearer Token:
+When an API key is configured, send a Bearer token on protected requests such as task submission, history and policy. `GET /v2/health` and `GET /v2/capabilities` are public. The voiceprint library requires a configured key. For [WebSocket authentication](api/v2/transcription_EN.md#authentication) follow the selected protocol.
+
+Use an existing secret in `ASR_API_KEY`. The order from highest priority to lowest is CLI, YAML, supported environment variables, then defaults. The new template inherits the key from the environment. In older files, remove or comment out `api_key: ""` to avoid disabling authentication. Docker needs `-e ASR_API_KEY` before the image name. The GPU and vLLM Compose examples require enabling environment forwarding explicitly.
+
+After setup, request `/v2/policy` without a key and expect 401, then repeat with the header below and expect 200. An anonymous 200 means the route is public. Check `task_history.policy` on older servers first.
 
 ```bash
-# Set via startup parameter
-bash start.sh --api-key sk-your-key-here
-
-# Or set via environment variable
-export ASR_API_KEY=sk-your-key-here
-bash start.sh
-
-# Or set the api_key key in config.yaml (never commit that file)
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8765/v2/policy
+curl -fsS -H "Authorization: Bearer $ASR_API_KEY" http://127.0.0.1:8765/v2/policy
 ```
 
-Client usage: see [API reference · Authentication](api/v2/basics_EN.md#authentication).
-
 ## Docker Deployment
+
+Run these commands from the repository root. Choose a [published image](https://hub.docker.com/r/lancelrq/qwen3-asr-service/tags) with the required endpoints and pin the version or digest. To build locally, choose the corresponding command below.
+
+| Target | Release tag | Source build |
+| --- | --- | --- |
+| Standard NVIDIA GPU, amd64 | `latest` or `X.Y.Z` | `docker build -f docker/Dockerfile -t qwen-asr:gpu .` |
+| Standard CPU or remote gateway, amd64 and arm64 | `latest-cpu` or `X.Y.Z-cpu` | `docker build -f docker/Dockerfile.cpu -t qwen-asr:cpu .` |
+| Local vLLM, NVIDIA GPU, amd64 | `latest-vllm` or `X.Y.Z-vllm` | `docker build -f docker/Dockerfile.vllm -t qwen-asr:vllm .` |
+| CPU API without web files | Build locally | `docker build -f docker/Dockerfile.cpu --target api -t qwen-asr:api .` |
+| Standalone web host | Build locally | `docker build -f docker/Dockerfile.web -t qwen-asr:web .` |
 
 ### Using Pre-built Images
 
 ```bash
-# Pull the image
-docker pull lancelrq/qwen3-asr-service:latest
-
-# Start the container (GPU mode)
-docker run -d --gpus all \
-  -p 8765:8765 \
-  -v ./asr-service/models:/app/models \
-  -v ./asr-service/logs:/app/logs \
-  -v ./asr-service/data:/app/data \
-  --name qwen3-asr-service \
+docker run -d --gpus all --name qwen-asr -p 127.0.0.1:8765:8765 \
+  -v qwen-models:/app/models -v qwen-data:/app/data \
   lancelrq/qwen3-asr-service:latest \
-  --model-size 0.6b --device auto --web
+  --no-config --model-size 0.6b --web --enable-stream --enable-task-store
 ```
 
-`/app/data` holds the task-persistence DB `tasks.db` and voiceprint DB `speakers.db`; mount it to keep them across container re-creation (compose mounts it by default). CPU / ARM64 images (`latest-cpu` / `latest-arm64`) and more volume details: see the [Docker Hub page](https://hub.docker.com/r/lancelrq/qwen3-asr-service).
+For a local build substitute `qwen-asr:gpu` for the image name. For a CPU host, omit `--gpus all` and use `qwen-asr:cpu` or `lancelrq/qwen3-asr-service:latest-cpu`. Both CPU architectures use the same tag. `/app/models` keeps weights and `/app/data` keeps task and voiceprint databases across container replacement. Mount `/app/logs` for file logs. Named volumes do not back up your data. See the [UI-only and API-only recipes](webui_EN.md#deployment).
 
 ### Using docker-compose
 
-```bash
-# Start directly (using default configuration in docker/docker-compose.yml)
-docker compose -f docker/docker-compose.yml up -d
+The supplied files mount `asr-service/config.yaml`. Prepare it as a **regular file** before the first start. If an earlier bind created a directory there, inspect and resolve it before retrying. Review the configuration and choose only one variant. This CPU example preserves an existing file and binds the published port to loopback.
 
-# Stop
-docker compose -f docker/docker-compose.yml down
+```bash
+[ -e asr-service/config.yaml ] || cp -n asr-service/config.example.yaml asr-service/config.yaml
+export ASR_CPU_BIND=127.0.0.1:8765
+docker compose -f docker/docker-compose.cpu.yml config --quiet
+docker compose -f docker/docker-compose.cpu.yml up -d
 ```
 
-Startup parameters, API keys, port mappings, etc. can be configured in `docker/docker-compose.yml`. See comments in the file. The CPU variant lives in `docker/docker-compose.cpu.yml`.
+For a locally built CPU image, export `ASR_CPU_IMAGE=qwen-asr:cpu` before `up`. The GPU file `docker/docker-compose.yml` publishes port 8765 and `docker/docker-compose.vllm.yml` publishes 8766 on all interfaces. Limit exposure and set authentication before starting. If running multiple instances, isolate their writable data directories and ports. To stop this CPU project, run `docker compose -f docker/docker-compose.cpu.yml down`.
+
+### CPU gateway with an independent file transcription server
+
+![The gateway handles file segmentation and calls a separate recognizer](images/gateway-en.svg)
+
+Build from a clean checkout at the repository root. Start a server exposing `GET /v1/models` and `POST /v1/audio/transcriptions` with alias `qwen3-asr`. This example assumes an upstream listening on a host address reachable from the container, pre-staged FSMN weights and exported gateway and upstream keys (`ASR_API_KEY` and `ASR_REMOTE_API_KEY`). For another machine, use its reachable URL including `/v1`. On a shared Compose network, use the upstream service name. Loopback inside the gateway points to the gateway itself.
+
+```bash
+rev=$(git rev-parse --short=10 HEAD)
+export ASR_CPU_IMAGE="qwen-gateway:$rev-cpu" ASR_CPU_BIND=127.0.0.1:8765
+docker build -f docker/Dockerfile.cpu --build-arg APP_VERSION="dev-$rev" -t "$ASR_CPU_IMAGE" .
+run=$(mktemp -d)
+mkdir -p "$run/docker" "$run/asr-service/models/vad"
+cp docker/docker-compose.cpu.yml "$run/docker/"
+cp asr-service/config.remote.example.yaml "$run/asr-service/config.yaml"
+cp -a asr-service/models/vad/fsmn "$run/asr-service/models/vad/"
+export ASR_REMOTE_BASE_URL=http://host.docker.internal:18764/v1 MODEL_SOURCE=manual
+: "${ASR_API_KEY:?}" "${ASR_REMOTE_API_KEY:?}"
+compose="$run/docker/docker-compose.cpu.yml"
+docker compose -p qwen-gateway -f "$compose" up -d --no-build --pull never
+docker compose -p qwen-gateway -f "$compose" logs --tail=20
+curl -fsS --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:8765/v2/health
+curl -fsS http://127.0.0.1:8765/
+curl -fsS http://127.0.0.1:8765/v2/capabilities
+```
+
+The example uses a temporary directory for `run`. Use a persistent directory for configuration, models, logs and data on a long-running server. Check for `device=cpu`, `asr_backend=remote` and `stream.backend=vad-offline`, then try [the three clients](api/v2/transcription_EN.md) with a speech sample. Keep `ASR_CPU_IMAGE` set for local builds. Otherwise Compose uses `latest-cpu`.
+
+| Feature | Packages in the CPU image | Weights under the gateway models directory |
+|---|---|---|
+| File and whole-utterance ASR | httpx, FunASR, CPU torch and torchaudio, FFmpeg | `vad/fsmn` from `iic/speech_fsmn_vad_zh-cn-16k-common-pytorch` |
+| Offline word alignment | Qwen3ForcedAligner from qwen-asr 0.0.6 | `align/0.6b` from `Qwen/Qwen3-ForcedAligner-0.6B`, set `remote_enable_align: true` |
+| Offline diarization | CAM++, SciPy, scikit-learn | `speaker/campplus` from `iic/speech_campplus_sv_zh-cn_16k-common`, set `enable_speaker: true` |
+
+Mount only the required auxiliary weights. The gateway needs neither local ASR weights nor a GPU. Leave `model_source` out of the config to honor `MODEL_SOURCE=manual` and prevent downloads. Recreate the container after changing flags. Check `features`, actual `segments` and `warnings`. Missing alignment weights allow transcription with a `with_words` warning when requested. Check the URL, alias, listening address and both keys if discovery fails at startup. After startup an upstream authentication or connection failure produces HTTP 502 for sync calls and a `failed` task for queued calls.
+
+#### Upgrade from v2.4.2 and roll back
+
+1. Record the old image ID, configuration, mounts and environment sources. Stop the old container and back up the entire configuration and data directories, including SQLite sidecars, voiceprint templates and custom paths. Retain the original models and Compose file.
+2. Check the old OpenVINO configuration with the new image on a data copy. Switch a separate copy to the remote configuration above. Preserve authentication, task persistence and retention. Voiceprint users also need the original CAM++ weights, `enable_speaker`, `enable_speaker_db` and enrollment policy. Disable automatic enrollment without consent.
+3. Submit `POST /v1/asr` with the old client and check `GET /v1/asr/{task_id}`, `/v2/tasks?history=true` and `/v2/speakers`. After restart query both tasks and verify a match with an authorized sample. To roll back, stop the gateway, archive new data separately and restore the original image, original configuration and pre-upgrade snapshot. That snapshot excludes later writes. Keep the remote configuration separate from the old service.
+
+### Whole-utterance remote streaming
+
+To enable whole-utterance realtime on the same remote deployment, add `--enable-stream` and the client’s compatibility flag (`--enable-openai-api` or `--enable-dashscope-api`). Local VAD segments the audio before each upstream transcription. Send the protocol’s stop signal to receive the last utterance.
+
+The whole-utterance remote backend provides word alignment and speaker labels for files only. Check `stream` in `GET /v2/capabilities` for live features. See [native streaming](api/v2/transcription_EN.md#real-time-transcription) and [compatibility APIs](api/compat_EN.md).
+
+### Remote incremental streaming
+
+Run `qwen-asr-demo-streaming --host 127.0.0.1 --port 8000` in the upstream Qwen ASR environment. On the gateway, keep the offline API base and model configured and add `--enable-stream --remote-stream-url http://127.0.0.1:8000`. Use an address reachable from the gateway when deploying on separate hosts. Supply the demo origin without an API path. Each demo instance serves one active realtime session across the native and compatibility endpoints. Dedicate one demo instance to one gateway process.
+
+The incoming Qwen WebSocket (`/compat/dashscope/api-ws/v1/realtime`) and the upstream HTTP demo (`/api/start`, `/api/chunk`, `/api/finish`) serve different roles. The demo uses automatic language detection. Keep it on a trusted network. See the [DashScope guide](api/compat/dashscope_EN.md).
+
+| Remote gateway settings | `stream.backend` | Behavior |
+|---|---|---|
+| Streaming disabled, with or without a demo URL | `null` | Offline requests use `remote_base_url`. |
+| Streaming enabled, demo URL omitted | `vad-offline` | One final per VAD segment. |
+| Streaming enabled, demo URL supplied | `remote-qwen-streaming` | Native partials followed by a final. `partial_results=true`, `max_sessions=1`. No live word times or speaker labels. |
+
+Enable the protocols you use. Check `compat.realtime_protocols`, `compat.realtime_partial` and `stream.language_hint` in `GET /v2/capabilities`. The demo refuses a second concurrent connection. Close the current session before reconnecting. File transcription continues to use the separate offline upstream.
+
+The first partial can arrive after the end of an utterance on a cold start. Warm up the demo with a speech sample and wait for `session.closed` before starting a live session.
 
 ### vLLM Native Streaming Image (standalone)
 
-The vLLM mode (Route A, incremental partial→final streaming plus an offline `/v2/asr` with the same contract as standard) ships as a **standalone GPU-only image** derived from the official `vllm/vllm-openai` image — not merged with the default image, so standard users don't download vLLM's heavy CUDA kernels and vllm users don't download OpenVINO/funasr. For capability differences (including the offline segmentation/punctuation/speaker trade-offs) and parameters see [Configuration: vLLM Native Streaming Mode](configuration_EN.md#vllm-native-streaming-mode-route-a).
+Use the standalone CUDA image for incremental text and the same offline `/v2/asr` interface. Streaming is always on. Check the [vLLM configuration](configuration_EN.md#vllm-native-streaming-mode) for differences in segmentation, punctuation and speaker support.
 
 ```bash
-# Start (separate port 8766, coexists with standard asr on 8765)
+# Check config and data mounts first. This publishes host port 8766.
 docker compose -f docker/docker-compose.vllm.yml up -d
 
 # Stop
@@ -175,13 +235,16 @@ docker compose -f docker/docker-compose.vllm.yml down
 bash docker/build.sh   # choose "4) vLLM"
 ```
 
-> The vLLM engine holds the GPU in a separate EngineCore subprocess and the service runs a single worker (PID 1 reaps the subprocess in the container). It loads HF full-precision `models/asr/0.6b`/`1.7b` (shares the `models/` mount with standard).
->
-> **Models for offline word timestamps / speakers**: `--vllm-enable-align` (on by default) needs the aligner `models/asr/aligner` (Qwen3-ForcedAligner, pulled from HF); `--enable-speaker` needs the voiceprint model `models/speaker/campplus` (CAM++, ModelScope-only) — `requirements-vllm.txt` bundles `modelscope` as a download fallback, but pre-mounting this directory is recommended in production to avoid runtime network access. Speaker clustering depends on `scipy`/`scikit-learn` (also bundled).
->
-> ⚠️ **Long-audio alignment OOM**: the ForcedAligner loads in the main process and its VRAM is **not counted in `--gpu-memory-utilization`** (which only bounds the vLLM EngineCore subprocess). `transcribe` chunks internally at ≤180s but by default feeds **all** of a file's chunks into the aligner forward at once — long audio (e.g. 30 min) stacks activations and raises `CUDA out of memory` (short audio is a single chunk, unaffected). Remedies (recommended order): ① `--vllm-infer-batch-size` (now defaults to 4) aligns batch-by-batch, peak VRAM drops with batch size — drop to 1 if long audio still OOMs; ② `--vllm-align-device cpu` (aligner on CPU, no GPU contention, slower); ③ lower `--gpu-memory-utilization`; ④ `--no-vllm-align`. See the [configuration guide](configuration_EN.md).
+The server runs one worker and vLLM runs its EngineCore in a separate process. For a source install use `venv-vllm/bin/python -m app.main --serve-mode vllm` inside `asr-service/`.
 
-> **Compatibility APIs (OpenAI/DashScope) & offline speakers**: vLLM mode also supports `--enable-openai-api`/`--enable-dashscope-api` (offline + realtime WS) and `--enable-speaker`/`--enable-speaker-db` (offline speaker diarization/identification, CAM++; speech regions come from an energy VAD, weaker than standard's FSMN). Key difference vs standard — vLLM streaming is always on, so **realtime compat auto-mounts with the compat switches and needs no `--enable-stream`**, and realtime supports per-token increments (DashScope intermediate results forwarded cleanly / OpenAI delta best-effort). Local launch uses the isolated env (not the default venv): `venv-vllm/bin/python -m app.main --serve-mode vllm …` (Docker is wrapped by the compose above; vLLM requires CUDA and exits on non-GPU devices). See the [compatibility API docs](api/compat_EN.md) for capabilities and protocol.
+| Resource | Configuration and checks |
+| --- | --- |
+| Recognition | Mount `models/asr/0.6b` or `models/asr/1.7b`. Silero VAD checks for speech |
+| Offline word times | `--vllm-enable-align` is on by default. The aligner uses `models/align/0.6b`. Check `word_timestamps` and the returned segments |
+| Offline speakers | `--enable-speaker` uses CAM++ from `models/speaker/campplus`. For identity matching also configure authentication and `--enable-speaker-db` |
+| Compatibility | `--enable-openai-api` or `--enable-dashscope-api` also mounts the corresponding realtime routes. See [supported events](api/compat_EN.md) |
+
+**Long recordings and VRAM.** The aligner runs in the main process, outside the `--gpu-memory-utilization` budget. `--vllm-infer-batch-size` defaults to 4 chunks. Setting it to `-1` processes all chunks together. If alignment runs out of memory, first try `1`, move the aligner to CPU with `--vllm-align-device cpu`, or lower the EngineCore budget. Use `--no-vllm-align` if you can omit word timings.
 
 #### vLLM Startup Logs (expected, not failures)
 
@@ -201,8 +264,11 @@ INFO: Uvicorn running on http://<host>:<port>
 ```
 
 ```bash
-curl http://127.0.0.1:8765/v2/health   # ready when it returns {"status":"ready","mode":"vllm",...}
+curl -fsS http://127.0.0.1:8766/v2/health   # Host port of the vLLM Compose service above
+# curl -fsS http://127.0.0.1:8765/v2/health   # Use this for a direct launch on the default port
 ```
+
+Verify both `status` = `ready` and `mode` = `vllm`. If standard is also running, port 8765 may show a ready response from that service instead.
 
 > Model loading (torch.compile + weights) takes tens of seconds; wait for `Uvicorn running` before judging — don't mistake the loading phase for a failure. For local (non-container) runs, if VRAM doesn't drop after `Ctrl+C`, an `EngineCore` subprocess lingers — clear it with `pkill -KILL -f EngineCore` (container deployments reap it automatically via PID 1).
 
@@ -233,47 +299,34 @@ Management script features:
 
 ## Verify the Service
 
+From the repository root, check capabilities and send the bundled synthetic dialogue only to an authorized ASR endpoint. Change the host port for vLLM Compose. Provide `ASR_API_KEY` if required.
+
 ```bash
-curl http://127.0.0.1:8765/v2/health
+base=${ASR_URL:-http://127.0.0.1:8765}
+auth=()
+if [[ -n ${ASR_API_KEY:-} ]]; then
+  auth=(-H "Authorization: Bearer $ASR_API_KEY")
+fi
+curl -fsS "$base/v2/health"
+curl -fsS "$base/v2/capabilities"
+curl -fsS "${auth[@]}" "$base/v2/asr/sync" \
+  -F file=@asr-service/app/web/assets/example/review.wav -F language=en
 ```
 
-Response example (GPU mode):
+| Check | Pass condition |
+| --- | --- |
+| Readiness | `status=ready`. Check `mode`, `device` and `asr_backend`. A CPU gateway should say `remote` for its ASR backend |
+| Capabilities | Confirm offline and `stream` fields separately. Check `compat` if using adapters |
+| Actual audio | The sample has nonempty `full_text` and timed `segments`. Check `warnings` before relying on word or speaker output |
+| UI and history | `/web-ui` loads if enabled. After consenting to create a test task, reopen it by ID at `/web-ui/tasks`. Test the end of a live session separately |
 
-```json
-{
-  "status": "ready",
-  "device": "cuda",
-  "model_size": "0.6b",
-  "align_enabled": true,
-  "punc_enabled": true,
-  "asr_backend": "qwen_asr",
-  "vad_backend": "pytorch",
-  "punc_backend": "pytorch"
-}
-```
-
-In CPU mode, `asr_backend` is `openvino` and `vad_backend`/`punc_backend` are `onnx`. Full field reference: [API reference · Health Check](api/v2/basics_EN.md#health-check).
-
-## Three Operation Modes
-
-| | GPU Full-featured | GPU Lightweight | CPU (OpenVINO) |
-|--|-------------------|-----------------|----------------|
-| ASR | Qwen3-ASR + CUDA | Qwen3-ASR + CUDA | **OpenVINO INT8** |
-| Inference Framework | PyTorch (transformers) | PyTorch (transformers) | **OpenVINO (pure NumPy preprocessing)** |
-| Alignment | ForcedAligner | **Disabled** | **Force disabled** |
-| VAD | FSMN-VAD (PyTorch) | FSMN-VAD (PyTorch) | FSMN-VAD (**ONNX**) |
-| Punctuation | CT-Transformer (PyTorch) | CT-Transformer (PyTorch) | CT-Transformer (**ONNX**) |
-| Timestamps | Word-level | Sentence-level | Sentence-level |
-| VRAM Required | ~6-8GB | ~2-3GB | No GPU, ~4-6GB RAM |
-| Model Source | ModelScope / HuggingFace | ModelScope / HuggingFace | **HuggingFace** |
-
-> With `--device auto`, the service auto-selects based on VRAM: >=6GB uses 1.7B, 4-6GB uses 0.6B, <4GB force-disables alignment, no GPU falls back to CPU (OpenVINO).
+See [health and capabilities](api/v2/basics_EN.md). When `model_size` is omitted, standard chooses 1.7b at 6 GB VRAM or more and 0.6b otherwise. Local alignment is disabled on CPU or below 4 GB VRAM.
 
 ## CPU Mode Details
 
-CPU mode uses the OpenVINO inference engine instead of PyTorch. Key features:
+This section covers local standard mode. See the CPU gateway section above for remote transcription and optional alignment.
 
-- **INT8 Quantized Models**: Significantly reduced memory usage and computation compared to FP32
+- **Precision.** The model files below are quantized. On ARM64 the runtime also requests FP32 inference precision from OpenVINO
 - **Pure NumPy Preprocessing**: Mel feature extraction and BPE decoding fully implemented in NumPy, no torch/transformers dependency for inference
 - **Initial Compilation Time**: OpenVINO model compilation takes ~10-30 seconds, executed only once at startup
 - **Auto Model Download**: Automatically downloads OpenVINO format models from HuggingFace on first startup
@@ -287,20 +340,13 @@ OpenVINO models used in CPU mode:
 
 ## Web UI
 
-Start with `--web` (enabled by default in configs generated from the example) and open `http://<host>:<port>/web-ui`:
+| Deployment | Startup and access |
+| --- | --- |
+| [API only](webui_EN.md#api-only) | `--no-web` disables the UI. Building the CPU image with `--target api` also omits UI files and Markdown |
+| [Bundled UI](webui_EN.md#bundled-ui) | Use `--web` or `web: true` and open `http://<host>:<port>/web-ui` |
+| [Standalone UI](webui_EN.md#standalone-ui) | Start the web host with `requirements-web.txt` or `docker/Dockerfile.web`. A [same-origin proxy](webui_EN.md#same-origin-proxy) connects to an existing service and allows [independent upgrade and rollback](webui_EN.md#upgrade-and-rollback) |
 
-- Drag-and-drop or click to upload audio files
-- Real-time recognition progress with one-click cancel
-- Segmented results with clickable segments for audio playback at corresponding positions
-- Full text display, raw JSON viewing and download
-- **Auto-refreshing task list**: updates every 3s while tasks are running, every 30s when idle (paused in background tabs); persisted historical tasks can be viewed and deleted
-- Dark theme: follows the OS, with a manual toggle
-
-The UI is built with Vue 3 + Naive UI (library files ship with the repository — **no node/npm, no build step**, works offline right after clone).
-
-When started with `--enable-stream`, `/web-ui/stream` provides a real-time transcription test page (microphone capture / simulated streaming from an audio file, with protocol log and diagnostics views). The ffmpeg-wasm transcoder used by simulated file streaming loads from the internet; on failure it automatically falls back to the browser's native decoder.
-
-`/web-ui/docs` is the built-in documentation center — it renders all of this repository's user docs offline (deployment / configuration / API / architecture, bilingual), browsable without internet access.
+Vue 3, Naive UI and the sample are bundled. Runtime needs no Node.js. Use `/web-ui` to [preview, submit and edit](webui_EN.md#first-transcription), `/web-ui/tasks` to reopen tasks, `/web-ui/stream` to record or stream files, `/web-ui/speakers` to manage voiceprints and `/web-ui/docs` for offline bilingual help. Only enhanced decoding downloads ffmpeg-wasm from the public internet.
 
 > The service also ships Swagger UI, an interactive API playground at `http://<host>:<port>/docs` (auto-generated by FastAPI, independent of the `--web` switch). Note: this link only works while the service is running (it won't navigate when reading this document on GitHub), and the Swagger page loads its static assets from a public CDN, so it won't render in offline environments.
 

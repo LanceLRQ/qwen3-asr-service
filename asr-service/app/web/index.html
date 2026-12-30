@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-web-version="__WEB_UI_VERSION__" data-asset-version="__ASSET_VERSION__">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -8,54 +8,11 @@
 <script src="/web-ui/assets/vendor/naive-ui-2.44.1.prod.js"></script>
 <link rel="stylesheet" href="/web-ui/assets/app.css">
 </head>
-<body class="app-fullh">
-<div id="app">
+<body data-example="__HAS_EXAMPLE__">
+<div id="app" v-cloak>
   <n-config-provider :theme="theme" :theme-overrides="themeOverrides" :locale="naiveLocale" :date-locale="naiveDateLocale">
     <n-global-style></n-global-style>
-    <header class="appbar">
-      <div class="appbar-inner">
-        <a class="brand" href="/web-ui">
-          <a-icon name="logo" size="20"></a-icon><span>Qwen3-ASR</span>
-        </a>
-        <nav class="appnav">
-          <a href="/web-ui" class="active">{{ t('nav.offline') }}</a>
-          <a href="/web-ui/stream">{{ t('nav.stream') }}</a>
-          <a href="/web-ui/speakers">{{ t('nav.speakers') }}</a>
-          <a :href="docsHref">{{ t('nav.docs') }}</a>
-        </nav>
-        <div class="appbar-right">
-          <n-popover trigger="hover" placement="bottom-end">
-            <template #trigger>
-              <button class="iconbtn svc-host" :class="svc.cls" :title="t('model.title')">
-                <a-icon name="chip"></a-icon><span class="svc-badge"></span>
-              </button>
-            </template>
-            <div class="model-card">
-              <div class="model-card-title">{{ t('model.title') }}</div>
-              <div class="svc-line" :class="svc.cls"><span class="svc-badge"></span><span>{{ svcState }}</span></div>
-              <template v-if="modelRows.length">
-                <div v-for="r in modelRows" :key="r.label" class="model-row">
-                  <span class="k">{{ r.label }}</span><span class="v" :class="r.cls">{{ r.value }}</span>
-                </div>
-              </template>
-              <n-text v-else depth="3" style="font-size:.82em;">{{ t('model.unavailable') }}</n-text>
-            </div>
-          </n-popover>
-          <span class="appbar-sep"></span>
-          <n-popover trigger="click" placement="bottom-end">
-            <template #trigger>
-              <button class="iconbtn" :class="{ 'has-key': hasKey }" title="API Key"><a-icon name="key"></a-icon></button>
-            </template>
-            <div style="width:240px;">
-              <n-text depth="3" style="display:block;font-size:.78em;margin-bottom:6px;">{{ t('key.hint') }}</n-text>
-              <n-input v-model:value="apiKey" type="password" show-password-on="click" size="small" placeholder="sk-..."></n-input>
-            </div>
-          </n-popover>
-          <button class="iconbtn lang-btn" :title="t('lang.title')" @click="toggleLang">{{ locale === 'zh' ? '中' : 'EN' }}</button>
-          <button class="iconbtn" :title="themeLabel" @click="cycleTheme"><a-icon :name="themeIcon"></a-icon></button>
-        </div>
-      </div>
-    </header>
+    <header class="appbar"><app-bar></app-bar></header>
     <div class="container">
       <n-message-provider>
         <n-dialog-provider>
@@ -65,7 +22,8 @@
     </div>
   </n-config-provider>
 </div>
-<script src="/web-ui/assets/common.js"></script>
-<script src="/web-ui/assets/offline.js"></script>
+<p id="web-boot" role="status">正在载入 WebUI，若页面未显示请<a href="">刷新重试</a>。 Loading WebUI. <a href="">Reload if it does not appear.</a></p>
+<script type="module" src="/web-ui/assets/common.js"></script>
+<script type="module" src="/web-ui/assets/offline.js"></script>
 </body>
 </html>

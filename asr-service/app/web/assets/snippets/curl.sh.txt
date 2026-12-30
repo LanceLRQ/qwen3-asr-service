@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -eo pipefail
+base=${ASR_URL:-http://127.0.0.1:8765}
+audio=${ASR_AUDIO:-audio.wav}
+ext=${audio##*.}
+[[ $ext =~ ^[a-zA-Z0-9]{1,12}$ ]] || { echo 'Check ASR_AUDIO extension' >&2; exit 1; }
+route=asr
+auth=()
+if [[ -n ${ASR_API_KEY:-} ]]; then
+  auth=(-H "Authorization: Bearer $ASR_API_KEY")
+fi
+options=(
+  # Form fields
+)
+post=$(curl -fsS --max-time 310 "${auth[@]}" "${base%/}/v2/$route" \
+  -F "file=@-;filename=audio.$ext" "${options[@]}" < "$audio") ||
+  { echo 'Check ASR_AUDIO, ASR_URL and ASR_API_KEY' >&2; exit 1; }
+# Poll task
+task=$(jq -er '.task_id | select(type == "string" and length > 0) | @uri' <<< "$post")
+while true; do
+  reply=$(curl -fsS --max-time 30 "${auth[@]}" "${base%/}/v2/tasks/$task")
+  case "$(jq -er .status <<< "$reply")" in
+    pending|processing) sleep 1 ;;
+    completed) jq .result <<< "$reply"; break ;;
+    failed|cancelled|not_found) jq .status <<< "$reply" >&2; exit 1 ;;
+    *) echo 'Unknown task status' >&2; exit 1 ;;
+  esac
+done

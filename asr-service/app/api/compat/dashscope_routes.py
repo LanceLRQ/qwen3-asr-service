@@ -14,6 +14,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 import anyio
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
@@ -32,6 +33,7 @@ logger = logging.getLogger(__name__)
 MAX_FILE_URLS = 16          # 单请求 file_urls 数量上限（防滥用）
 _FETCH_CONCURRENCY = 4      # 父任务内子任务下载并发上限
 _REGISTRY_TTL = 3600        # 父任务注册表保留秒数（惰性清理）
+_PARTIAL_ASR_ERROR = "部分音频片段转写失败"
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -48,7 +50,7 @@ class SubTask:
     idx: int
     file_url: str
     inner_id: str | None = None        # TaskManager task_id；下载/入队失败为 None
-    status: str | None = None          # 固定 FAILED（下载失败/队列满）；否则随 inner 状态
+    status: str | None = None          # 下载或入队失败时固定为 FAILED，否则随 inner 状态
     code: str | None = None
     message: str | None = None
 
@@ -121,24 +123,31 @@ async def _process_parent(rec: ParentRec) -> None:
 
     async def _one(sub: SubTask):
         async with limiter:
+            path = None
             try:
                 path = await fetch_to_local(
                     sub.file_url, max_mb=max_mb, timeout_s=cfg.COMPAT_FETCH_TIMEOUT,
                     allow_private=cfg.COMPAT_FETCH_ALLOW_PRIVATE)
-            except FetchError as e:
-                sub.status, sub.code, sub.message = "FAILED", e.code, e.message
-                logger.warning(f"[compat/dashscope] 下载失败 {sub.file_url}: {e.message}")
-                return
-            try:
                 # submit 是同步阻塞（队列 + 可选 SQLite 写）→ to_thread 避免阻塞事件循环
                 sub.inner_id = await asyncio.to_thread(
                     _task_manager.submit,
-                    file_path=path, language=rec.language,
-                    wav_name=os.path.basename(sub.file_url) or "audio.wav",
+                    file_path=path, owns_file=True, language=rec.language,
+                    wav_name=os.path.basename(urlsplit(sub.file_url).path) or "audio.wav",
                     options=rec.options)
+                return  # 入队成功后文件归 TaskManager 管理
+            except FetchError as e:
+                sub.status, sub.code, sub.message = "FAILED", e.code, e.message
+                logger.warning("[compat/dashscope] 下载失败 task=%s file=%d code=%s",
+                               rec.parent_id, sub.idx, e.code)
             except queue.Full:
-                _safe_remove(path)
                 sub.status, sub.code, sub.message = "FAILED", "Throttling", "任务队列已满"
+            except Exception as e:
+                # 隔离单文件异常，避免任务组取消同批下载或轮询一直停在 PENDING。
+                sub.status, sub.code, sub.message = "FAILED", "InternalError", "下载或提交任务失败"
+                logger.error("[compat/dashscope] 下载或提交异常 task=%s file=%d type=%s",
+                             rec.parent_id, sub.idx, type(e).__name__)
+            if path is not None:
+                _safe_remove(path)
 
     async with anyio.create_task_group() as tg:
         for sub in rec.subtasks:
@@ -197,26 +206,39 @@ def _aggregate(statuses: list[str]) -> str:
     return "FAILED"
 
 
+def _incomplete_transcription(task: dict) -> bool:
+    # 原生结果可以携带成功片段和 warnings，DashScope 文档无法表达主识别缺段。
+    return task["status"] == "completed" and "asr" in (task.get("result") or {}).get("warnings", [])
+
+
 async def query_task(task_id: str, request: Request):
-    """轮询（GET/POST）：返回各子任务状态与二跳 transcription_url（completed 时）。"""
+    """轮询（GET/POST）：只有转写完整的子任务才提供二跳 transcription_url。"""
     rec = _get_rec(task_id)
     results = []
     for sub in rec.subtasks:
-        if sub.status == "FAILED":        # 下载失败/队列满（固定终态）
-            st, url = "FAILED", None
+        code, message = sub.code, sub.message
+        url = None
+        if sub.status == "FAILED":        # 下载或入队失败（固定终态）
+            st = "FAILED"
         elif sub.inner_id is None:        # 尚未入队（后台进行中）
-            st, url = "PENDING", None
+            st = "PENDING"
+        elif (t := _task_manager.get_task(sub.inner_id)) is None:
+            # 轮询只续期父记录，已入队的子任务可能先被 TaskManager 清理。
+            st, code, message = "FAILED", "UNKNOWN_TASK", "子任务结果已过期"
+        elif _incomplete_transcription(t):
+            st, code, message = "FAILED", "InternalError", _PARTIAL_ASR_ERROR
         else:
-            t = _task_manager.get_task(sub.inner_id) or {}
-            st = v2status_to_dashscope(t.get("status", "pending"))
-            url = (_transcription_url(request, task_id, sub.idx)
-                   if t.get("status") == "completed" else None)
+            st = v2status_to_dashscope(t["status"])
+            if st == "FAILED":
+                code, message = "InternalError", t.get("error")
+            elif st == "SUCCEEDED":
+                url = _transcription_url(request, task_id, sub.idx)
         results.append({
             "file_url": sub.file_url,
             "transcription_url": url,
             "subtask_status": st,
-            "code": sub.code,
-            "message": sub.message,
+            "code": code,
+            "message": message,
         })
 
     # 单一来源：父状态与计数都从 statuses 派生，避免两处规则漂移
@@ -237,8 +259,12 @@ async def get_transcription(task_id: str, idx: int):
     if sub is None or sub.inner_id is None:
         raise DashScopeCompatError(404, "子任务不存在或未就绪", code="UNKNOWN_TASK")
     t = _task_manager.get_task(sub.inner_id)
-    if not t or t.get("status") != "completed":
+    if t is None:
+        raise DashScopeCompatError(404, "子任务结果已过期", code="UNKNOWN_TASK")
+    if t["status"] != "completed":
         raise DashScopeCompatError(404, "转写结果尚未就绪", code="UNKNOWN_TASK")
+    if _incomplete_transcription(t):
+        raise DashScopeCompatError(500, _PARTIAL_ASR_ERROR, code="InternalError")
     return result_to_dashscope_transcript(t.get("result") or {}, sub.file_url)
 
 
@@ -248,7 +274,9 @@ def build_dashscope_router(prefix: str = "/compat/dashscope/api/v1") -> APIRoute
     dep = [Depends(verify_dashscope_key)]
     r.add_api_route("/services/audio/asr/transcription", create_transcription,
                     methods=["POST"], dependencies=dep)
-    r.add_api_route("/tasks/{task_id}", query_task, methods=["GET", "POST"], dependencies=dep)
+    # FastAPI 按路由生成 operationId，分开注册才能为每个查询方法保留稳定的名称。
+    for method in ("GET", "POST"):
+        r.add_api_route("/tasks/{task_id}", query_task, methods=[method], dependencies=dep)
     r.add_api_route("/tasks/{task_id}/transcription/{idx}", get_transcription,
                     methods=["GET"], dependencies=dep)
     return r

@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="360" viewBox="0 0 1000 360" role="img" aria-labelledby="title" lang="zh">
+  <title id="title">远端模式下，网关和上游分别鉴权。只有上游需要加载主识别模型。</title>
+  <defs>
+    <marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path fill="#69838f" d="M0 0 10 5 0 10Z"/></marker>
+  </defs>
+  <rect width="1000" height="360" rx="16" fill="#f5f8fa"/>
+  <g font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">
+    <rect x="24" y="25" width="204" height="311" rx="10" fill="#fff" stroke="#ccdce1"/>
+    <rect x="321" y="25" width="330" height="311" rx="10" fill="#e3f5f0" stroke="#94cec5"/>
+    <rect x="744" y="25" width="232" height="311" rx="10" fill="#eaf1ff" stroke="#b3c9ef"/>
+    <text x="126" y="70" font-size="24" fill="#102e3b" font-weight="700">业务端</text>
+    <text x="486" y="70" font-size="24" fill="#066860" font-weight="700">CPU 网关</text>
+    <text x="860" y="70" font-size="24" fill="#28559b" font-weight="700">上游服务</text>
+    <text x="126" y="115" font-size="19" fill="#4e6472" font-weight="400">网页或程序</text>
+    <text x="126" y="152" font-size="18" fill="#102e3b" font-weight="600">POST /v2/asr</text>
+    <text x="126" y="186" font-size="17" fill="#4e6472" font-weight="400">获取任务编号</text>
+    <text x="126" y="224" font-size="17" fill="#4e6472" font-weight="400">按编号查询结果</text>
+    <text x="486" y="113" font-size="18" fill="#066860" font-weight="400">转换音频、检测人声、切块</text>
+    <text x="486" y="154" font-size="18" fill="#102e3b" font-weight="650">POST /audio/transcriptions</text>
+    <text x="486" y="196" font-size="18" fill="#066860" font-weight="400">校验词时间、按需对齐与分人</text>
+    <text x="486" y="232" font-size="18" fill="#066860" font-weight="400">分句并保存任务结果</text>
+    <text x="860" y="114" font-size="19" fill="#28559b" font-weight="650">GET /models</text>
+    <text x="860" y="153" font-size="17" fill="#4e6472" font-weight="400">核对模型名</text>
+    <text x="860" y="195" font-size="22" fill="#28559b" font-weight="700">Qwen3-ASR</text>
+    <text x="860" y="231" font-size="17" fill="#4e6472" font-weight="400">逐块转写</text>
+    <path d="M231 139h85" fill="none" stroke="#69838f" stroke-width="2" marker-end="url(#arrow)"/>
+    <text x="274" y="128" font-size="16" fill="#4e6472" font-weight="400">文件</text>
+    <path d="M319 218h-86" fill="none" stroke="#69838f" stroke-width="2" marker-end="url(#arrow)"/>
+    <text x="275" y="207" font-size="16" fill="#4e6472" font-weight="400">结果</text>
+    <path d="M654 139h85" fill="none" stroke="#69838f" stroke-width="2" marker-end="url(#arrow)"/>
+    <text x="697" y="128" font-size="16" fill="#4e6472" font-weight="400">WAV</text>
+    <path d="M742 218h-86" fill="none" stroke="#69838f" stroke-width="2" marker-end="url(#arrow)"/>
+    <text x="698" y="207" font-size="16" fill="#4e6472" font-weight="400">文本</text>
+    <text x="126" y="299" font-size="17" fill="#102e3b" font-weight="650">ASR_API_KEY</text>
+    <text x="486" y="299" font-size="17" fill="#066860" font-weight="650">ASR_REMOTE_API_KEY</text>
+    <text x="860" y="299" font-size="17" fill="#28559b" font-weight="650">基址含 /v1</text>
+    <path d="M42 261H210M342 261H630M762 261H958" fill="none" stroke="#bfced7"/>
+  </g>
+</svg>

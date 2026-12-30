@@ -10,7 +10,7 @@ Related: [Configuration](configuration_EN.md) (full parameter list) ｜ [Archite
 
 ## 1. First, understand realtime vs offline
 
-Realtime (WS `/v2/asr/stream`) and offline (`/v2/asr`) go through **different segmentation and filtering paths**, so the same file can yield different results. Key differences:
+The table describes `standard` mode. File transcription (`/v2/asr` and `/v2/asr/sync`) and realtime transcription (`/v2/asr/stream`) segment audio differently. For local vLLM, see [speech detection and diarization](configuration_EN.md#vllm-native-streaming-mode).
 
 | Dimension | Offline `/v2/asr` | Realtime `/v2/asr/stream` (standard) |
 |-----------|-------------------|--------------------------------------|
@@ -49,7 +49,10 @@ The per-segment SNR gate compares "segment loudness" against "session noise floo
 
 For vocal-music / singing / live-with-BGM material, the SNR gate's premise ("background = low-energy floor") simply doesn't hold, so it produces false drops.
 
-### Fix (edit `config.yaml`, effective immediately)
+### Applying the change
+
+Restart the service after editing `config.yaml`. When `noise_filter_tunable` is true, send `noise_filter` and `snr_min_db` in the `start` message to override the defaults for one session.
+
 - **Option A (recommended, keep the absolute energy gate)**: `stream_snr_min_db: 0`
   Disables only the adaptive SNR gate (the one killing singing), keeps the `stream_energy_floor_dbfs` absolute gate, which still drops true silence / extremely weak segments.
 - **Option B (full)**: `stream_noise_filter: false`
@@ -89,7 +92,7 @@ Notes:
 
 | Content type | `stream_noise_filter` | `stream_snr_min_db` | `vad_speech_noise_thres` | Notes |
 |--------------|------------------------|----------------------|---------------------------|-------|
-| Clean / near-field speech | `true` | `6.0` (default) | `0.6` | Defaults fine; gate filters occasional noise |
+| Clean / near-field speech | `true` | `6.0` (default) | `0.6` | Enable the gate to filter occasional noise |
 | Far-field meeting / noisy | `true` | `6.0`–`8.0` | `0.6`–`0.7` | The SNR gate is designed for this |
 | **Music / singing / live-with-BGM** | `true` + SNR off **or** `false` | **`0`** | `0.4`–`0.6` | Avoid BGM-inflated floor killing vocals (Case 1) |
 | Mixed, prefer recall | `false` | — | `0.4` | Capture everything, filter later |
@@ -100,6 +103,8 @@ Notes:
 
 | Symptom | Check first |
 |---------|-------------|
+| A file has text but some `words` are missing | Check `word_timestamps` in `/v2/capabilities` and the `with_words` warning. Inspect the affected [segments](api/v2/tasks_EN.md#result-structure) for alignment gaps |
+| Fewer speaker labels in the transcript than in `speakers` | Check `diarize` in `warnings` and whether speech overlaps each segment. A zero-duration sentence cannot vote for a speaker |
 | Realtime missing content, offline fine | Is `stream_noise_filter` on + does material contain BGM/music → set `stream_snr_min_db: 0` or disable the filter (Case 1) |
 | Too many realtime fragments / noise as speech | Raise `vad_speech_noise_thres`; use `max_segment` to bound fallback cut length |
 | Realtime emits nothing where there is speech | Confirm VAD fired (server log `[stream] ... VAD事件`), then whether it was gated (log `远场/噪声丢弃`) |

@@ -4,22 +4,31 @@
 异步用例依赖 pytest-asyncio（asyncio_mode=auto）。
 """
 import asyncio
-import types
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock
 
 import numpy as np
+import pytest
 
+from app.engines.asr_result import ASRResult, BackendCapabilities
 from app.engines.audio_tagger import TagResult
 from app.engines.vad_engine import VADEngine
 from app.runtime.stream_session import StreamSession, VadOfflineBackend
 
 
 class FakeSVAD:
-    def new_cache(self):
-        return {}
+    source = "test"
 
-    def process_chunk(self, arr, cache, is_final, max_end_silence_ms=None):
+    def create_session(self, **kwargs):
+        return self
+
+    def close(self):
+        pass
+
+    def flush(self):
+        return []
+
+    def feed(self, arr):
         return []                          # 不产 VAD 事件，专测 scene 旁路
 
 
@@ -40,7 +49,7 @@ def _pcm_ms(ms, sr=16000, amp=3000):
 
 def _session(tagger, *, scene_enable=True, enter=0.0, exit=0.0):
     asr = MagicMock()
-    asr.transcribe_array.return_value = [types.SimpleNamespace(text="hi")]
+    asr.transcribe_array.return_value = ASRResult("hi")
     ex = ThreadPoolExecutor(max_workers=2)
     s = StreamSession("sid", FakeSVAD(), asr, None, ex, asyncio.Semaphore(1),
                       tagger=tagger, scene_enable=scene_enable, scene_enter_sec=enter,
@@ -75,12 +84,17 @@ async def test_stream_hysteresis_holds_before_dwell():
 
 
 async def test_stream_silence_scene_on_quiet_audio():
-    s, ex = _session(SceneTagger("Dog"), enter=0.0)
+    tagger = SceneTagger("Music")
+    s, ex = _session(tagger, enter=0.0)
     try:
-        # 全零（静音）+ 无内容信号（Dog 非内容桶）→ 能量门判 silence
-        msgs = await _collect(s.feed_audio((np.zeros(16000, dtype="<i2")).tobytes()))
+        msgs = await _collect(s.feed_audio(_pcm_ms(960, amp=0)))
         scenes = [m for m in msgs if m["type"] == "scene"]
         assert scenes and scenes[0]["label"] == "silence"
+        assert not any(scenes[0]["scores"].values())
+        assert tagger.calls == 0
+        msgs = await _collect(s.feed_audio(_pcm_ms(960, amp=1)))
+        assert [m["label"] for m in msgs if m["type"] == "scene"] == ["music"]
+        assert tagger.calls == 1
     finally:
         ex.shutdown()
 
@@ -126,6 +140,10 @@ async def test_start_scene_preset_overrides_session():
         assert s._scene_vocal_priority is False
         s.configure({"audio_fs": 16000, "scene_preset": "live"})
         assert s._scene_vocal_priority is True and s._scene_singing_bias > 0
+        assert s.configure({"scene_preset": "unknown", "chunk_size_sec": 1}) == ["chunk_size_sec"]
+        assert s._scene_vocal_priority is True and s._scene_singing_bias == 0
+        with pytest.raises(ValueError, match="scene_preset"):
+            s.configure({"scene_preset": ["live"]})
     finally:
         ex.shutdown()
 
@@ -152,12 +170,14 @@ def test_backend_capability_scene_flag():
     vad = VADEngine()
     vad._model = MagicMock()
     asr = MagicMock()
-    asr.align_enabled = False
+    asr.capabilities = BackendCapabilities(word_timestamps=False)
     on = VadOfflineBackend(asr, vad, None, tagger=SceneTagger())
     off = VadOfflineBackend(asr, vad, None, tagger=None)
     try:
         assert on.capabilities["scene"] is True
         assert off.capabilities["scene"] is False
+        assert on.capabilities["scene_preset_tunable"] is True
+        assert off.capabilities["scene_preset_tunable"] is False
     finally:
         on.shutdown()
         off.shutdown()

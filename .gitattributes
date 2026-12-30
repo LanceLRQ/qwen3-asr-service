@@ -1,2 +1,7 @@
 # Windows batch files must use CRLF
 *.bat text eol=crlf
+
+# WebUI 资源版本按原始字节计算，跨平台检出时保持同一摘要。
+asr-service/app/web/*.html text eol=lf
+asr-service/app/web/assets/** text=auto eol=lf
+asr-service/app/web/assets/example/*.wav binary

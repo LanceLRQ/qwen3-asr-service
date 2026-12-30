@@ -69,7 +69,7 @@ POST /v2/speakers        （multipart）→ 201
 
 ```bash
 curl -X POST http://127.0.0.1:8765/v2/speakers \
-  -H "Authorization: Bearer sk-your-key" \
+  -H "Authorization: Bearer $ASR_API_KEY" \
   -F "name=张三" -F "consent=true" -F "note=产品部" \
   -F "files=@sample1.wav" -F "files=@sample2.wav" -F "files=@sample3.wav"
 ```

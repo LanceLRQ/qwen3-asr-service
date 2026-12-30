@@ -19,24 +19,27 @@ def init_common(service_info: dict):
     _service_info = service_info
 
 
-async def health_check() -> HealthResponse:
+async def health_check() -> dict:
     """健康检查，返回当前运行模式和加载的模型信息（mode-aware）"""
     if _service_info is None:
         raise HTTPException(status_code=503, detail="服务尚未就绪，请稍后重试")
-    return HealthResponse(**_service_info)
+    return _service_info
 
 
-async def get_capabilities() -> CapabilitiesResponse:
+async def get_capabilities() -> dict:
     """返回当前服务能力（运行模式、是否提供离线 API、实时流能力）"""
     if _service_info is None or _service_info.get("capabilities") is None:
         raise HTTPException(status_code=503, detail="服务尚未就绪，请稍后重试")
-    return CapabilitiesResponse.model_validate(_service_info["capabilities"])
+    return _service_info["capabilities"]
 
 
-def build_common_router(prefix: str) -> APIRouter:
-    """共性路由工厂；v1 与 v2 共用同一组实现。"""
+def build_common_router(prefix: str, *, task_history: bool = False) -> APIRouter:
+    """仅装配了历史扩展的 v2 路由声明支持，部署策略另行鉴权。"""
     r = APIRouter(prefix=prefix)
-    r.add_api_route("/health", health_check, methods=["GET"], response_model=HealthResponse)
+    exclude = None if prefix == "/v2" and task_history else {"task_history"}
+    r.add_api_route("/health", health_check, methods=["GET"],
+                    response_model=HealthResponse,
+                    response_model_exclude={"capabilities": exclude} if exclude else None)
     r.add_api_route("/capabilities", get_capabilities, methods=["GET"],
-                    response_model=CapabilitiesResponse)
+                    response_model=CapabilitiesResponse, response_model_exclude=exclude)
     return r

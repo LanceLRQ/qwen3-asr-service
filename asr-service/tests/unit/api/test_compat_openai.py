@@ -105,6 +105,15 @@ def test_verbose_json_placeholders(openai_client):
     assert "words" not in body   # 未请求 word 粒度
 
 
+@pytest.mark.parametrize("detected", [None, "English"])
+def test_verbose_json_does_not_echo_ignored_language(openai_client, detected):
+    result = {**RESULT, "language": detected, "warnings": ["language"]}
+    client = openai_client(task_manager=FakeTM(result=result))
+    response = _post(client, data={"language": "yue"}, fmt="verbose_json")
+    assert response.status_code == 200
+    assert response.json()["language"] == detected
+
+
 def test_verbose_json_word_granularity_alias(openai_client):
     """timestamp_granularities[] 带 [] 的字段名经 FastAPI alias 正确解析（含多值）。"""
     client = openai_client(task_manager=FakeTM())
@@ -176,6 +185,24 @@ def test_failed_500(openai_client):
     r = _post(client)
     assert r.status_code == 500
     assert r.json()["error"]["code"] == "internal_error"
+
+
+@pytest.mark.parametrize("data", [
+    {"response_format": fmt} for fmt in ("json", "verbose_json", "text", "srt", "vtt")
+] + [{"stream": "true"}])
+def test_partial_transcription_fails_before_rendering(openai_client, data):
+    result = dict(RESULT, warnings=["with_words", "asr"])
+    response = _post(openai_client(task_manager=FakeTM(result=result)), data=data)
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "internal_error"
+    assert RESULT["full_text"] not in response.text
+
+
+def test_auxiliary_warning_keeps_transcription(openai_client):
+    result = dict(RESULT, warnings=["diarize", "with_words"])
+    response = _post(openai_client(task_manager=FakeTM(result=result)))
+    assert response.status_code == 200
+    assert response.json() == {"text": RESULT["full_text"]}
 
 
 def test_queue_full_503_overloaded(openai_client):

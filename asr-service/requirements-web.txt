@@ -1,0 +1,4 @@
+# 独立 WebUI 宿主。业务接口由同源代理转发到已有服务。
+fastapi
+uvicorn
+markdown

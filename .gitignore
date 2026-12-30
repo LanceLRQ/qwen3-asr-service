@@ -157,3 +157,7 @@ asr-service/logs
 htmlcov/
 .pytest_cache/
 .codegraph
+.DS_Store
+
+# Corpus regression scripts
+docs/baselines/corpus/__pycache__/

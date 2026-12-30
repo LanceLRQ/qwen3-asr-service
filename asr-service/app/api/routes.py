@@ -4,15 +4,20 @@ import uuid
 import hmac
 import logging
 import queue
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends
+from datetime import datetime
+from operator import itemgetter
+from threading import Event
+from typing import Literal
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from app.api.schemas import ASRResponse, TaskStatusResponse, TaskListResponse, CancelResponse
-from app.config import UPLOADS_DIR, MAX_AUDIO_FILE_SIZE
-from app.utils.validation import (
-    coerce_num_in_range, MAX_SEGMENT_RANGE,
-    SPK_ID_THRESHOLD_RANGE, SPK_ID_MARGIN_RANGE,
+from app.api.schemas import (
+    ASRResponse, TaskStatusResponse, TaskListResponse, CancelResponse, ServicePolicy,
 )
-from app.utils.language import to_engine_language
+from app.config import UPLOADS_DIR, MAX_AUDIO_FILE_SIZE
+from app.engines.remote_asr_engine import RemoteASRError
+from app.runtime.offline import OfflineBusy
+from app.runtime.task_store import HistoryUnavailable
+from app.utils.validation import normalize_request
 import app.config as cfg
 
 logger = logging.getLogger(__name__)
@@ -53,15 +58,19 @@ _task_manager = None
 _task_store = None
 _tagger = None
 _scene_map = None
+_runner = None
+_capabilities = {}
 
 
-def init_routes(task_manager, task_store=None, tagger=None, scene_map=None):
+def init_routes(task_manager, task_store=None, tagger=None, scene_map=None, runner=None, *, capabilities=None):
     """注入运行时依赖（task_store/tagger 可选：未启用时为 None，对应端点 503/读路径不变）"""
-    global _task_manager, _task_store, _tagger, _scene_map
+    global _task_manager, _task_store, _tagger, _scene_map, _runner, _capabilities
     _task_manager = task_manager
     _task_store = task_store
     _tagger = tagger
     _scene_map = scene_map
+    _runner = runner
+    _capabilities = capabilities or {}
 
 
 async def _save_upload(file: UploadFile) -> tuple[str, str]:
@@ -89,7 +98,7 @@ async def _save_upload(file: UploadFile) -> tuple[str, str]:
                         detail=f"文件过大（>{MAX_AUDIO_FILE_SIZE}MB），最大支持 {MAX_AUDIO_FILE_SIZE}MB",
                     )
                 f.write(chunk)
-    except HTTPException:
+    except BaseException:
         if os.path.exists(save_path):
             os.remove(save_path)
         raise
@@ -98,8 +107,7 @@ async def _save_upload(file: UploadFile) -> tuple[str, str]:
 
 # ─── 离线批处理控制器（纯函数，v1/v2 共用同一组实现）───
 
-async def submit_asr(
-    file: UploadFile = File(...),
+async def _asr_form(
     language: str | None = Form(None),
     identify_speakers: bool = Form(False),
     return_speaker_id: bool = Form(False),
@@ -110,6 +118,20 @@ async def submit_asr(
     speaker_id_threshold: float | None = Form(None),
     speaker_id_margin: float | None = Form(None),
     scene_preset: str | None = Form(None),
+) -> dict:
+    try:
+        return normalize_request(
+            language=language, identify_speakers=identify_speakers,
+            return_speaker_id=return_speaker_id, with_punc=with_punc, with_words=with_words,
+            diarize=diarize, max_segment=max_segment, speaker_id_threshold=speaker_id_threshold,
+            speaker_id_margin=speaker_id_margin, scene_preset=scene_preset)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+async def submit_asr(
+    file: UploadFile = File(...),
+    params: dict = Depends(_asr_form),
 ) -> ASRResponse:
     """提交 ASR 任务。
 
@@ -120,48 +142,75 @@ async def submit_asr(
     if _task_manager is None:
         raise HTTPException(status_code=503, detail="服务尚未就绪，请稍后重试")
 
-    # 数值覆盖项范围校验（越界 → 400）；布尔与降级开关无需范围校验
-    try:
-        options = {}
-        if with_punc is not None:
-            options["with_punc"] = with_punc
-        if with_words is not None:
-            options["with_words"] = with_words
-        if diarize is not None:
-            options["diarize"] = diarize
-        if return_speaker_id:
-            options["return_speaker_id"] = True
-        if max_segment is not None:
-            options["max_segment"] = coerce_num_in_range(
-                max_segment, MAX_SEGMENT_RANGE, "max_segment", cast=int)
-        if speaker_id_threshold is not None:
-            options["speaker_id_threshold"] = coerce_num_in_range(
-                speaker_id_threshold, SPK_ID_THRESHOLD_RANGE, "speaker_id_threshold")
-        if speaker_id_margin is not None:
-            options["speaker_id_margin"] = coerce_num_in_range(
-                speaker_id_margin, SPK_ID_MARGIN_RANGE, "speaker_id_margin")
-        if scene_preset is not None:
-            options["scene_preset"] = scene_preset
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-    # 1+2. 校验扩展名 + 流式保存上传文件
-    save_path, file_ext = await _save_upload(file)
-
-    # 3. 提交到任务队列
+    save_path, _ = await _save_upload(file)
     try:
         task_id = _task_manager.submit(
-            file_path=save_path,
-            language=to_engine_language(language),
-            wav_name=file.filename,
-            identify_speakers=identify_speakers,
-            options=options,
-        )
+            file_path=save_path, owns_file=True, wav_name=file.filename, **params)
     except queue.Full:
         os.remove(save_path)
         raise HTTPException(status_code=503, detail="任务队列已满，请稍后重试")
 
     return ASRResponse(task_id=task_id)
+
+
+async def sync_asr(
+    request: Request,
+    file: UploadFile = File(...),
+    params: dict = Depends(_asr_form),
+) -> dict:
+    """直接返回与任务 result 同形的离线结果，不入队、不写任务记录。"""
+    runner = _runner
+    if runner is None:
+        raise HTTPException(status_code=503, detail="服务尚未就绪，请稍后重试")
+    save_path, _ = await _save_upload(file)
+    cancelled = Event()
+
+    def work():
+        try:
+            if not cancelled.is_set():
+                return runner.direct(save_path, **params, cancelled=cancelled.is_set)
+        finally:
+            # 超时或断连后推理可能仍在读文件，清理也由工作线程负责。
+            os.remove(save_path)
+
+    # 默认线程池可能正在等待其他任务，先快速拒绝，direct 仍在执行时原子准入。
+    try:
+        if runner.busy:
+            raise HTTPException(status_code=503, detail="转写服务繁忙，请稍后重试")
+        if await request.is_disconnected():
+            raise HTTPException(status_code=499, detail="客户端已断开连接")
+        future = asyncio.get_running_loop().run_in_executor(None, work)
+    except BaseException:
+        os.remove(save_path)
+        raise
+
+    # 上传已读完，下一条 ASGI 入站消息即断连。自提交工作线程起计时。
+    disconnect = asyncio.create_task(request.receive())
+    try:
+        done, _ = await asyncio.wait(
+            (future, disconnect), timeout=cfg.SYNC_TIMEOUT, return_when=asyncio.FIRST_COMPLETED)
+        if future not in done:
+            if disconnect in done:
+                raise HTTPException(status_code=499, detail="客户端已断开连接")
+            raise HTTPException(status_code=504, detail="同步转写等待超时")
+        try:
+            return future.result()
+        except OfflineBusy:
+            raise HTTPException(status_code=503, detail="转写服务繁忙，请稍后重试")
+        except RemoteASRError:
+            raise HTTPException(status_code=502, detail="远端转写服务请求失败")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="音频格式或时长不符合要求")
+        except Exception as exc:
+            logger.error("同步转写失败（%s）", type(exc).__name__)
+            raise HTTPException(status_code=500, detail="同步转写失败")
+    finally:
+        disconnect.cancel()
+        if not future.done():
+            cancelled.set()
+            # 保留线程任务，取走迟到的异常，避免取消尚未启动的文件清理。
+            future.add_done_callback(lambda f: None if f.cancelled() else f.exception())
+        await asyncio.gather(disconnect, return_exceptions=True)
 
 
 async def tag_audio(
@@ -215,6 +264,24 @@ async def tag_audio(
         raise HTTPException(status_code=500, detail="音频打标失败")
 
 
+async def get_policy() -> ServicePolicy:
+    """仅列出实际装配的策略。未装配对应声纹能力时不推测其配置。"""
+    if _task_manager is None:
+        raise HTTPException(status_code=503, detail="服务尚未就绪，请稍后重试")
+    offline = _capabilities.get("speaker_identification")
+    stream = _capabilities.get("stream", {}).get("speaker_identification")
+    return ServicePolicy(
+        task_persistence=_task_store is not None,
+        task_retention_days=max(0, _task_store.retention_days) if _task_store is not None else None,
+        task_result_ttl_seconds=cfg.TASK_RESULT_TTL,
+        task_cleanup_interval_seconds=cfg.TASK_CLEANUP_INTERVAL,
+        max_upload_bytes=MAX_AUDIO_FILE_SIZE * 1024 * 1024,
+        speaker_auto_enroll=cfg.SPEAKER_AUTO_ENROLL if offline else None,
+        stream_speaker_auto_enroll=cfg.STREAM_SPEAKER_AUTO_ENROLL if stream else None,
+        speaker_store_audio=cfg.SPEAKER_STORE_AUDIO if offline else None,
+    )
+
+
 async def list_tasks(
     status: str | None = None,
     history: bool = False,
@@ -238,14 +305,81 @@ async def list_tasks(
     return TaskListResponse(total=len(tasks), tasks=tasks)
 
 
+async def _history_call(operation, *args, **kwargs):
+    try:
+        return await asyncio.to_thread(operation, *args, **kwargs)
+    except HistoryUnavailable as exc:
+        logger.warning("任务历史暂不可用", exc_info=True)
+        raise HTTPException(status_code=503, detail="任务历史暂不可用，请稍后重试") from exc
+
+
+async def list_tasks_v2(
+    status: str | None = None,
+    history: bool = False,
+    limit: int = 50,
+    paged: bool = False,
+    cursor: str | None = None,
+    filename: str | None = None,
+) -> TaskListResponse:
+    """显式分页时按 (created_at, task_id) 倒序。total 仍为本次返回条数。"""
+    if not paged and cursor is None and filename is None:
+        return await list_tasks(status, history, limit)
+    if _task_manager is None:
+        raise HTTPException(status_code=503, detail="服务尚未就绪，请稍后重试")
+    if not 1 <= limit <= 500:
+        raise HTTPException(status_code=422, detail="分页 limit 必须在 1 到 500 之间")
+    before = None
+    if cursor is not None:
+        created_at, _, task_id = cursor.partition("|")
+        try:
+            datetime.fromisoformat(created_at)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="无效的任务游标")
+        if not task_id or "|" in task_id:
+            raise HTTPException(status_code=422, detail="无效的任务游标")
+        before = (created_at, task_id)
+
+    # 先取全部内存 ID，再筛选。否则库内旧状态或文件名可能让已排除的任务重新出现。
+    memory = _task_manager.list_tasks()
+    key = itemgetter("created_at", "task_id")
+    needle = (filename or "").casefold()
+    tasks = [
+        dict(task, can_delete=False) for task in memory
+        if (not status or task["status"] == status)
+        and (not needle or needle in (task.get("wav_name") or "").casefold())
+        and (before is None or key(task) < before)
+    ]
+    if history and _task_store is not None:
+        rows = await _history_call(
+            _task_store.list_history, limit + 1, status, before=before, filename=filename,
+            exclude={task["task_id"] for task in memory})
+        tasks.extend(dict(row, can_delete=True) for row in rows)
+    tasks.sort(key=key, reverse=True)
+    page = tasks[:limit]
+    next_cursor = "|".join(key(page[-1])) if len(tasks) > limit else None
+    return TaskListResponse(total=len(page), tasks=page, next_cursor=next_cursor)
+
+
 async def get_task_detail(task_id: str) -> TaskStatusResponse:
     """查询单个任务详情（含识别结果）。内存未命中时查持久化库（历史任务兜底）。"""
+    return await _task_detail(task_id, strict=False)
+
+
+async def get_task_detail_v2(task_id: str) -> TaskStatusResponse:
+    """查询单个任务详情（含识别结果）。历史库暂时不可用时返回 503，可按原编号重试。"""
+    return await _task_detail(task_id, strict=True)
+
+
+async def _task_detail(task_id: str, *, strict: bool) -> TaskStatusResponse:
     if _task_manager is None:
         raise HTTPException(status_code=503, detail="服务尚未就绪，请稍后重试")
 
     task = _task_manager.get_task(task_id)
     if not task and _task_store is not None:
-        task = await asyncio.to_thread(_task_store.get_task, task_id)
+        if strict:
+            task = await _history_call(_task_store.get_task, task_id, strict=True)
+        else:
+            task = await asyncio.to_thread(_task_store.get_task, task_id)
     if not task:
         return TaskStatusResponse(
             task_id=task_id,
@@ -272,14 +406,31 @@ async def get_task_status(task_id: str) -> TaskStatusResponse:
 
 async def cancel_asr(task_id: str) -> CancelResponse:
     """取消 ASR 任务；对仅存在于持久化库的历史（终态）任务 = 删除记录"""
+    return await cancel_asr_v2(task_id)
+
+
+async def cancel_asr_v2(
+    task_id: str, intent: Literal["cancel", "delete"] | None = None,
+) -> CancelResponse:
+    """显式取消绝不删除历史，显式删除绝不取消活动任务。省略意图保留旧行为。"""
     if _task_manager is None:
         raise HTTPException(status_code=503, detail="服务尚未就绪，请稍后重试")
 
-    previous_status = _task_manager.cancel_task(task_id)
+    if intent == "delete":
+        result = await _history_call(_task_manager.delete_history, task_id)
+        if result == "conflict":
+            raise HTTPException(status_code=409, detail="仅可删除已归档的终态任务")
+        return CancelResponse(task_id=task_id, status=result,
+                              message="历史任务记录已删除" if result == "deleted" else "任务不存在")
+
+    previous_status = await asyncio.to_thread(_task_manager.cancel_task, task_id)
+    if previous_status is None and intent == "cancel" and _task_store is not None:
+        previous_status = await _history_call(_task_store.get_status, task_id)
+        if previous_status in ("pending", "processing"):
+            raise HTTPException(status_code=409, detail="任务不在当前服务队列中")
 
     if previous_status is None:
-        # 内存不存在：若持久化库有该历史记录则删除（对终态任务"取消"即"删除"）
-        if _task_store is not None and await asyncio.to_thread(_task_store.delete_task, task_id):
+        if intent is None and _task_store is not None and await asyncio.to_thread(_task_store.delete_task, task_id):
             return CancelResponse(
                 task_id=task_id,
                 status="deleted",
@@ -313,7 +464,7 @@ async def cancel_asr(task_id: str) -> CancelResponse:
 
 
 def build_offline_router(prefix: str, *, include_deprecated: bool = False) -> APIRouter:
-    """离线批处理路由工厂；v1 与 v2 共用同一组控制器函数（零逻辑重复）。
+    """离线批处理路由工厂；v2 扩展历史查询、操作意图与部署策略。
 
     参数:
         prefix: 路由前缀，如 "/v1" 或 "/v2"
@@ -323,13 +474,17 @@ def build_offline_router(prefix: str, *, include_deprecated: bool = False) -> AP
     dep = [Depends(verify_api_key)]
     r.add_api_route("/asr", submit_asr, methods=["POST"],
                     response_model=ASRResponse, dependencies=dep)
+    if prefix == "/v2":
+        r.add_api_route("/asr/sync", sync_asr, methods=["POST"], dependencies=dep)
+        r.add_api_route("/policy", get_policy, methods=["GET"],
+                        response_model=ServicePolicy, dependencies=dep)
     r.add_api_route("/audio/tag", tag_audio, methods=["POST"], dependencies=dep)
-    r.add_api_route("/tasks", list_tasks, methods=["GET"],
-                    response_model=TaskListResponse, dependencies=dep)
-    r.add_api_route("/tasks/{task_id}", get_task_detail, methods=["GET"],
-                    response_model=TaskStatusResponse, dependencies=dep)
-    r.add_api_route("/tasks/{task_id}", cancel_asr, methods=["DELETE"],
-                    response_model=CancelResponse, dependencies=dep)
+    r.add_api_route("/tasks", list_tasks_v2 if prefix == "/v2" else list_tasks,
+                    methods=["GET"], name="list_tasks", response_model=TaskListResponse, dependencies=dep)
+    r.add_api_route("/tasks/{task_id}", get_task_detail_v2 if prefix == "/v2" else get_task_detail, methods=["GET"],
+                    name="get_task_detail", response_model=TaskStatusResponse, dependencies=dep)
+    r.add_api_route("/tasks/{task_id}", cancel_asr_v2 if prefix == "/v2" else cancel_asr, methods=["DELETE"],
+                    name="cancel_asr", response_model=CancelResponse, dependencies=dep)
     if include_deprecated:
         r.add_api_route("/asr/{task_id}", get_task_status, methods=["GET"],
                         response_model=TaskStatusResponse, dependencies=dep, deprecated=True)

@@ -1,6 +1,6 @@
 """app/pipeline/sentence_segmenter.py 单元测试。
 
-覆盖 evolution.md §二.4 的分句规则：标点强/弱切、停顿强/弱切、说话人切换强切、
+覆盖以下分句规则：标点强/弱切、停顿强/弱切、说话人切换强切、
 处理块边界标点软化、max_segment 上限二次切、英文句点保护（小数/.env/缩写）、
 词级与无词级两条定时路径、concat 不变量。
 """
@@ -57,6 +57,16 @@ def test_long_word_gap_inside_chunk_splits():
     assert [s["text"] for s in segs] == ["前半", "后半"]
 
 
+def test_long_pause_keeps_s5_sentence_spacing():
+    # S5 长音频的长停顿处不保留单独的空白，短停顿处保留原有空格。
+    chunk = {"start": 0, "end": 4, "text": "First. Second. Third.",
+             "words": [_w("First", .1, .6), _w("Second", 1.6, 2), _w("Third", 2.2, 3)]}
+    parts = []
+    segments = segment_sentences([chunk], transcript_parts=parts)
+    assert [s["text"] for s in segments] == ["First.", "Second.", " Third."]
+    assert "".join(parts) == "First.Second. Third."
+
+
 def test_short_gap_does_not_split():
     chunks = [{"start": 0.0, "end": 2.0, "text": "前半"},
               {"start": 2.1, "end": 4.0, "text": "后半"}]   # gap 0.1s < 0.8，无标点
@@ -108,6 +118,30 @@ def test_max_segment_subsplit_at_commas():
          "words": chunk["words"]}]                                   # 默认不切
     segs = segment_sentences([chunk], max_segment=5)
     assert [s["text"] for s in segs] == ["甲，", "乙，", "丙。"]       # 超 5s → 逗号细切
+
+
+def test_max_segment_avoids_isolating_zero_duration_tails():
+    words = [_w("甲", 0, 0.8), _w("乙", 0.8, 1.3), _w("丙", 1.3, 1.3),
+             _w("丁", 1.7, 1.7), _w("戊", 1.7, 1.7),
+             _w("己", 1.7, 2.5), _w("庚", 2.5, 3), _w("辛", 3.4, 3.4)]
+    chunk = {"start": 0, "end": 3.4, "text": "甲乙丙丁戊，己庚辛。", "words": words}
+    segs = segment_sentences([chunk], max_segment=1.5)
+    assert [s["text"] for s in segs] == ["甲", "乙丙丁戊，", "己", "庚辛。"]
+    assert all(0 < s["end"] - s["start"] <= 1.5 for s in segs)
+    assert [w for s in segs for w in s["words"]] == words
+
+
+@pytest.mark.parametrize(("text", "times", "expected"), [
+    ("甲乙，丙。", [(0, 0.8), (0.8, 1.4), (1.7, 1.7)], ["甲乙，", "丙。"]),
+    ("甲乙丙。", [(0, 0.2), (0.2, 1.5), (1.8, 1.8)], ["甲乙", "丙。"]),
+    ("甲乙丙。", [(0, 1.4), (1.4, 1.4), (1.8, 1.8)], ["甲乙", "丙。"]),
+])
+def test_zero_duration_tail_cannot_cross_clause_or_exceed_limit(text, times, expected):
+    words = [_w(c, *span) for c, span in zip("甲乙丙", times)]
+    segs = segment_sentences([{"start": 0, "end": times[-1][1], "text": text, "words": words}],
+                             max_segment=1.5)
+    assert [s["text"] for s in segs] == expected
+    assert segs[-1]["start"] == segs[-1]["end"] == times[-1][1]
 
 
 def test_max_segment_time_slice_when_no_punct():
@@ -256,3 +290,15 @@ def test_english_single_letter_sentence_end_splits():
     # 修复 #6：真实单字母句末（Plan A.）应正常切句
     segs = segment_sentences([{"start": 0.0, "end": 4.0, "text": "Plan A. Then go."}])
     assert [s["text"] for s in segs] == ["Plan A.", " Then go."]
+
+
+def test_adjacent_chunks_keep_partial_alignment_local():
+    chunks = [
+        {"text": "你好", "start": 0.0, "end": 1.0,
+         "words": [{"text": "你好", "start": 0.0, "end": 1.0}]},
+        {"text": "世界", "start": 1.0, "end": 2.0},
+    ]
+    segments = segment_sentences(chunks)
+    assert [s["text"] for s in segments] == ["你好", "世界"]
+    assert segments[0]["words"] == chunks[0]["words"]
+    assert "words" not in segments[1]

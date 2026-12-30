@@ -1,0 +1,65 @@
+import asyncio
+import json
+import os
+import wave
+
+from websockets.asyncio.client import connect
+from websockets.exceptions import InvalidStatus
+
+base = os.getenv("ASR_URL", "http://127.0.0.1:8765").rstrip("/")
+key = os.getenv("ASR_API_KEY")
+headers = {"Authorization": "Bearer " + key} if key else {}
+options = json.loads("{}")
+
+
+async def transcribe():
+    if not base.startswith(("http://", "https://")):
+        raise SystemExit("Check ASR_URL")
+    url = "ws" + base[4:] + "/v2/asr/stream"
+    with wave.open(os.getenv("ASR_AUDIO", "audio.wav")) as audio:
+        if audio.getparams()[:3] != (1, 2, 16000):
+            raise SystemExit("Expected mono PCM16 WAV at 16 kHz")
+        async with connect(url, additional_headers=headers, proxy=None) as ws:
+            hello = json.loads(await asyncio.wait_for(ws.recv(), 15))
+            if hello.get("type") != "session.created" or hello.get("sample_rate") != 16000:
+                raise RuntimeError("Unexpected handshake")
+            limits = hello["limits"]
+            samples = min(1600, limits["max_frame_bytes"] // 2, limits["max_backlog_bytes"] // 2)
+            if samples < 1:
+                raise RuntimeError("Invalid frame limit")
+            await ws.send(json.dumps({"type": "start", "audio_fs": 16000, "wav_name": "stream", **options}))
+            stopping = False
+
+            async def send_audio():
+                nonlocal stopping
+                while frame := audio.readframes(samples):
+                    await ws.send(frame)
+                    await asyncio.sleep(len(frame) / 32000)
+                stopping = True
+                await ws.send('{"type":"stop"}')
+
+            async with asyncio.TaskGroup() as group:
+                group.create_task(send_audio())
+                async with asyncio.timeout(audio.getnframes() / 16000 + 310):
+                    async for message in ws:
+                        event = json.loads(message)
+                        if event["type"] == "error":
+                            if event.get("fatal"):
+                                raise RuntimeError(event["code"])
+                            print("Warning:", event["code"])
+                        elif event["type"] == "final":
+                            print(event["text"], flush=True)
+                        elif event["type"] == "session.closed":
+                            if stopping and event.get("reason") == "end":
+                                return
+                            break
+                raise RuntimeError("Missing session.closed(end)")
+
+
+try:
+    asyncio.run(transcribe())
+except InvalidStatus as exc:
+    raise SystemExit(
+        f"WebSocket handshake rejected (HTTP {exc.response.status_code}). "
+        "Check ASR_API_KEY, ASR_URL, /v2/asr/stream, service readiness and session limits."
+    ) from None

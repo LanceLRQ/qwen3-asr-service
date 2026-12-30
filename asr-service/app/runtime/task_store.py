@@ -3,8 +3,8 @@
 设计文档：docs/plan/features/20260604_task_persistence/task-persistence-design.md
 - 只做"结果可查"，不做"断点续跑"：重启时悬挂任务收口为 failed（close_dangling）；
 - 过期清理仅在服务启动时执行（cleanup_expired），retention_days=0 表示永不清理；
-- 容错契约：所有方法内部捕获 sqlite3.Error → WARN 日志 + 返回空值，
-  绝不向主链路抛错（与 punc/speaker 同一哲学——附属能力不拖垮任务执行）。
+- 容错契约：默认捕获 sqlite3.Error 并返回空值，不影响任务执行。
+  需要区分故障与未命中的历史操作向路由抛出 HistoryUnavailable。
 
 线程模型：写路径来自 TaskManager 工作线程（同步调用）；路由读路径经
 asyncio.to_thread 下沉。单连接 + 模块内线程锁串行化所有访问。
@@ -44,6 +44,11 @@ CREATE INDEX IF NOT EXISTS idx_tasks_finished ON tasks(finished_at);
 
 # list_history / get_task 共用的摘要列（result 仅 get_task 单独取，避免列表查询拖大体积）
 _SUMMARY_COLS = "task_id, status, progress, language, wav_name, created_at, finished_at, error"
+_ARCHIVED = "finished_at IS NOT NULL AND status IN ('completed', 'failed', 'cancelled')"
+
+
+class HistoryUnavailable(RuntimeError):
+    """显式历史操作失败，调用方不能将它解释为无记录。"""
 
 
 class TaskStore:
@@ -59,6 +64,7 @@ class TaskStore:
         # 连接被 TaskManager 工作线程与 to_thread 线程池共用，靠 self._lock 串行化
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._conn.create_function("casefold", 1, lambda name: (name or "").casefold())
         # auto_vacuum 须在建表前设置才对新库生效；存量库该 PRAGMA 已持久化
         self._conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
         self._conn.execute("PRAGMA journal_mode=WAL")
@@ -144,8 +150,8 @@ class TaskStore:
 
     # ─── 读路径（路由经 asyncio.to_thread 调用）───
 
-    def get_task(self, task_id: str) -> dict | None:
-        """单任务查询（含 result），未命中或库异常返回 None。"""
+    def get_task(self, task_id: str, *, strict: bool = False) -> dict | None:
+        """查询单个任务。严格模式仅在未命中时返回 None。"""
         with self._lock:
             try:
                 row = self._conn.execute(
@@ -153,6 +159,8 @@ class TaskStore:
                     (task_id,),
                 ).fetchone()
             except sqlite3.Error as e:
+                if strict:
+                    raise HistoryUnavailable from e
                 logger.warning(f"任务持久化读取失败: {e}")
                 return None
         if row is None:
@@ -166,30 +174,61 @@ class TaskStore:
                 task["result"] = None
         return task
 
-    def list_history(self, limit: int = 50, status: str | None = None) -> list[dict]:
-        """终态任务摘要（不含 result），created_at 倒序；status 过滤下推 SQL，保证 limit 语义。"""
-        sql = f"SELECT {_SUMMARY_COLS} FROM tasks WHERE finished_at IS NOT NULL"
-        params: tuple = (limit,)
+    def get_status(self, task_id: str) -> str | None:
+        """意图校验仅读状态，避免为一次取消加载完整结果。"""
+        with self._lock:
+            try:
+                row = self._conn.execute("SELECT status FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+                return row["status"] if row else None
+            except sqlite3.Error as e:
+                raise HistoryUnavailable from e
+
+    def list_history(self, limit: int = 50, status: str | None = None, *,
+                     before: tuple[str, str] | None = None, filename: str | None = None,
+                     exclude: set[str] | None = None) -> list[dict]:
+        """只读摘要。分页时最多多取内存条数，保证排除全部重复项后仍能填满本页。"""
+        where = _ARCHIVED if exclude is not None else "finished_at IS NOT NULL"
+        sql = f"SELECT {_SUMMARY_COLS} FROM tasks WHERE {where}"
+        params = []
         if status:
             sql += " AND status=?"
-            params = (status, limit)
-        sql += " ORDER BY created_at DESC LIMIT ?"
+            params.append(status)
+        if filename:
+            sql += " AND instr(casefold(wav_name), ?) > 0"
+            params.append(filename.casefold())
+        if before:
+            sql += " AND (created_at, task_id) < (?, ?)"
+            params.extend(before)
+        sql += " ORDER BY created_at DESC"
+        if exclude is not None:
+            sql += ", task_id DESC"
+        sql += " LIMIT ?"
+        params.append(limit + len(exclude) if exclude else limit)
         with self._lock:
             try:
                 rows = self._conn.execute(sql, params).fetchall()
             except sqlite3.Error as e:
+                if exclude is not None:
+                    raise HistoryUnavailable from e
                 logger.warning(f"任务持久化读取失败: {e}")
                 return []
+        if exclude:
+            rows = [row for row in rows if row["task_id"] not in exclude][:limit]
         return [dict(r) for r in rows]
 
-    def delete_task(self, task_id: str) -> bool:
+    def delete_task(self, task_id: str, *, terminal_only: bool = False) -> bool:
         """删除历史记录（DELETE /tasks/{id} 对终态任务的语义）。"""
+        sql = "DELETE FROM tasks WHERE task_id=?"
+        if terminal_only:
+            sql += f" AND {_ARCHIVED}"
         with self._lock:
             try:
-                cur = self._conn.execute("DELETE FROM tasks WHERE task_id=?", (task_id,))
-                self._conn.commit()
+                with self._conn:
+                    cur = self._conn.execute(sql, (task_id,))
                 return cur.rowcount > 0
             except sqlite3.Error as e:
+                if terminal_only:
+                    raise HistoryUnavailable from e
                 logger.warning(f"任务持久化删除失败: {e}")
                 return False
 

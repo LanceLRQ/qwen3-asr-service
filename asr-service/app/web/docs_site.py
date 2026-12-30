@@ -11,7 +11,7 @@
 
 import html
 import logging
-import os
+from pathlib import Path
 import posixpath
 import re
 
@@ -19,46 +19,28 @@ import markdown
 from markdown.extensions import Extension
 from markdown.treeprocessors import Treeprocessor
 
-from app.config import BASE_DIR
+from app.web.page import load_page
 
 logger = logging.getLogger(__name__)
 
 GITHUB_BLOB_BASE = "https://github.com/LanceLRQ/qwen3-asr-service/blob/main"
 GITHUB_RAW_BASE = "https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main"
 DOCS_ROUTE_PREFIX = "/web-ui/docs"
-# 文档内图片 docs/images/* 重写到此前缀（由 main 静态挂载 docs/images），离线可用
+# 文档内图片 docs/images/* 重写到此前缀（由网页宿主挂载 docs/images），离线可用
 DOCS_MEDIA_PREFIX = "/web-ui/docs-media"
 DOCS_MEDIA_RELROOT = "docs/images/"
+SKILL_FILE = "skills/qwen3-asr-service/SKILL.md"
 
-# 仓库根：源码部署 = asr-service 的父目录；Docker 镜像 COPY docs/ → /docs、
-# README*.md → / 保持同布局（WORKDIR /app 的父目录即 /）
-REPO_ROOT = os.path.dirname(BASE_DIR)
-
-_TEMPLATE_PATH = os.path.join(os.path.dirname(__file__), "docs_template.html")
-_template: str | None = None
-
-
-def _get_template() -> str | None:
-    """懒加载页面模板；缺失时记录错误并返回 None（路由层转 404），不影响模块导入。"""
-    global _template
-    if _template is None:
-        try:
-            with open(_TEMPLATE_PATH, encoding="utf-8") as f:
-                _template = f.read()
-        except OSError as e:
-            logger.error(f"文档模板读取失败: {e}")
-            return None
-    return _template
-
-# 侧边导航顺序与短标题（slug 去 _en 后缀为键；不在表中的文档排在末尾、用文档 h1 兜底）
+# 侧边导航顺序与短标题（slug 去 _en 后缀为键；不在表中的文档排在末尾、用文件名兜底）
 # api/v2/* 为 API v2 概览下的子文档，导航中缩进显示（见 _build_nav 的 sub 类）
 _NAV_ORDER = [
-    "readme", "deployment", "configuration", "troubleshooting", "development",
+    "readme", "webui", "deployment", "configuration", "troubleshooting", "development",
     "api/v2", "api/v2/basics", "api/v2/transcription", "api/v2/tasks", "api/v2/speakers",
     "api/v1", "api/compat", "api/compat/openai", "api/compat/dashscope", "architecture",
 ]
 _NAV_TITLES = {
     "readme": ("项目主页", "Home"),
+    "webui": ("WebUI 使用指南", "WebUI guide"),
     "deployment": ("部署指南", "Deployment"),
     "configuration": ("配置文档", "Configuration"),
     "troubleshooting": ("调优与排错", "Tuning & Troubleshooting"),
@@ -73,10 +55,8 @@ _NAV_TITLES = {
     "api/compat/openai": ("OpenAI 兼容", "OpenAI"),
     "api/compat/dashscope": ("DashScope 兼容", "DashScope"),
     "architecture": ("架构说明", "Architecture"),
+    "vllm-vs-standard": ("vLLM 引擎特性总览", "vLLM Engine Feature Overview"),
 }
-
-_registry: dict | None = None
-_page_cache: dict[str, str] = {}
 
 
 def _github_slugify(value: str, separator: str) -> str:
@@ -106,61 +86,25 @@ def _slug_lang(slug: str) -> tuple[bool, str, str]:
     return is_en, base, (base if is_en else f"{slug}_en")
 
 
-def _read_title(path: str) -> str | None:
-    """取文档首个一级标题作为页面标题。"""
-    try:
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                if line.startswith("# "):
-                    return line[2:].strip()
-    except OSError:
-        pass
-    return None
-
-
-def _scan_registry() -> dict:
-    """扫描白名单目录构建 slug → {relpath, title} 注册表。"""
-    candidates = ["README.md", "README_zh.md"]
+def _scan_registry(repo_root: Path) -> dict:
+    """只注册白名单目录中的公开文档，不跟随指向其它目录的符号链接。"""
+    candidates = [repo_root / "README.md", repo_root / "README_zh.md"]
     for sub in ("docs", "docs/api", "docs/api/v2", "docs/api/compat"):
-        d = os.path.join(REPO_ROOT, sub)
-        if os.path.isdir(d):
-            candidates += [
-                f"{sub}/{name}" for name in sorted(os.listdir(d)) if name.endswith(".md")
-            ]
+        directory = repo_root / sub
+        if directory.is_dir() and directory.resolve() == directory:
+            candidates.extend(sorted(directory.glob("*.md")))
     registry = {}
-    repo_real = os.path.realpath(REPO_ROOT)
-    for rel in candidates:
-        path = os.path.join(REPO_ROOT, rel)
-        if not os.path.isfile(path):
+    for path in candidates:
+        if not path.is_file() or path.is_symlink():
             continue
-        # 防符号链接逃逸：实际路径必须落在仓库根内
-        if os.path.commonpath([os.path.realpath(path), repo_real]) != repo_real:
-            logger.warning(f"文档 {rel} 实际路径越出仓库根，已跳过")
-            continue
-        slug = _slug_for(rel)
-        registry[slug] = {
+        rel = path.relative_to(repo_root).as_posix()
+        registry[_slug_for(rel)] = {
             "relpath": rel,
-            "title": _read_title(path) or os.path.basename(rel),
+            "title": path.stem,
         }
+    if not registry:
+        logger.warning("文档中心未发现任何文档（扫描根：%s），/web-ui/docs 将返回 404", repo_root)
     return registry
-
-
-def get_registry() -> dict:
-    global _registry
-    if _registry is None:
-        _registry = _scan_registry()
-        if not _registry:
-            logger.warning(
-                f"文档中心未发现任何文档（扫描根：{REPO_ROOT}），/web-ui/docs 将返回 404"
-            )
-    return _registry
-
-
-def reset_cache() -> None:
-    """清空注册表与渲染缓存（测试用）。"""
-    global _registry
-    _registry = None
-    _page_cache.clear()
 
 
 class _LinkRewriter(Treeprocessor):
@@ -251,47 +195,64 @@ def _build_nav(active_slug: str, registry: dict) -> str:
     return "\n      ".join(items)
 
 
-def render_doc_page(slug: str) -> str | None:
-    """渲染整页 HTML；slug 不在注册表或文档不可读时返回 None（路由层转 404）。"""
-    registry = get_registry()
-    info = registry.get(slug)
-    if info is None:
-        return None
-    cached = _page_cache.get(slug)
-    if cached is not None:
-        return cached
+class DocsSite:
+    """首次访问帮助时创建，注册表和页面缓存仅属于本次挂载。"""
 
-    path = os.path.join(REPO_ROOT, info["relpath"])
-    try:
-        with open(path, encoding="utf-8") as f:
-            text = f.read()
-    except OSError as e:
-        logger.warning(f"文档读取失败 {info['relpath']}: {e}")
-        return None
+    def __init__(self, repo_root: Path):
+        self.repo_root = repo_root
+        self.registry = _scan_registry(repo_root)
+        self._page_cache: dict[str, str] = {}
 
-    template = _get_template()
-    if template is None:
-        return None
+    def render_doc_page(self, slug: str) -> str | None:
+        """渲染整页 HTML；slug 不在注册表或文档不可读时返回 None（路由层转 404）。"""
+        registry = self.registry
+        info = registry.get(slug)
+        if info is None:
+            return None
+        cached = self._page_cache.get(slug)
+        if cached is not None:
+            return cached
 
-    rel_to_slug = {v["relpath"]: k for k, v in registry.items()}
-    md = markdown.Markdown(
-        extensions=[
-            "tables",
-            "fenced_code",
-            "toc",
-            _LinkRewriteExtension(posixpath.dirname(info["relpath"]), rel_to_slug),
-        ],
-        extension_configs={"toc": {"slugify": _github_slugify}},
-    )
-    # 中英对侧 slug（仅当对侧存在时注入）：供前端语言切换/首访自动跳版本
-    is_en, _, alt = _slug_lang(slug)
-    page = (
-        template
-        .replace("__DOC_TITLE__", html.escape(info["title"]))
-        .replace("__DOC_NAV__", _build_nav(slug, registry))
-        .replace("__DOC_LANG__", "en" if is_en else "zh")
-        .replace("__DOC_ALT_SLUG__", alt if alt in registry else "")
-        .replace("__DOC_BODY__", md.convert(text))
-    )
-    _page_cache[slug] = page
-    return page
+        path = self.repo_root / info["relpath"]
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as e:
+            logger.warning(f"文档读取失败 {info['relpath']}: {e}")
+            return None
+
+        template = load_page("docs_template")
+        title = next((line[2:].strip() for line in text.splitlines() if line.startswith("# ")), path.name)
+
+        rel_to_slug = {v["relpath"]: k for k, v in registry.items()}
+        is_readme = slug in ("readme", "readme_zh")
+        md = markdown.Markdown(
+            extensions=[
+                "tables",
+                "fenced_code",
+                "toc",
+                *(["md_in_html"] if is_readme else []),
+                _LinkRewriteExtension(posixpath.dirname(info["relpath"]), rel_to_slug),
+            ],
+            extension_configs={"toc": {"slugify": _github_slugify}},
+        )
+        # 中英对侧 slug（仅当对侧存在时注入）：供前端语言切换/首访自动跳版本
+        is_en, _, alt = _slug_lang(slug)
+        skill = ""
+        if is_readme:
+            source = self.repo_root / SKILL_FILE
+            try:
+                if source.is_file() and source.resolve() == source:
+                    skill = source.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                logger.warning("无法读取随包 Skill，保留在线地址")
+        page = (
+            template
+            .replace("__DOC_TITLE__", html.escape(title))
+            .replace("__DOC_NAV__", _build_nav(slug, registry))
+            .replace("__DOC_LANG__", "en" if is_en else "zh")
+            .replace("__DOC_ALT_SLUG__", alt if alt in registry else "")
+            .replace("__DOC_BODY__", md.convert(text))
+            .replace("__DOC_SKILL__", html.escape(skill))
+        )
+        self._page_cache[slug] = page
+        return page

@@ -73,11 +73,18 @@ def test_feed_and_finish_sequence():
     assert [c[0] for c in eng._model.calls] == ["init", "feed", "feed", "finish"]
 
 
-def test_is_loaded():
+def test_is_loaded(monkeypatch):
+    from unittest.mock import Mock
+
+    empty_cache = Mock()
+    monkeypatch.setattr("torch.cuda.empty_cache", empty_cache)
     eng = VLLMASREngine()
     assert eng.is_loaded is False
     eng._model = _MockModel()
     assert eng.is_loaded is True
+    eng.unload()
+    assert eng.is_loaded is False
+    empty_cache.assert_called_once()
 
 
 def test_align_device_normalized():
@@ -91,3 +98,55 @@ def test_infer_batch_size_default_bounded():
     """对齐/ASR 批大小默认有界（4，非 -1）：防长音频把全部 180s 块一次对齐致 OOM。"""
     assert VLLMASREngine()._infer_batch_size == 4
     assert VLLMASREngine(infer_batch_size=1)._infer_batch_size == 1
+
+
+def test_speech_detectors_isolate_partial_frames_and_reject_spikes():
+    from unittest.mock import Mock
+
+    engine = _engine_with_model()
+    engine._speech_model = Mock(side_effect=lambda frame, sr: frame[0])
+    first, second = engine.new_speech_detector(), engine.new_speech_detector()
+    speech = np.ones(512, np.float32)
+    assert not first(speech[:320])
+    assert not second(speech)
+    assert not first(speech[320:])
+    assert not second(speech * 0)
+    assert first(speech)
+    assert not second(speech)
+    assert second(speech)
+    engine._speech_model.assert_not_called()
+
+
+def test_speech_spans_preserve_tail_and_isolate_model_state(monkeypatch):
+    import sys
+
+    engine = _engine_with_model()
+    engine._speech_model = SimpleNamespace(used=False)
+    wav = np.ones(32004, np.float32)
+
+    def timestamps(audio, model, *, sampling_rate, min_speech_duration_ms, min_silence_duration_ms, **kwargs):
+        assert (sampling_rate, min_speech_duration_ms, min_silence_duration_ms) == (16000, 180, 350)
+        assert not model.used
+        model.used = True
+        return [{"start": 1600, "end": 9600}, {"start": 19200, "end": len(audio)}]
+
+    monkeypatch.setitem(sys.modules, "silero_vad", SimpleNamespace(get_speech_timestamps=timestamps))
+    assert engine.speech_spans(wav, min_speech_ms=180, end_silence_ms=350) == [(100, 600), (1200, 2000)]
+    assert not engine._speech_model.used
+
+
+def test_speech_spans_cancel_during_scan(monkeypatch):
+    import sys
+
+    cancelled = False
+
+    def timestamps(audio, model, *, progress_tracking_callback, **kwargs):
+        nonlocal cancelled
+        cancelled = True
+        progress_tracking_callback(10)
+        raise AssertionError("取消后不应继续扫描")
+
+    monkeypatch.setitem(sys.modules, "silero_vad", SimpleNamespace(get_speech_timestamps=timestamps))
+    engine = _engine_with_model()
+    assert engine.speech_spans(np.ones(16000, np.float32), min_speech_ms=200,
+                               end_silence_ms=300, cancelled=lambda: cancelled) == []

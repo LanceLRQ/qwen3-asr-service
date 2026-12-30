@@ -1,25 +1,25 @@
-/* 实时转写页（Vue 3 + Naive UI，无构建 UMD）。
- * 协议：WS /v2/asr/stream（?token= 鉴权），start/binary/stop 信封；
- * 麦克风经 AudioWorklet（/web-ui/assets/pcm-worklet.js）采集，主线程重采样 16k Int16；
- * 文件模拟推流优先 ffmpeg-wasm（CDN 懒加载，失败回退浏览器原生解码），200ms 分帧 + 1MB 背压。
- */
+import './common.js'
+import { LanguagePicker, ParamHelp } from './parameters.js'
+import { newSession, streamControls } from './session.js'
+
 (function () {
   'use strict';
-  const { ref, reactive, computed, watch, onMounted, onBeforeUnmount } = Vue;
-  const { fmtMs, fmtBytes, spkIdx, apiKey, mountApp, makeT, locale } = window.AsrCommon;
+  const { ref, shallowRef, reactive, computed, watch, onBeforeUnmount } = Vue;
+  const { fmtMs, fmtBytes, spkIdx, apiKey, mountApp, makeT, locale, tr, ready, service,
+    refreshService, reportAuth, openKey, loadPolicy, recordFailure, popup, sceneLabel, sceneCls } = window.AsrCommon;
 
   const M = {
     zh: {
       // 页面标题
       'page.title': '实时转写 - Qwen3-ASR Service',
       // 能力告警
-      'cap.warning': '当前服务未启用实时端点。请用 --serve-mode standard --enable-stream 启动后刷新本页。',
+      'cap.warning': '当前服务未启用实时转写。',
       // 状态条（statusKey → 文案）
       'st.idle': '未连接', 'st.connecting': '连接中…', 'st.connected': '已连接 · {0}',
       'st.recording': '录音中…', 'st.pushing': '推流中…', 'st.loadingFf': '正在加载转码器 (ffmpeg-wasm)…',
-      'st.micStopped': '已停止，等待末段结果…', 'st.fileDone': '推流完成，等待末段结果…',
-      'st.fileStopped': '已停止', 'st.disconnected': '已断开', 'st.disconnectedCode': '已断开 ({0})',
-      'st.sessionClosed': '会话结束',
+      'st.micStopped': '已停止，等待末段结果…', 'st.fileStopped': '已停止推流，等待末段结果…', 'st.fileDone': '推流完成，等待末段结果…',
+      'st.disconnected': '已断开', 'st.disconnectedCode': '已断开 ({0})',
+      'st.sessionClosed': '收尾完成', 'st.forced': '已强制结束',
       // 会话协议卡片：标量标签（版本/模式/后端/采样率；协议 ID 以等宽原样呈现，无需标签）
       'cap.version': 'v', 'cap.mode': '模式', 'cap.backend': '后端',
       'cap.sampleRate': '采样率', 'cap.capabilities': '能力',
@@ -29,72 +29,68 @@
       'cap.flag.languages_auto': '自动语种', 'cap.flag.speaker_labels': '说话人分离',
       'cap.flag.speaker_identification': '声纹识别', 'cap.flag.noise_filter_tunable': '降噪可调',
       'cap.flag.speaker_tunable': '说话人可调', 'cap.flag.endpoint_tunable': '断句可调',
+      'cap.flag.language_hint': '语言提示', 'cap.flag.chunk_size_tunable': '解码块长可调',
+      'cap.flag.scene_preset_tunable': '场景预设可调',
       'cap.flag.output_toggles': '输出可控', 'cap.flag.scene': '场景识别',
-      'scene.silence': '静音', 'scene.speech': '语音', 'scene.singing': '歌唱',
-      'scene.music': '音乐', 'scene.other': '其它',
       'scene.preset': '场景预设',
       'preset.balanced': '均衡（人声优先）', 'preset.live': '直播（人声优先+清唱偏置）',
       'preset.music': '音乐优先',
-      'cap.tip.partial_results': '需 vLLM 模式才支持（当前 vad-offline 后端按段输出，不产增量结果）',
+      'cap.tip.partial_results': 'vLLM 原生流式和远端 Qwen 流式后端支持句中更新',
       // 诊断指标
       'diag.sent': '发送速率', 'diag.recv': '接收速率', 'diag.buf': '发送缓冲',
       'diag.frame': '最大帧', 'diag.stall': '渲染延迟',
       'diag.unit.frame': '帧/s', 'diag.unit.msg': '条/s', 'diag.unit.kb': 'KB',
       'diag.unit.sample': '样本', 'diag.unit.ms': 'ms',
       // 输入源面板
-      'panel.input': '输入源', 'input.langPlaceholder': '语言（默认 auto，如 zh / en）',
-      'input.identify': '声纹识别（真名标注）',
+      'panel.input': '输入源', 'input.langPlaceholder': '自动检测，如 zh / en',
+      'input.identify': '匹配声纹库，可能自动登记',
       'input.returnId': '返回声纹 ID（UUID，供客户端记忆）',
-      'input.appendMode': '追加输出（保留上次结果，分隔续写）',
       // 声纹登记面板
       'spk.panel': '声纹登记', 'spk.empty': '说话后此处列出本场说话人',
       'spk.consent': '我已获得说话人同意（声纹属生物识别信息）',
       'spk.namePlaceholder': '输入姓名',
       'spk.enroll': '登记', 'spk.enrolled': '已登记',
-      'spk.needConsent': '请先勾选「已获得说话人同意」',
-      'spk.idTip': '点击复制 UUID', 'spk.copied': '已复制 UUID',
+      'spk.idTip': '点击复制 UUID',
       // 高级设置（随 start 消息按会话覆盖）
-      'adv.title': '高级设置（可选覆盖）',
-      'adv.hint': '留空＝用服务端默认；关闭开关＝本次会话不执行该步骤。会话进行中不可改。',
-      'adv.farfield': '远场降噪', 'adv.noiseFilter': '段级降噪过滤', 'adv.energyFloor': '能量门 (dBFS)', 'adv.snrMin': '信噪比门 (dB)',
-      'adv.timing': '断句 / 分段', 'adv.endSilence': '断句尾静音 (ms)', 'adv.segmentSec': '长句切分 (秒)',
-      'adv.speaker': '说话人', 'adv.diarize': '说话人分离', 'adv.spkThreshold': '归簇阈值 (余弦 0.2–0.9)', 'adv.spkMinSeg': '短段门槛 (ms)', 'adv.spkMax': '说话人上限',
-      'adv.idThreshold': '识别阈值 (余弦 0–1)', 'adv.idMargin': '区分余量 (余弦 0–1)',
-      'adv.output': '输出内容', 'adv.punc': '标点恢复', 'adv.words': '词级时间戳', 'adv.default': '默认',
-      'warn.ignored': '部分参数因功能未启用被忽略：{0}',
+      'adv.title': '高级设置',
+      'adv.hint': '留空沿用服务默认值。开始后锁定本场设置。',
+      'adv.noiseFilter': '段级降噪过滤', 'adv.energyFloor': '能量门 (dBFS)', 'adv.snrMin': '信噪比门 (dB)',
+      'adv.endSilence': '断句尾静音 (ms)', 'adv.segmentSec': '长句切分 (秒)',
+      'adv.chunkSize': '解码块长 (秒)',
+      'adv.speaker': '说话人', 'adv.diarize': '说话人分离', 'adv.spkThreshold': '归簇阈值 (余弦)', 'adv.spkMinSeg': '短段门槛 (ms)', 'adv.spkMax': '说话人上限',
+      'adv.idThreshold': '识别阈值 (余弦)', 'adv.idMargin': '区分余量 (余弦)',
+      'adv.punc': '额外标点恢复', 'adv.words': '词级时间戳', 'adv.default': '默认',
+      'warn.ignored': '以下参数未生效：{0}', 'warn.failed': '{0}不完整',
       'tab.mic': '麦克风', 'tab.file': '文件模拟',
       // 麦克风
       'mic.start': '开始录音', 'mic.stop': '停止录音', 'mic.forceClose': '强制断开',
       'mic.hint': '点击后授权麦克风，边说边转写。',
       // 文件模拟
       'file.dragHint': '点击或拖拽选择音频文件',
-      'file.frameNote': '解码后按 200ms 分帧模拟实时推流',
+      'file.frameNote': '解码后分帧推流，每帧最长 200 ms',
       'file.useFfmpeg': '用 ffmpeg-wasm 解码（兼容更多格式）',
-      'file.ffmpegTip': '遇到浏览器无法解码的封装/编码时启用。按需加载 ffmpeg-wasm 转码器：需外网，首次约 25–30MB，仅本次会话加载一次；加载失败自动回退浏览器原生解码。',
+      'file.ffmpegTip': '遇到浏览器无法解码的封装/编码时启用。按需加载 ffmpeg-wasm 转码器：需外网，首次约 25–30MB；加载失败自动回退浏览器原生解码。',
       'file.ffLoading': '正在加载转码器 (ffmpeg-wasm)，首次约 25–30MB…',
       'file.noThrottle': '不限速（自适应最大速率）',
       'file.start': '开始模拟推流', 'file.stop': '停止', 'file.forceClose': '强制断开',
-      'file.longHint': '默认浏览器原生解码 → 转 16k 单声道 → 200ms 分帧推流，模拟实时输入。勾选不限速时按服务端积压上限自适应控速，不会触发 backlog_overflow。',
+      'file.longHint': '默认浏览器原生解码 → 转 16k 单声道 → 200ms 分帧推流，模拟实时输入。勾选不限速时按服务端积压上限自适应控速，积压过多时服务可能断开连接。',
       // 提示与错误
-      'err.micAccess': '麦克风访问失败: {0}', 'err.worklet': 'AudioWorklet 加载失败: {0}',
-      'err.noFile': '请先选择音频文件。', 'err.decode': '音频解码失败: {0}',
-      'err.code': '[{0}] {1}',
       'err.authFailed': '鉴权失败：请检查 API Key。',
       'err.concurrencyFull': '并发会话已满（1013）。',
-      'err.notReady': '实时端点未就绪：请用 --serve-mode standard --enable-stream 启动服务。',
+      'err.notReady': '实时端点未就绪，请检查服务状态。',
       // 转写结果
-      'panel.result': '转写结果', 'result.waiting': '等待音频输入…', 'result.words': '({0} 词)', 'result.divider': '新一段',
+      'panel.result': '转写结果', 'result.waiting': '等待音频输入…', 'result.divider': '新会话',
       // 协议日志
       'log.title': '协议日志', 'log.clear': '清空', 'log.empty': '（暂无消息）',
     },
     en: {
       'page.title': 'Live Transcription - Qwen3-ASR Service',
-      'cap.warning': 'The live endpoint is not enabled. Start with --serve-mode standard --enable-stream, then refresh this page.',
+      'cap.warning': 'Live transcription is disabled.',
       'st.idle': 'Disconnected', 'st.connecting': 'Connecting…', 'st.connected': 'Connected · {0}',
       'st.recording': 'Recording…', 'st.pushing': 'Streaming…', 'st.loadingFf': 'Loading transcoder (ffmpeg-wasm)…',
-      'st.micStopped': 'Stopped, waiting for final segment…', 'st.fileDone': 'Streaming done, waiting for final segment…',
-      'st.fileStopped': 'Stopped', 'st.disconnected': 'Disconnected', 'st.disconnectedCode': 'Disconnected ({0})',
-      'st.sessionClosed': 'Session closed',
+      'st.micStopped': 'Stopped, waiting for final segment…', 'st.fileStopped': 'Stream stopped, waiting for final segment…', 'st.fileDone': 'Streaming done, waiting for final segment…',
+      'st.disconnected': 'Disconnected', 'st.disconnectedCode': 'Disconnected ({0})',
+      'st.sessionClosed': 'Finalized', 'st.forced': 'Force closed',
       'cap.version': 'v', 'cap.mode': 'Mode', 'cap.backend': 'Backend',
       'cap.sampleRate': 'Sample rate', 'cap.capabilities': 'Capabilities',
       'sess.title': 'Session protocol',
@@ -102,247 +98,307 @@
       'cap.flag.languages_auto': 'Auto language', 'cap.flag.speaker_labels': 'Speaker labels',
       'cap.flag.speaker_identification': 'Speaker ID', 'cap.flag.noise_filter_tunable': 'Denoise tunable',
       'cap.flag.speaker_tunable': 'Speaker tunable', 'cap.flag.endpoint_tunable': 'Endpoint tunable',
+      'cap.flag.language_hint': 'Language hints', 'cap.flag.chunk_size_tunable': 'Chunk size tunable',
+      'cap.flag.scene_preset_tunable': 'Scene preset tunable',
       'cap.flag.output_toggles': 'Output toggles', 'cap.flag.scene': 'Scene',
-      'scene.silence': 'Silence', 'scene.speech': 'Speech', 'scene.singing': 'Singing',
-      'scene.music': 'Music', 'scene.other': 'Other',
       'scene.preset': 'Scene preset',
       'preset.balanced': 'Balanced (vocal-priority)', 'preset.live': 'Live (vocal + a-cappella bias)',
       'preset.music': 'Music-first',
-      'cap.tip.partial_results': 'Requires vLLM mode (the current vad-offline backend emits per segment, not incrementally)',
+      'cap.tip.partial_results': 'Available with native vLLM streaming or the remote Qwen streaming backend',
       'diag.sent': 'Send rate', 'diag.recv': 'Recv rate', 'diag.buf': 'Send buffer',
       'diag.frame': 'Max frame', 'diag.stall': 'Render lag',
       'diag.unit.frame': 'fr/s', 'diag.unit.msg': 'msg/s', 'diag.unit.kb': 'KB',
       'diag.unit.sample': 'samples', 'diag.unit.ms': 'ms',
-      'panel.input': 'Input source', 'input.langPlaceholder': 'Language (default auto, e.g. zh / en)',
-      'input.identify': 'Speaker identification (label real names)',
+      'panel.input': 'Input source', 'input.langPlaceholder': 'Auto, e.g. zh / en',
+      'input.identify': 'Match voiceprints. May auto-enroll.',
       'input.returnId': 'Return voiceprint ID (UUID, for the client to remember)',
-      'input.appendMode': 'Append output (keep previous results, continue after a divider)',
       'spk.panel': 'Voiceprint enrollment', 'spk.empty': 'Speakers will be listed here once they talk',
       'spk.consent': 'I have the speaker’s consent (voiceprint is biometric data)',
       'spk.namePlaceholder': 'Enter a name',
       'spk.enroll': 'Enroll', 'spk.enrolled': 'Enrolled',
-      'spk.needConsent': 'Please confirm consent first',
-      'spk.idTip': 'Click to copy UUID', 'spk.copied': 'UUID copied',
-      'adv.title': 'Advanced (optional overrides)',
-      'adv.hint': 'Empty = server default; turning a switch off skips that step. Locked while a session is active.',
-      'adv.farfield': 'Far-field denoise', 'adv.noiseFilter': 'Segment denoise gate', 'adv.energyFloor': 'Energy gate (dBFS)', 'adv.snrMin': 'SNR gate (dB)',
-      'adv.timing': 'Endpoint / segment', 'adv.endSilence': 'End silence (ms)', 'adv.segmentSec': 'Max segment (s)',
-      'adv.speaker': 'Speaker', 'adv.diarize': 'Speaker diarization', 'adv.spkThreshold': 'Cluster threshold (cosine 0.2–0.9)', 'adv.spkMinSeg': 'Min segment (ms)', 'adv.spkMax': 'Max speakers',
-      'adv.idThreshold': 'ID threshold (cosine 0–1)', 'adv.idMargin': 'ID margin (cosine 0–1)',
-      'adv.output': 'Output', 'adv.punc': 'Punctuation', 'adv.words': 'Word timestamps', 'adv.default': 'default',
-      'warn.ignored': 'Some params were ignored (feature not enabled): {0}',
+      'spk.idTip': 'Click to copy UUID',
+      'adv.title': 'Advanced settings',
+      'adv.hint': 'Empty fields use service defaults. Settings lock during a session.',
+      'adv.noiseFilter': 'Segment denoise gate', 'adv.energyFloor': 'Energy gate (dBFS)', 'adv.snrMin': 'SNR gate (dB)',
+      'adv.endSilence': 'End silence (ms)', 'adv.segmentSec': 'Max segment (s)',
+      'adv.chunkSize': 'Decoding chunk (s)',
+      'adv.speaker': 'Speaker', 'adv.diarize': 'Speaker diarization', 'adv.spkThreshold': 'Cluster threshold (cosine)', 'adv.spkMinSeg': 'Min segment (ms)', 'adv.spkMax': 'Max speakers',
+      'adv.idThreshold': 'ID threshold (cosine)', 'adv.idMargin': 'ID margin (cosine)',
+      'adv.punc': 'Restore punctuation', 'adv.words': 'Word timestamps', 'adv.default': 'default',
+      'warn.ignored': 'Ignored options: {0}', 'warn.failed': 'Incomplete processing: {0}',
       'tab.mic': 'Microphone', 'tab.file': 'File simulation',
       'mic.start': 'Start recording', 'mic.stop': 'Stop recording', 'mic.forceClose': 'Force disconnect',
       'mic.hint': 'Grant microphone access, then speak to transcribe live.',
       'file.dragHint': 'Click or drag to select an audio file',
-      'file.frameNote': 'Decoded then framed at 200ms to simulate live streaming',
+      'file.frameNote': 'Streams decoded audio in frames of up to 200 ms.',
       'file.useFfmpeg': 'Decode with ffmpeg-wasm (more formats)',
-      'file.ffmpegTip': 'Enable for containers/codecs the browser cannot decode. Lazily loads the ffmpeg-wasm transcoder: needs internet, ~25–30MB on first use, loaded once per session; falls back to native decoding on failure.',
+      'file.ffmpegTip': 'Enable for containers/codecs the browser cannot decode. Lazily loads the ffmpeg-wasm transcoder: needs internet, ~25–30MB on first use; falls back to native decoding on failure.',
       'file.ffLoading': 'Loading transcoder (ffmpeg-wasm), ~25–30MB on first use…',
       'file.noThrottle': 'Unthrottled (adaptive max rate)',
-      'file.start': 'Start simulated streaming', 'file.stop': 'Stop', 'file.forceClose': 'Force disconnect',
-      'file.longHint': 'Defaults to native browser decoding → converts to 16k mono → frames at 200ms to simulate live input. When unthrottled, the rate adapts to the server backlog limit without triggering backlog_overflow.',
-      'err.micAccess': 'Microphone access failed: {0}', 'err.worklet': 'Failed to load AudioWorklet: {0}',
-      'err.noFile': 'Please select an audio file first.', 'err.decode': 'Audio decoding failed: {0}',
-      'err.code': '[{0}] {1}',
+      'file.start': 'Start streaming', 'file.stop': 'Stop', 'file.forceClose': 'Force disconnect',
+      'file.longHint': 'Defaults to native browser decoding → converts to 16k mono → frames at 200ms to simulate live input. When unthrottled, the rate adapts to the server backlog limit but excessive backlog may interrupt streaming.',
       'err.authFailed': 'Authentication failed: please check the API Key.',
       'err.concurrencyFull': 'Concurrent sessions are full (1013).',
-      'err.notReady': 'Live endpoint not ready: start the service with --serve-mode standard --enable-stream.',
-      'panel.result': 'Transcription', 'result.waiting': 'Waiting for audio input…', 'result.words': '({0} words)', 'result.divider': 'New session',
+      'err.notReady': 'Live endpoint not ready. Check service status.',
+      'panel.result': 'Transcription', 'result.waiting': 'Waiting for audio input…', 'result.divider': 'New session',
       'log.title': 'Protocol log', 'log.clear': 'Clear', 'log.empty': '(no messages)',
     },
   };
   const t = makeT(M);
 
-  // 派生场景：已知五桶给本地化标签 + 固定配色 class，未知值回退原文 + other 配色
-  const SCENE_KEYS = ['silence', 'speech', 'singing', 'music', 'other'];
-  function sceneLabel(s) { return SCENE_KEYS.includes(s) ? t('scene.' + s) : s; }
-  function sceneCls(s) { return 'scene-' + (SCENE_KEYS.includes(s) ? s : 'other'); }
-  function sceneTags(scores, exclude) {
-    if (!scores) return [];
-    return Object.entries(scores)
-      .filter(([k, v]) => v >= 0.10 && k !== exclude)
-      .sort((a, b) => b[1] - a[1])
-      .map(([k, v]) => ({ label: k, pct: Math.round(v * 100) }));
-  }
   // 主场景桶的概率后缀（该桶有分即显示，含文本救回的低分歌声；非内容桶 silence/other 无分则只留标签）
   function scenePct(scores, key) {
     return (scores && scores[key] != null) ? ' ' + Math.round(scores[key] * 100) + '%' : '';
   }
 
-  const RT_SR = 16000;
-  const FRAME = 3200;                 // 200ms @16k
-  const BP_LIMIT = 1 << 20;           // 1MB 发送缓冲上限（背压）
-  const MAX_LOG_LINES = 300;
-  const MAX_TRANSCRIPT_LINES = 200;
-  // ffmpeg-wasm 资源走 npmmirror（阿里云，国内可达且 CORS 开放，三包齐全）。
-  // unpkg.zhimg 只镜像 @ffmpeg/core，缺 @ffmpeg/ffmpeg 与 @ffmpeg/util（请求 404 → 转码器静默失效），故整体改用 npmmirror。
-  const ffFile = (pkg, ver, path) => 'https://registry.npmmirror.com/' + pkg + '/' + ver + '/files/' + path;
-  // ⚠️ 升级版本必读：worker chunk 名 '814.ffmpeg.js' 是 @ffmpeg/ffmpeg 的 webpack 产物名，与版本强耦合——
-  //    升级 FF_VER 后该 chunk 名很可能改变，必须同步核对（看 dist/umd 目录），否则 worker 404 → 转码器静默回退原生。
-  //    @ffmpeg/ffmpeg 与 @ffmpeg/core 同版本（FF_VER）；@ffmpeg/util 版本独立（FF_UTIL_VER）。
-  const FF_VER = '0.12.10';
-  const FF_UTIL_VER = '0.12.1';
-  const FF_FFMPEG_JS = ffFile('@ffmpeg/ffmpeg', FF_VER, 'dist/umd/ffmpeg.js');
-  const FF_WORKER_JS = ffFile('@ffmpeg/ffmpeg', FF_VER, 'dist/umd/814.ffmpeg.js');
-  const FF_UTIL_JS = ffFile('@ffmpeg/util', FF_UTIL_VER, 'dist/umd/index.js');
-  // core 取 ESM 构建（含 default 导出）：模块 worker 内无 importScripts，靠 import() 加载 core
-  const FF_CORE_JS = ffFile('@ffmpeg/core', FF_VER, 'dist/esm/ffmpeg-core.js');
-  const FF_CORE_WASM = ffFile('@ffmpeg/core', FF_VER, 'dist/esm/ffmpeg-core.wasm');
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
-
-  function floatToInt16(f32) {
-    const out = new Int16Array(f32.length);
-    for (let i = 0; i < f32.length; i++) {
-      const v = Math.max(-1, Math.min(1, f32[i]));
-      out[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
-    }
-    return out;
-  }
-  // 麦克风：任意采样率线性重采样到 16k 并转 Int16
-  function micFloatTo16kPCM(input, inputSr) {
-    if (inputSr === RT_SR) return floatToInt16(input);
-    const ratio = inputSr / RT_SR, outLen = Math.floor(input.length / ratio);
-    const out = new Int16Array(outLen);
-    for (let i = 0; i < outLen; i++) {
-      const idx = i * ratio, i0 = Math.floor(idx), frac = idx - i0;
-      const s = (input[i0] || 0) * (1 - frac) + (input[i0 + 1] || 0) * frac;
-      const v = Math.max(-1, Math.min(1, s));
-      out[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
-    }
-    return out;
-  }
-
   const AppBody = {
+    components: { LanguagePicker, ParamHelp },
     setup() {
-      const lang = ref('');
-      // —— 声纹识别（随 start 消息发送；capabilities 探测到 speaker_identification 才显示开关）——
-      const canIdentify = ref(false);
-      const identifySpeakers = ref(false);
-      // 返回声纹 UUID（仅 identify 开启才有意义）+ 显式登记所需的同意与命名
-      const returnSpeakerId = ref(false);
-      const consent = ref(true);
-      const enrollName = reactive({});    // label -> 输入框姓名
-      const enrolledMap = reactive({});   // label -> {name, speakerId}（命中/登记后回填，含历史行）
-      // identify 关闭时联动复位 returnSpeakerId（无识别即无 id 可回传）
-      watch(identifySpeakers, (on) => { if (!on) returnSpeakerId.value = false; });
-      // —— 高级设置：能力门控标志（precheck 填充）+ 按会话覆盖值（null=不下发，用服务端默认）——
-      const srv = reactive({ punc: false, words: false, speaker: false, speakerDb: false, scene: false, defaults: {} });
-      // 场景预设（下拉，按会话覆盖）：默认随服务端生效预设；空列表=未暴露则隐藏
-      const scenePresets = ref([]);
-      const scenePreset = ref('');
-      const scenePresetOptions = computed(() =>
-        scenePresets.value.map(p => ({ value: p, label: t('preset.' + p) === 'preset.' + p ? p : t('preset.' + p) })));
-      const adv = reactive({
-        noiseFilter: false, energyFloor: null, snrMin: null,
-        spkThreshold: null, spkMinSeg: null, spkMax: null, idThreshold: null, idMargin: null,
-        maxEndSilence: null, maxSegmentSec: null,
-        withPunc: true, withWords: true, diarize: true,   // 降级开关：默认开，关闭才下发 false
+      const streamState = ref('idle');
+      const busy = computed(() => streamState.value !== 'idle');
+      const source = ref('mic');
+      const setupOpen = ref(false), workspace = ref(null), optionsPanel = ref(null);
+      const statusKey = ref('idle'), statusDetail = ref('');
+      const statusText = computed(() => t('st.' + statusKey.value, statusDetail.value));
+      const hint = ref(''), warn = ref(''), auxiliary = ref(''), handshakeFailed = ref(false);
+      const enabled = computed(() => ready.value && service.caps?.stream?.enabled === true);
+      const capWarning = computed(() => {
+        if (service.checking || enabled.value) return '';
+        return service.caps?.stream?.enabled === false ? t('cap.warning') :
+          tr('无法确认实时服务状态。', 'Cannot confirm live service availability.');
       });
-      // 关闭说话人分离时联动复位声纹识别——identify 依赖 diarize，否则会把 identify_speakers=true
-      // 与 diarize=false 一并下发，服务端静默丢弃，UI 却仍显示识别开启
-      watch(() => adv.diarize, (on) => { if (!on) identifySpeakers.value = false; });
-      const warn = ref('');               // 非致命软提示（params_ignored）
-      // 数值框占位：有服务端默认值时直接显示该值（留空即用此值），否则显示「默认」
+      const capParts = ref(null);
+      watch(() => service.caps, () => { if (!busy.value) capParts.value = null; });
+      const caps = computed(() => capParts.value?.capabilities || service.caps?.stream || {});
+      const presets = computed(() => service.caps?.scene_presets || []);
+      const settings = reactive({
+        language: '', scene_preset: '', wav_name: '', identify_speakers: null, return_speaker_id: null,
+        noise_filter: null, diarize: null, with_words: null, with_punc: null,
+      });
+      function resetSettings() {
+        for (const key of Object.keys(settings)) {
+          settings[key] = ['language', 'scene_preset', 'wav_name'].includes(key) ? '' : null;
+        }
+      }
+      const controls = computed(() => streamControls(caps.value, settings, presets.value));
+      watch(() => settings.diarize, on => {
+        if (on !== false) return;
+        settings.speaker_threshold = settings.speaker_min_seg_ms = settings.speaker_max = null;
+      }, { flush: 'sync' });
+      watch(() => controls.value.identify, available => {
+        if (!available) settings.identify_speakers = null;
+      }, { flush: 'sync' });
+      watch(() => settings.identify_speakers, on => {
+        if (on) return;
+        settings.return_speaker_id = settings.speaker_id_threshold = settings.speaker_id_margin = null;
+      }, { flush: 'sync' });
       function ph(key) {
-        const d = srv.defaults[key];
-        return d != null ? String(d) : t('adv.default');
+        const value = service.caps?.defaults?.[key];
+        return value == null ? t('adv.default') : String(value);
       }
 
-      // —— 会话状态机：idle | connecting | streaming | stopping ——
-      const streamState = ref('idle');
-      // 状态条存 key + 细节而非冻结的中文串：切语言时 statusText 经 t() 即时重渲染
-      const statusKey = ref('idle');
-      const statusDetail = ref('');
-      const statusText = computed(() => t('st.' + statusKey.value, statusDetail.value));
-      const source = ref('mic');          // mic | file
-      const busy = computed(() => streamState.value !== 'idle');
-
-      // —— 提示与能力 ——
-      // streamDisabled 存布尔状态而非冻结文案：capWarning 经 t() 随语言切换重渲染
-      const streamDisabled = ref(false);
-      const capWarning = computed(() => (streamDisabled.value ? t('cap.warning') : ''));
-      const hint = ref('');
-      // capParts 存 session.created 原始部件：标量字段直接渲染，capabilities 经 capFlags 转芯片
-      const capParts = ref(null);         // {protocol, version, mode, backend, sampleRate, capabilities}
-      // 能力芯片渲染顺序；已知键给本地化短标签，未知键回退原始键名（漏配可见不报错）
       const CAP_ORDER = [
-        'languages_auto', 'partial_results', 'word_timestamps',
+        'languages_auto', 'language_hint', 'partial_results', 'word_timestamps',
         'speaker_labels', 'speaker_identification',
-        'noise_filter_tunable', 'speaker_tunable', 'endpoint_tunable', 'output_toggles', 'scene',
+        'noise_filter_tunable', 'speaker_tunable', 'endpoint_tunable', 'chunk_size_tunable',
+        'output_toggles', 'scene', 'scene_preset_tunable',
       ];
       const capFlags = computed(() => {
         const c = capParts.value && capParts.value.capabilities;
         if (!c) return [];
         const known = CAP_ORDER.filter(k => k in c);
-        const extra = Object.keys(c).filter(k => !CAP_ORDER.includes(k));
         // 已启用排前：成排亮色芯片更易扫读，禁用项弱化随后（sort 稳定，组内保持 CAP_ORDER）
-        // 目前仅「增量结果」带「为何不可用」说明（需 vLLM）；后续若多了再抽成集合/由服务端下发
-        return known.concat(extra)
+        // 目前仅「增量结果」带「为何不可用」说明；后续若多了再抽成集合/由服务端下发
+        return known
           .map(k => ({ key: k, label: t('cap.flag.' + k), on: !!c[k], tip: k === 'partial_results' ? t('cap.tip.partial_results') : '' }))
           .sort((a, b) => Number(b.on) - Number(a.on));
       });
 
-      // —— 结果 ——
-      const finals = reactive([]);        // {key, start, text, words, speaker, speakerName, scene, sceneScores}
-      const partial = ref('');
-      const appendMode = ref(false);      // 追加输出：开始新会话时不清空结果，按批次派生分隔线续写
-      let finalSeq = 0, batchSeq = 0;     // batchSeq：每次追加新会话 +1，渲染层据相邻条目 batch 变化插分隔线
-      function appendFinal(m) {
-        finals.push({ key: ++finalSeq, batch: batchSeq, start: m.start, text: m.text || '', words: (m.words && m.words.length) || 0, speaker: m.speaker || null, speakerName: m.speaker_name || null, speakerId: m.speaker_id || null, sceneScores: m.scene_scores || null, scene: m.scene || null });
-        // 命中/已登记的簇回填会话级映射（驱动登记面板与历史行真名展示）
-        if (m.speaker && (m.speaker_name || m.speaker_id)) {
-          const prev = enrolledMap[m.speaker] || {};
-          enrolledMap[m.speaker] = { name: m.speaker_name || prev.name || null, speakerId: m.speaker_id || prev.speakerId || null };
-        }
-        if (finals.length > MAX_TRANSCRIPT_LINES) finals.shift();
+      // 只分页实时显示；每场的原始定稿、说话人映射与不完整区间分别保存。
+      const finals = reactive([]);
+      const rounds = reactive([]);
+      const session = shallowRef(null);
+      const reviewJob = shallowRef(null), Reader = shallowRef(null), readError = ref(false);
+      const reviewing = computed(() => !busy.value && !!reviewJob.value);
+      function showOptions() {
+        if (reviewing.value) setupOpen.value = !setupOpen.value;
+        else optionsPanel.value?.focus();
       }
-      function clearResults() { finals.length = 0; partial.value = ''; batchSeq = 0; Object.keys(enrolledMap).forEach(k => delete enrolledMap[k]); Object.keys(enrollName).forEach(k => delete enrollName[k]); }
-      // 本场说话人（按 finals 出现去重）+ 命中/登记态，驱动登记面板
-      const sessionSpeakers = computed(() => {
-        const seen = new Map();
-        for (const f of finals) {
-          if (!f.speaker) continue;
-          const e = enrolledMap[f.speaker] || {};
-          seen.set(f.speaker, { label: f.speaker, name: e.name || f.speakerName || null, speakerId: e.speakerId || f.speakerId || null });
-        }
-        return Array.from(seen.values());
+      let nextSession = 0, readAttempt = 0, saveAttempt = 0;
+      const filters = ref(null), filterSpeaker = ref(null), query = ref('');
+      const showEvents = ref(true), showSpeakers = ref(true), showWords = ref(true), descending = ref(false);
+      const sortLabel = computed(() => descending.value ? tr('时间倒序', 'Latest first') : tr('时间正序', 'Earliest first'));
+      const filtering = computed(() => !!query.value.trim() || filterSpeaker.value != null ||
+        !showEvents.value || !showSpeakers.value || !showWords.value);
+      function resetFilters() {
+        query.value = '';
+        filterSpeaker.value = null;
+        showEvents.value = showSpeakers.value = showWords.value = true;
+        descending.value = false;
+      }
+      // 说话人标签只在本场内有效。声纹自动匹配的姓名仍只随句子显示。
+      const voices = reactive(new Map());
+      const hasWords = ref(false), hasEvents = ref(false), hasUnknown = ref(false);
+      function voiceLabel(line) {
+        const prefix = rounds.length > 1 ? tr('第 ' + line.sessionId + ' 场', 'Session ' + line.sessionId) + ' · ' : '';
+        return prefix + line.speaker;
+      }
+      const matches = computed(() => {
+        const term = query.value.trim().toLocaleLowerCase();
+        const who = filterSpeaker.value, events = showEvents.value;
+        if (!term && who == null && events) return finals;
+        return finals.filter(line => (who == null || who === line.voice) &&
+          (events || !line.sceneOnly) &&
+          (!term || [line.text, line.speaker, line.identity?.name].some(v => v?.toLocaleLowerCase().includes(term))));
       });
-      function enrollSpeaker(label) {
-        if (!consent.value) { hint.value = t('spk.needConsent'); return; }
-        const name = (enrollName[label] || '').trim();
+      const partials = computed(() => filterSpeaker.value == null && !query.value.trim() ? Array.from(session.value?.partials || []) : []);
+      const pageSize = 200;
+      const pageEnd = ref(null);
+      const visible = computed(() => {
+        const end = pageEnd.value ?? matches.value.length;
+        const page = matches.value.slice(Math.max(0, end - pageSize), end);
+        return descending.value ? page.reverse() : page;
+      });
+      const transcriptRef = ref(null);
+      let followedTop = 0;
+      function holdPosition() {
+        if (pageEnd.value == null && matches.value.length) pageEnd.value = matches.value.length;
+      }
+      function onScroll({ target }) {
+        // 自动滚动的事件可能晚于下一次换行或窗口缩放，不能把它当成手动翻阅。
+        if (target.scrollTop === followedTop) return;
+        const distance = descending.value ? target.scrollTop : target.scrollHeight - target.scrollTop - target.clientHeight;
+        if (distance > 2) holdPosition();
+      }
+      function changePage(step) {
+        const count = matches.value.length;
+        const end = (pageEnd.value ?? count) + step * pageSize;
+        pageEnd.value = end >= count ? null : Math.max(Math.min(pageSize, count), end);
+        if (transcriptRef.value && pageEnd.value != null) transcriptRef.value.scrollTop = 0;
+      }
+      function followLatest() {
+        const el = transcriptRef.value;
+        if (el && pageEnd.value == null) {
+          el.scrollTop = descending.value ? 0 : el.scrollHeight;
+          followedTop = el.scrollTop;
+        }
+      }
+      watch([filterSpeaker, query, showEvents, showSpeakers, showWords, descending], () => { pageEnd.value = null; });
+      watch([visible, partials, pageEnd, descending, showWords, showSpeakers], followLatest, { flush: 'post' });
+      // 旋转屏幕、切换视图或折叠导航也会改变正文换行和可见高度。
+      watch(transcriptRef, (el, _, cleanup) => {
+        if (!el) return;
+        const observer = new ResizeObserver(followLatest);
+        observer.observe(el);
+        cleanup(() => observer.disconnect());
+      });
+      function clearResults() {
+        if (busy.value || !window.confirm(tr('清空本页全部定稿与校对？此操作无法撤销。', 'Clear all transcripts and edits on this page? This cannot be undone.'))) return;
+        finals.length = rounds.length = 0;
+        voices.clear();
+        hasWords.value = hasEvents.value = hasUnknown.value = false;
+        resetFilters();
+        latestScene.value = '';
+        reviewJob.value = pageEnd.value = null;
+      }
+      function beforeLeave(event) {
+        if (!busy.value && !rounds.some(r => r.dirty ||
+          (!r.saved && (r.data.finals.length || r.data.scenes.length || r.unconfirmed.length)))) return;
+        event.preventDefault();
+        event.returnValue = true;
+      }
+      async function review(job) {
+        reviewJob.value = job;
+        if (Reader.value || !job) return;
+        readError.value = false;
+        try {
+          const module = await (readAttempt ? import('./transcript.js?retry=' + readAttempt) : import('./transcript.js'));
+          Reader.value = module.default;
+        } catch {
+          readAttempt++;
+          readError.value = true;
+        }
+      }
+      async function download() {
+        try {
+          const exporter = await (saveAttempt ? import('./export.js?retry=' + saveAttempt) : import('./export.js'));
+          const pages = rounds.map(job => {
+            const lines = job.data.finals.map(line => {
+              const name = job.enrollments.get(line.speaker)?.name || line.speaker_name || line.speaker;
+              return (name ? name + ' · ' : '') + line.text;
+            });
+            const title = tr('第 ' + job.local + ' 场', 'Session ' + job.local);
+            const gaps = job.gaps.map(gap => '[' + exporter.clockText(gap.at) + ' · ' + gap.reason + ']');
+            return ['── ' + title + ' ──', ...lines, ...gaps].join('\n');
+          });
+          exporter.downloadFile('sessions-original.txt', pages.join('\n'), 'txt');
+          for (const job of rounds) if (job.closed) job.saved = true;
+        } catch {
+          saveAttempt++;
+          hint.value = tr('下载失败，定稿仍保留在本页，请重试。', 'Download failed. Your text is still here. Try again.');
+        }
+      }
+      const deviceId = ref(''), devices = ref([]), deviceNotice = ref('');
+      const waitingForTail = ref(false);
+      const elapsed = ref(0), level = ref(0), latestScene = ref('');
+      const micIssue = computed(() => !window.isSecureContext ?
+        tr('麦克风需要 HTTPS 或 localhost。可改用文件模拟。', 'Use HTTPS or localhost for microphone access, or simulate with a file.') :
+        !navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode ?
+          tr('浏览器不支持麦克风采集，请使用文件模拟。', 'Microphone capture is unavailable. Use file simulation.') : '');
+      const inputName = computed(() => source.value === 'mic' ?
+        devices.value.find(item => item.id === deviceId.value)?.name || tr('系统默认麦克风', 'Default microphone') :
+        streamFile.value?.name || t('tab.file'));
+      async function listDevices() {
+        if (!navigator.mediaDevices?.enumerateDevices) return;
+        try {
+          const inputs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput');
+          devices.value = inputs.filter(d => d.deviceId && d.deviceId !== 'default').map((d, i) => ({
+            id: d.deviceId, name: d.label || tr('麦克风 ', 'Microphone ') + (i + 1),
+          }));
+          if (!busy.value && !devices.value.some(d => d.id === deviceId.value)) deviceId.value = '';
+          deviceNotice.value = inputs.length ? '' : tr('未列出麦克风，请连接设备或切换到文件模拟。', 'No microphones listed. Connect one or choose a file.');
+        } catch {
+          deviceNotice.value = tr('无法读取设备列表，请检查浏览器权限。', 'Cannot list audio devices. Check browser permissions.');
+        }
+      }
+
+      const speakers = computed(() => Array.from(session.value?.speakers.values() || []));
+      const selectedLabel = ref('');
+      const speaker = computed(() => speakers.value.find(sp => sp.label === selectedLabel.value) || speakers.value[0]);
+      const consent = ref(false), pendingLabel = ref('');
+      const drafts = ref(Object.create(null));
+      watch(speaker, () => { consent.value = false; }, { flush: 'sync' });
+      function enrollSpeaker() {
+        const sp = speaker.value;
+        if (!sp || sp.name || !consent.value || pendingLabel.value || !session.value?.identify ||
+            streamState.value !== 'streaming' || active?.socket?.readyState !== WebSocket.OPEN) return;
+        const name = drafts.value[sp.label]?.trim();
         if (!name) return;
-        wsSendJson({ type: 'enroll', label, name, consent: true });
+        pendingLabel.value = sp.label;
+        consent.value = false;
+        sendJson(active.socket, { type: 'enroll', label: sp.label, name, consent: true });
       }
       function copyId(id) {
-        if (id && navigator.clipboard) navigator.clipboard.writeText(id).then(() => { hint.value = ''; }).catch(() => {});
+        if (id) navigator.clipboard?.writeText(id).catch(() => {});
       }
 
-      // 满高布局下转写区内部滚动：新 final/partial 到达时跟随滚底
-      const transcriptRef = ref(null);
-      watch([() => finals.length, partial], () => {
-        Vue.nextTick(() => { const el = transcriptRef.value; if (el) el.scrollTop = el.scrollHeight; });
-      });
-
-      // —— 协议日志 ——
-      const logs = reactive([]);          // {key, ts, kind, text}
-      const logOpen = ref(false);
+      // 只记事件类型与段号；服务端正文、用户姓名、连接地址和异常文本不得写入日志。
+      const logs = reactive([]), logOpen = ref(false), logRef = ref(null);
+      watch(logRef, el => { if (el) el.scrollTop = el.scrollHeight; }, { flush: 'post' });
       let logSeq = 0;
-      const logRef = ref(null);
-      function log(kind, data) {
-        const ts = new Date().toISOString().substr(11, 12);
-        const body = typeof data === 'string' ? data : JSON.stringify(data);
-        logs.push({ key: ++logSeq, ts, kind, text: body });
-        if (logs.length > MAX_LOG_LINES) logs.shift();
-        Vue.nextTick(() => { const el = logRef.value; if (el) el.scrollTop = el.scrollHeight; });
+      function log(kind, text) {
+        logs.push({ key: ++logSeq, ts: new Date().toISOString().slice(11, 23), kind, text });
+        if (logs.length > 300) logs.shift();
+        if (logOpen.value) Vue.nextTick(() => {
+          if (logRef.value) logRef.value.scrollTop = logRef.value.scrollHeight;
+        });
       }
-
-      // —— 诊断指标（n-statistic 横排：发送/接收速率、WS 缓冲、最大帧、渲染延迟＝主线程 rAF 间隔峰值）——
+      // —— 诊断指标（发送/接收速率、WS 缓冲、最大帧、渲染延迟＝主线程 rAF 间隔峰值）——
       const diag = reactive({ on: false, sent: 0, recv: 0, buf: 0, frame: 0, stall: 0 });
       let diagTimer = null, rafId = null, sentFrames = 0, recvMsgs = 0, lastRaf = 0, maxStall = 0, maxFrame = 0;
       function startDiag() {
         sentFrames = 0; recvMsgs = 0; maxStall = 0; lastRaf = 0; maxFrame = 0;
-        diag.on = true;
+        Object.assign(diag, { on: true, sent: 0, recv: 0, buf: 0, frame: 0, stall: 0 });
         const tick = now => {
           if (lastRaf) { const gap = now - lastRaf; if (gap > maxStall) maxStall = gap; }
           lastRaf = now;
@@ -350,630 +406,813 @@
         };
         rafId = requestAnimationFrame(tick);
         diagTimer = setInterval(() => {
+          if (active && streamState.value === 'streaming') elapsed.value = performance.now() - active.started;
           diag.sent = sentFrames; diag.recv = recvMsgs;
-          diag.buf = Math.round((ws ? ws.bufferedAmount : 0) / 1024);
+          diag.buf = Math.round((active?.socket?.bufferedAmount || 0) / 1024);
           diag.frame = maxFrame; diag.stall = Math.round(maxStall);
           sentFrames = 0; recvMsgs = 0; maxStall = 0; maxFrame = 0;
         }, 1000);
       }
       function stopDiag() {
+        diag.on = false;
         if (diagTimer) { clearInterval(diagTimer); diagTimer = null; }
         if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
       }
 
-      // —— VU 电平表（麦克风 RMS 包络，rAF 绘制 + 指数衰减）——
       const vuRef = ref(null);
-      let vuRaf = null, vuLevel = 0;
-      function drawVu() {
-        const cv = vuRef.value;
-        if (cv) {
-          const ctx = cv.getContext('2d'), w = cv.width, hgt = cv.height;
-          ctx.clearRect(0, 0, w, hgt);
-          const lvl = Math.min(1, vuLevel * 4);
-          if (lvl > 0.004) {
-            const grd = ctx.createLinearGradient(0, 0, w, 0);
-            grd.addColorStop(0, '#14b8a6'); grd.addColorStop(0.72, '#f59e0b'); grd.addColorStop(1, '#ef4444');
-            ctx.fillStyle = grd;
-            ctx.fillRect(0, 0, w * lvl, hgt);
-          }
-          vuLevel *= 0.86;
-        }
-        vuRaf = requestAnimationFrame(drawVu);
-      }
-      function startVu() { if (!vuRaf) drawVu(); }
-      function stopVu() {
-        if (vuRaf) { cancelAnimationFrame(vuRaf); vuRaf = null; }
-        vuLevel = 0;
-        const cv = vuRef.value;
-        if (cv) cv.getContext('2d').clearRect(0, 0, cv.width, cv.height);
+      const streamFile = ref(null), streamFileList = ref([]), fileProgress = ref(0);
+      const fileDuration = ref(0), sentMs = ref(0);
+      const useFfmpeg = ref(false), noThrottle = ref(false), ffLoading = ref(false);
+      function onStreamUploadChange({ fileList }) {
+        const item = fileList.at(-1);
+        streamFileList.value = item ? [item] : [];
+        streamFile.value = item?.file || null;
+        fileProgress.value = fileDuration.value = sentMs.value = 0;
       }
 
-      // —— WebSocket ——
-      let ws = null;
-      function wsSendJson(obj) {
-        if (ws && ws.readyState === WebSocket.OPEN) { ws.send(JSON.stringify(obj)); log('send', obj); }
+      // 每次启动只允许一个输入源。取消输入与关闭 WS 分开，停止后仍可接收尾句。
+      let active = null;
+      const retries = { mic: 0, file: 0 };
+      function sendJson(socket, message) {
+        socket.send(JSON.stringify(message));
+        log('send', message.type);
       }
-      function startMsg() {
-        const l = lang.value.trim();
-        const m = { type: 'start', audio_fs: RT_SR, wav_name: 'web-test' };
-        if (l && l !== 'auto') m.language = l;
-        if (identifySpeakers.value) m.identify_speakers = true;
-        if (returnSpeakerId.value) m.return_speaker_id = true;
-        // 远场降噪
-        if (adv.noiseFilter) m.noise_filter = true;
-        if (adv.energyFloor != null) m.energy_floor_dbfs = adv.energyFloor;
-        if (adv.snrMin != null) m.snr_min_db = adv.snrMin;
-        // 说话人
-        if (adv.spkThreshold != null) m.speaker_threshold = adv.spkThreshold;
-        if (adv.spkMinSeg != null) m.speaker_min_seg_ms = adv.spkMinSeg;
-        if (adv.spkMax != null) m.speaker_max = adv.spkMax;
-        if (adv.idThreshold != null) m.speaker_id_threshold = adv.idThreshold;
-        if (adv.idMargin != null) m.speaker_id_margin = adv.idMargin;
-        // 断句 / 分段
-        if (adv.maxEndSilence != null) m.max_end_silence_ms = adv.maxEndSilence;
-        if (adv.maxSegmentSec != null) m.max_segment_sec = adv.maxSegmentSec;
-        // 输出降级：仅功能已加载且用户关闭时下发 false（不下发＝沿用服务端默认）
-        if (srv.punc && adv.withPunc === false) m.with_punc = false;
-        if (srv.words && adv.withWords === false) m.with_words = false;
-        if (srv.speaker && adv.diarize === false) m.diarize = false;
-        // 场景预设（按会话覆盖服务端默认）
-        if (srv.scene && scenePreset.value) m.scene_preset = scenePreset.value;
-        return m;
-      }
-      function waitDrain() {
-        return new Promise(res => {
-          if (!ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount < BP_LIMIT) return res();
-          const iv = setInterval(() => {
-            if (!ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount < BP_LIMIT) { clearInterval(iv); res(); }
-          }, 20);
-        });
-      }
-      function openWs(onReady) {
-        hint.value = '';
-        warn.value = '';
-        // 追加输出：保留上次结果、递增批次号（渲染层据 batch 变化派生分隔线，无内容则不显示）；否则照常清空
-        if (appendMode.value && finals.length) {
-          partial.value = '';
-          batchSeq++;
-        } else {
-          clearResults();
+      function recordGap(run, reason) {
+        const job = run.job;
+        if (!job) return;
+        if (job.gaps.at(-1)?.reason !== reason || !run.dropping) {
+          job.gaps.push({ at: run.audioMs, reason });
         }
-        pushedBytes = 0; pushStartTs = 0; procEndMs = 0;   // 流控状态按会话重置
-        const t = apiKey.value.trim();
-        const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-        const url = proto + '://' + location.host + '/v2/asr/stream' + (t ? '?token=' + encodeURIComponent(t) : '');
-        streamState.value = 'connecting';
-        statusKey.value = 'connecting'; statusDetail.value = '';
-        ws = new WebSocket(url);
-        ws.binaryType = 'arraybuffer';
-        ws.onopen = () => log('evt', 'WS open');
-        ws.onmessage = ev => {
-          recvMsgs++;
-          let m;
-          try { m = JSON.parse(ev.data); } catch (e) { return; }
-          log('recv', m);
-          if (m.type === 'session.created') {
-            if (m.limits && m.limits.max_backlog_bytes) {
-              backlogBudget = Math.floor(m.limits.max_backlog_bytes * 0.75);
-            }
-            capParts.value = {
-              protocol: m.protocol, version: m.protocol_version, mode: m.mode,
-              backend: m.backend, sampleRate: m.sample_rate, capabilities: m.capabilities || {},
-            };
-            statusKey.value = 'connected'; statusDetail.value = m.backend;
-            streamState.value = 'streaming';
-            if (onReady) onReady();
-          } else if (m.type === 'partial') {
-            partial.value = m.text || '';
-          } else if (m.type === 'final') {
-            if (m.end != null && m.end > procEndMs) procEndMs = m.end;   // 服务端处理进度反馈
-            appendFinal(m);
-            partial.value = '';
-          } else if (m.type === 'enroll.ack') {
-            // 登记成功：回填映射与历史行（同会话同标签即时显示真名/UUID）
-            enrolledMap[m.label] = { name: m.name, speakerId: m.speaker_id };
-            for (const f of finals) if (f.speaker === m.label) { f.speakerName = m.name; f.speakerId = m.speaker_id; }
-            enrollName[m.label] = '';
-          } else if (m.type === 'error') {
-            // 仅 params_ignored（功能未启用的覆盖项）为软提示，单独展示；其余 error
-            // （含非致命的 feed_failed 等）一律走错误提示，避免真实错误被伪装成警告
-            if (m.code === 'params_ignored') {
-              const i = (m.message || '').indexOf(': ');
-              warn.value = i >= 0 ? m.message.slice(i + 2) : (m.message || '');
-            } else {
-              hint.value = t('err.code', m.code, m.message);
-            }
-          } else if (m.type === 'session.closed') {
-            statusKey.value = 'sessionClosed'; statusDetail.value = '';
-          }
-        };
-        ws.onerror = () => log('evt', 'WS error');
-        ws.onclose = ev => {
-          log('evt', 'WS close code=' + ev.code);
-          statusKey.value = 'disconnectedCode'; statusDetail.value = ev.code;
-          if (ev.code === 1008) hint.value = t('err.authFailed');
-          else if (ev.code === 1013) hint.value = t('err.concurrencyFull');
-          else if (ev.code === 1011) hint.value = t('err.notReady');
-          streamState.value = 'idle';
-          cleanupMic();
-        };
+        job.data.incomplete = true;
+        warn.value = reason;
       }
-      function closeWs() { try { if (ws) ws.close(); } catch (e) { /* 已断开 */ } }
-      // stopping 阶段的逃生口：不等服务端排空末段，立即断开复位（服务端挂起时界面不至于锁死）
-      function forceClose() {
-        fileAborted = true;
-        closeWs();
-        cleanupMic();
+      function finish(status = 'disconnected', detail = '', leaving = false) {
+        if (!active) return;
+        const run = active;
+        const { input, socket, job } = run;
+        active = null;
+        clearTimeout(run.deadline);
+        waitingForTail.value = false;
+        if (job) {
+          if (status !== 'sessionClosed' || !run.stopSent) {
+            recordGap(run, tr('连接中断，尾句可能缺失。', 'Interrupted. The last sentence may be missing.'));
+          }
+          job.unconfirmed = [...session.value.partials.values()].filter(Boolean);
+          if (job.unconfirmed.length) recordGap(run, tr('另有未确认文字。', 'Some words were not finalized.'));
+          job.closed = true;
+          settings.identify_speakers = settings.return_speaker_id = null;
+          if (!leaving) review(job);
+        }
+        input.abort();
+        if (socket) {
+          socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
+          if (socket.readyState < WebSocket.CLOSING) socket.close();
+        }
+        stopDiag();
+        ffLoading.value = false;
+        level.value = 0;
+        session.value = null;
+        selectedLabel.value = pendingLabel.value = '';
+        consent.value = false;
+        drafts.value = Object.create(null);
         streamState.value = 'idle';
-        statusKey.value = 'disconnected'; statusDetail.value = '';
+        statusKey.value = status;
+        statusDetail.value = detail;
       }
-
-      // —— 麦克风（AudioWorklet 外置文件）——
-      let micCtx = null, micNode = null, micSrc = null, micStream = null;
-      async function startMic() {
-        hint.value = '';
-        try {
-          micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        } catch (e) {
-          hint.value = t('err.micAccess', e.message);
+      async function stop() {
+        const run = active;
+        if (!run || streamState.value === 'stopping') return;
+        if (streamState.value !== 'streaming' || run.socket.readyState !== WebSocket.OPEN) {
+          finish('idle');
           return;
         }
-        openWs(async () => {
-          wsSendJson(startMsg());
-          // 直接建 16kHz 上下文：免主线程重采样、降低 worklet 投递频率；不支持则回退默认采样率
-          const AC = window.AudioContext || window.webkitAudioContext;
-          try { micCtx = new AC({ sampleRate: RT_SR }); } catch (e) { micCtx = new AC(); }
+        elapsed.value = performance.now() - run.started;
+        streamState.value = 'stopping';
+        statusKey.value = run.mic ? 'micStopped' : fileProgress.value === 100 ? 'fileDone' : 'fileStopped';
+        if (run.capture) {
           try {
-            await micCtx.audioWorklet.addModule('/web-ui/assets/pcm-worklet.js');
-          } catch (e) {
-            hint.value = t('err.worklet', e.message);
-            cleanupMic(); closeWs();
+            await run.capture.flush();
+          } catch {
+            if (run === active) recordGap(run, tr('尾帧未确认，末尾可能不完整。', 'Could not flush the last audio frame.'));
+          }
+        }
+        if (run !== active) return;
+        run.input.abort();
+        if (run.socket.readyState !== WebSocket.OPEN) { finish(); return; }
+        run.stopSent = true;
+        sendJson(run.socket, { type: 'stop' });
+        run.deadline = setTimeout(() => {
+          if (run === active) waitingForTail.value = true;
+        }, 30000);
+      }
+      function forceClose() {
+        if (!active || streamState.value !== 'stopping') return;
+        if (!window.confirm(tr('强制结束可能丢失尾句，仍要结束？', 'Force close? The last sentence might be lost.'))) return;
+        hint.value = tr('已强制结束，尾句可能不完整。', 'Force closed. The last sentence may be incomplete.');
+        finish('forced');
+      }
+
+      async function connected(run, message) {
+        const { socket, input, mic, module, requested, previous } = run;
+        reportAuth(200);
+        if (!enabled.value) { finish(); return; }
+        if (!message.capabilities) {
+          hint.value = tr('握手未返回实时能力，请检查服务。', 'The server did not report live capabilities.');
+          finish();
+          return;
+        }
+        capParts.value = {
+          protocol: message.protocol, version: message.protocol_version, mode: message.mode,
+          backend: message.backend, sampleRate: message.sample_rate, capabilities: message.capabilities,
+        };
+        const actual = { ...controls.value.options };
+        // 新增能力不能使隐藏的旧选项重新生效。
+        for (const key of Object.keys(actual)) if (!(key in requested)) delete actual[key];
+        const lost = Object.keys(requested).filter(key => !(key in actual));
+        if (previous.partial_results && !message.capabilities.partial_results) lost.push('partial_results');
+        if (lost.length) {
+          for (const key of lost) {
+            if (key in settings) settings[key] = typeof settings[key] === 'string' ? '' : null;
+          }
+          hint.value = tr('本场不支持所选功能，已暂停。请核对设置后重新开始。', 'Session capabilities changed. Check the options and restart.') + ' ' + lost.join(', ');
+          finish();
+          return;
+        }
+        statusKey.value = 'connected';
+        statusDetail.value = message.backend;
+        const limits = message.limits || {};
+        const { max_frame_bytes: limit = 6400, max_backlog_bytes: budget = 1048576 } = limits;
+        if (![limit, budget].every(n => Number.isSafeInteger(n) && n >= 2)) {
+          hint.value = tr('服务端帧长或积压限制无效，无法传输音频。', 'Invalid frame or backlog limit. Cannot send audio.');
+          finish();
+          return;
+        }
+        const frameSize = Math.floor(Math.min(limit, budget) / 2);
+        const capture = mic && await module.prepareRecorder({
+          signal: input.signal, canvas: vuRef.value, deviceId: deviceId.value,
+          onLevel: rms => { if (active === run) level.value = Math.min(100, Math.round(400 * rms)); },
+          onEnded: reason => {
+            if (run !== active) return;
+            const problem = reason === 'device' ? tr('输入设备已断开。', 'Input device disconnected.') :
+              reason === 'overflow' ? tr('录音缓冲已满，部分音频未采集。', 'Capture buffer full. Some audio was lost.') :
+                tr('录音处理已中断。', 'Audio capture interrupted.');
+            hint.value = problem;
+            recordGap(run, problem);
+            if (streamState.value !== 'stopping') stop();
+          },
+        });
+        if (run !== active || socket.readyState !== WebSocket.OPEN) return;
+        run.capture = capture;
+        sendJson(socket, requested);
+        session.value = { ...newSession(++nextSession), identify: !!requested.identify_speakers };
+        const id = nextSession;
+        const job = run.job = reactive({
+          local: id, name: 'session-' + id, id: '', source: 'live', path: 'asr/stream',
+          data: { finals: [], scenes: [], warnings: [], incomplete: false },
+          enrollments: session.value.enrollments, options: { ...requested }, segmentWarnings: new Map(), gaps: [], unconfirmed: [], saved: false, closed: false,
+        });
+        rounds.push(job);
+        streamState.value = 'streaming';
+        statusKey.value = mic ? 'recording' : 'pushing';
+        pageEnd.value = null;
+        latestScene.value = '';
+        query.value = '';
+        filterSpeaker.value = null;
+        run.started = performance.now();
+        startDiag();
+        const send = pcm => {
+          if (run !== active || input.signal.aborted || run.stopSent || socket.readyState !== WebSocket.OPEN) return;
+          for (let offset = 0; offset < pcm.length; offset += frameSize) {
+            const frame = pcm.subarray(offset, offset + frameSize);
+            if (mic && socket.bufferedAmount + frame.byteLength > budget) {
+              recordGap(run, tr('发送积压，部分麦克风音频未送达。', 'Microphone audio lost to backpressure.'));
+              run.dropping = true;
+            } else {
+              run.dropping = false;
+              socket.send(frame);
+              sentFrames++;
+              maxFrame = Math.max(maxFrame, frame.length);
+            }
+            run.audioMs += frame.length / 16;
+          }
+        };
+        if (mic) {
+          capture(send);
+          listDevices();
+          return;
+        }
+        await module.pushFile(run.pcm, {
+          signal: input.signal, socket, limits, send,
+          processedMs: () => run.processedMs, unthrottled: () => noThrottle.value,
+          onThrottle: () => { warn.value = tr('暂未收到定稿，已改为实时速率推流。', 'No progress yet. Switched to real-time pacing.'); },
+          progress: value => { fileProgress.value = value; sentMs.value = run.audioMs; },
+        });
+        run.pcm = null;
+        if (run === active && !input.signal.aborted) stop();
+      }
+
+      function receive(run, data) {
+        if (run !== active) return;
+        recvMsgs++;
+        let m;
+        try { m = JSON.parse(data); } catch { return; }
+        if (!['session.created', 'partial', 'final', 'enroll.ack', 'scene', 'error', 'session.closed'].includes(m?.type)) return;
+        log('recv', m.type + (Number.isSafeInteger(m.seg_id) ? ' #' + m.seg_id : ''));
+        if (m.type === 'session.created' && !run.created) {
+          run.created = true;
+          clearTimeout(run.deadline);
+          connected(run, m).catch(error => {
+            if (run !== active) return;
+            if (error.name === 'NetworkError' && run.socket.readyState !== WebSocket.OPEN) return;
+            recordFailure(run.mic ? 'MICROPHONE' : 'NETWORK');
+            const errors = {
+              NotAllowedError: tr('浏览器拒绝麦克风权限。请在站点设置中允许，或选择文件模拟。', 'Microphone permission denied. Check site settings or simulate with a file.'),
+              NotFoundError: tr('未找到麦克风。请连接设备或使用文件模拟。', 'No microphone found. Connect one or simulate with a file.'),
+              OverconstrainedError: tr('所选设备不可用，请刷新设备列表。', 'Device unavailable. Refresh the list.'),
+              NotReadableError: tr('无法读取麦克风，请检查系统权限或设备占用。', 'Microphone unavailable. Check permissions and other apps.'),
+              TimeoutError: tr('发送或定稿进度持续停滞。长静音也可能没有定稿，请改用文件转写。', 'Sending or transcription stalled. Long silence can also prevent progress. Try file transcription.'),
+            };
+            hint.value = Object.hasOwn(errors, error.name) ? errors[error.name] : run.mic ?
+              tr('采集失败，请检查麦克风和浏览器录音支持。', 'Check microphone and browser recording support.') :
+              tr('文件推流失败，请重试。', 'File streaming failed. Retry.');
+            finish();
+          });
+        } else if (m.type === 'session.closed') {
+          const complete = m.reason === 'end' && run.stopSent;
+          finish(complete ? 'sessionClosed' : 'disconnected');
+        } else if (m.type === 'scene' && run.job) {
+          latestScene.value = m.label;
+          run.job.data.scenes.push(m);
+        } else if (m.type === 'error') {
+          recordFailure(m.code);
+          if (m.code === 'params_ignored' || m.code === 'auxiliary_failed') {
+            const fields = [...new Set([...Object.keys(run.requested), 'with_words', 'with_punc', 'diarize',
+              'identify_speakers', 'scene', 'speaker_id_threshold', 'speaker_id_margin'])]
+              .filter(key => typeof m.message === 'string' && m.message.includes(key));
+            if (run.job) {
+              const target = Number.isSafeInteger(m.seg_id) ?
+                run.job.segmentWarnings.get(m.seg_id) || [] : run.job.data.warnings;
+              for (const key of fields.length ? fields : [m.code]) if (!target.includes(key)) target.push(key);
+              if (Number.isSafeInteger(m.seg_id)) run.job.segmentWarnings.set(m.seg_id, target);
+            }
+            const labels = { with_words: t('adv.words'), with_punc: t('adv.punc'), diarize: t('adv.diarize'),
+              identify_speakers: tr('声纹匹配', 'Voice matching'), scene: tr('场景识别', 'Scene detection') };
+            auxiliary.value = t(m.code === 'params_ignored' ? 'warn.ignored' : 'warn.failed',
+              fields.map(key => labels[key] || key).join(', ') || tr('请核对本场结果', 'Check the transcript'));
             return;
           }
-          micSrc = micCtx.createMediaStreamSource(micStream);
-          micNode = new AudioWorkletNode(micCtx, 'pcm-worklet');
-          micNode.port.onmessage = ev => {
-            if (!ws || ws.readyState !== WebSocket.OPEN) return;
-            const d = ev.data;
-            if (d.length > maxFrame) maxFrame = d.length;
-            // VU：抽样计算 RMS 包络（1/4 采样足够）
-            let s = 0;
-            for (let i = 0; i < d.length; i += 4) s += d[i] * d[i];
-            const rms = Math.sqrt(s / Math.ceil(d.length / 4));
-            if (rms > vuLevel) vuLevel = rms;
-            if (ws.bufferedAmount > BP_LIMIT) return;   // 背压丢帧
-            ws.send(micFloatTo16kPCM(d, micCtx.sampleRate).buffer);
-            sentFrames++;
+          const messages = {
+            invalid_config: tr('请检查本场设置。', 'Check the session options.'),
+            enroll_failed: tr('登记失败，请确认说话时长足够后重试。', 'Enrollment failed. Collect more speech and retry.'),
+            backlog_overflow: tr('积压超限，请降低推流速度。', 'Backlog limit reached. Reduce streaming speed.'),
+            session_timeout: tr('会话超时，请重新开始。', 'Session timed out. Start again.'),
+            frame_too_large: tr('音频帧过大，已丢失部分音频。', 'An oversized audio frame was dropped.'),
+            feed_failed: tr('部分音频处理失败。', 'Some audio could not be processed.'),
           };
-          // worklet 不写 output → 输出静音；连 destination 仅为驱动音频图
-          micSrc.connect(micNode);
-          micNode.connect(micCtx.destination);
-          startDiag();
-          startVu();
-          statusKey.value = 'recording'; statusDetail.value = '';
-        });
-      }
-      function stopMic() {
-        streamState.value = 'stopping';
-        wsSendJson({ type: 'stop' });
-        cleanupMic();
-        statusKey.value = 'micStopped'; statusDetail.value = '';
-      }
-      function cleanupMic() {
-        stopDiag();
-        stopVu();
-        try { if (micNode) { micNode.port.onmessage = null; micNode.disconnect(); micNode = null; } } catch (e) { /* noop */ }
-        try { if (micSrc) { micSrc.disconnect(); micSrc = null; } } catch (e) { /* noop */ }
-        try { if (micCtx) { micCtx.close(); micCtx = null; } } catch (e) { /* noop */ }
-        try { if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; } } catch (e) { /* noop */ }
-      }
-
-      // —— ffmpeg-wasm 懒加载（外网 CDN；失败回退浏览器原生解码）——
-      let ffmpeg = null;
-      const ffLoading = ref(false);       // 转码器加载中（首次约 25–30MB）：驱动文件区加载提示
-      function loadScript(src) {
-        return new Promise((res, rej) => {
-          const s = document.createElement('script');
-          s.src = src; s.async = true;
-          s.onload = res;
-          s.onerror = () => rej(new Error('script load failed: ' + src));
-          document.head.appendChild(s);
-        });
-      }
-      async function getFFmpeg() {
-        if (ffmpeg) return ffmpeg;
-        if (ffLoading.value) return null;       // 加载进行中：避免并发重入（不永久闩锁，失败后下次仍可重试）
-        ffLoading.value = true;
-        try {
-          statusKey.value = 'loadingFf'; statusDetail.value = '';
-          // 两个 UMD 脚本互不依赖，并行注入（已加载则跳过）
-          await Promise.all([
-            window.FFmpegWASM ? null : loadScript(FF_FFMPEG_JS),
-            window.FFmpegUtil ? null : loadScript(FF_UTIL_JS),
-          ]);
-          const { FFmpeg } = window.FFmpegWASM;
-          const { toBlobURL } = window.FFmpegUtil;
-          const ff = new FFmpeg();
-          ff.on('log', ({ message }) => log('evt', 'ffmpeg: ' + message));
-          // 跨域 CDN 无构建：必须传 classWorkerURL(blob) 走模块 worker——直接 new Worker(跨域URL) 会被浏览器同源策略拦截；
-          // 模块 worker 内 importScripts 不可用，FFmpeg 回退 import() 加载 core，故 coreURL 必须指向 ESM 构建。
-          // 三个 blob 互不依赖，并行下载（~30MB wasm 不必等 worker/core 下完）
-          const [classWorkerURL, coreURL, wasmURL] = await Promise.all([
-            toBlobURL(FF_WORKER_JS, 'text/javascript'),
-            toBlobURL(FF_CORE_JS, 'text/javascript'),
-            toBlobURL(FF_CORE_WASM, 'application/wasm'),
-          ]);
-          await ff.load({ classWorkerURL, coreURL, wasmURL });
-          ffmpeg = ff;
-          log('evt', 'ffmpeg-wasm ready');
-          return ff;
-        } catch (e) {
-          // 仅本次返回 null 回退原生，不闩锁——网络恢复后用户再传文件可重新尝试加载
-          log('evt', 'ffmpeg-wasm load failed, falling back to native browser decoding: ' + e.message);
-          return null;
-        } finally {
-          ffLoading.value = false;
-        }
-      }
-      // 浏览器原生解码（Web Audio）→ 16k 单声道 PCM16
-      async function decodeNativeTo16kPCM(file) {
-        const buf = await file.arrayBuffer();
-        const ac = new (window.AudioContext || window.webkitAudioContext)();
-        const decoded = await ac.decodeAudioData(buf);
-        ac.close();
-        const dstLen = Math.ceil(decoded.length * RT_SR / decoded.sampleRate);
-        const off = new OfflineAudioContext(1, dstLen, RT_SR);
-        const bs = off.createBufferSource();
-        bs.buffer = decoded; bs.connect(off.destination); bs.start();
-        const rendered = await off.startRendering();
-        return floatToInt16(rendered.getChannelData(0));
-      }
-      // 文件 → 16k 单声道 PCM16。默认浏览器原生解码；用户勾选「ffmpeg 解码」才按需加载
-      // ffmpeg-wasm（兼容浏览器无法解码的封装/编码，直出 s16le），加载失败回退原生。
-      async function decodeFileTo16kPCM(file) {
-        if (useFfmpeg.value) {
-          const ff = await getFFmpeg();
-          if (ff) {
-            const { fetchFile } = window.FFmpegUtil;
-            await ff.writeFile('input', await fetchFile(file));
-            await ff.exec(['-i', 'input', '-ac', '1', '-ar', String(RT_SR), '-f', 's16le', 'out.pcm']);
-            const out = await ff.readFile('out.pcm');
-            try { await ff.deleteFile('input'); await ff.deleteFile('out.pcm'); } catch (e) { /* noop */ }
-            return new Int16Array(out.buffer, out.byteOffset, Math.floor(out.byteLength / 2));
+          hint.value = Object.hasOwn(messages, m.code) ? messages[m.code] : tr('实时处理失败。', 'Live processing failed.');
+          if (m.code === 'enroll_failed') pendingLabel.value = '';
+          if (['frame_too_large', 'feed_failed', 'backlog_overflow'].includes(m.code)) recordGap(run, hint.value);
+          if (m.fatal) finish();
+        } else if (session.value && (m.type === 'partial' || m.type === 'final')) {
+          const line = session.value.receive(m);
+          if (line) {
+            run.job.data.finals.push(m);
+            line.segmentWarnings = run.job.segmentWarnings;
+            line.voice = line.speaker ? line.sessionId + ':' + line.speaker : '';
+            line.sceneOnly = !line.text?.trim() && !!(line.scene || line.scene_scores);
+            if (!line.voice) hasUnknown.value = true;
+            else if (!voices.has(line.voice)) voices.set(line.voice, line);
+            if (line.scene || line.scene_scores) hasEvents.value = true;
+            if (line.words?.length) hasWords.value = true;
+            // 实时列表按场次、起点插入，导出仍使用上方按接收顺序保存的原稿。
+            let at = finals.length;
+            while (at && finals[at - 1].sessionId === line.sessionId && finals[at - 1].start > line.start) at--;
+            if (at === finals.length) finals.push(line);
+            else finals.splice(at, 0, line);
+            run.processedMs = Math.max(run.processedMs, line.end || 0);
           }
-          // ffmpeg 加载失败：已记入协议日志，回退原生解码
+        } else if (session.value && m.type === 'enroll.ack' && pendingLabel.value && m.label === pendingLabel.value) {
+          const identity = { label: m.label, name: m.name, speakerId: m.speaker_id,
+            enrolled: m.matched_existing === true ? 'matched' : m.matched_existing === false ? 'created' : '' };
+          session.value.speakers.set(m.label, identity);
+          run.job.enrollments.set(m.label, identity);
+          delete drafts.value[m.label];
+          pendingLabel.value = '';
+          consent.value = false;
         }
-        return decodeNativeTo16kPCM(file);
       }
-
-      // —— 文件模拟推流 ——
-      const streamFile = ref(null);
-      const streamFileList = ref([]);
-      const noThrottle = ref(false);
-      const useFfmpeg = ref(false);       // 默认浏览器原生解码；勾选才用 ffmpeg-wasm（兼容更多格式）
-      const fileProgress = ref(0);
-      const fileRunning = ref(false);
-      let fileAborted = false;
-      function onStreamUploadChange(payload) {
-        const list = payload.fileList;
-        const item = list.length ? list[list.length - 1] : null;
-        streamFileList.value = item ? [item] : [];
-        streamFile.value = item && item.file ? item.file : null;
-        fileProgress.value = 0;
-      }
-      const streamFileSize = computed(() => (streamFile.value ? fmtBytes(streamFile.value.size) : ''));
-
-      // —— 不限速流控：贴着服务端积压上限推，而非无脑全速（避免 backlog_overflow 断连）——
-      // 预算 = session.created 下发的 max_backlog_bytes × 75%（留 25% 余量）；
-      // 估算服务端未处理积压 = 已发字节 − max(实时消耗 32000B/s, final.end 反馈的已处理进度)，
-      // 服务端处理快（GPU）则 final 反馈快、预算回填快，自动逼近其最大吞吐。
-      // 服务端恒在 session.created 下发 limits；缺失时用保守小预算兜底（不镜像服务端默认值，避免两端漂移）
-      const FALLBACK_BACKLOG_BYTES = 1024 * 1024;
-      const BYTES_PER_SEC = RT_SR * 2;            // PCM16 单声道字节率
-      let backlogBudget = Math.floor(FALLBACK_BACKLOG_BYTES * 0.75);
-      let pushedBytes = 0, pushStartTs = 0, procEndMs = 0;
-      function estBacklog() {
-        const byTime = pushStartTs ? (performance.now() - pushStartTs) / 1000 * BYTES_PER_SEC : 0;
-        const byFinal = procEndMs / 1000 * BYTES_PER_SEC;
-        return pushedBytes - Math.max(byTime, byFinal);
-      }
-      async function waitBacklogBudget() {
-        while (!fileAborted && ws && ws.readyState === WebSocket.OPEN &&
-               estBacklog() + FRAME * 2 > backlogBudget) await sleep(50);
-      }
-      async function startFile() {
-        hint.value = '';
-        const file = streamFile.value;
-        if (!file) { hint.value = t('err.noFile'); return; }
-        fileRunning.value = true;
-        fileProgress.value = 0;
-        fileAborted = false;
-
-        let pcm16;
+      async function start() {
+        if (!enabled.value || active || (source.value === 'file' && !streamFile.value)) return;
+        const kind = source.value;
+        if (kind === 'mic' && micIssue.value) { hint.value = micIssue.value; return; }
+        logOpen.value = setupOpen.value = false;
+        Vue.nextTick(() => {
+          workspace.value?.closest('.container')?.scrollTo(0, 0);
+          optionsPanel.value?.scrollTo(0, 0);
+        });
+        elapsed.value = 0;
+        const run = active = { input: new AbortController(), mic: kind === 'mic', processedMs: 0, audioMs: 0, stopSent: false,
+          previous: caps.value, requested: controls.value.options };
+        streamState.value = statusKey.value = 'connecting';
+        hint.value = warn.value = auxiliary.value = '';
+        handshakeFailed.value = false;
+        fileProgress.value = fileDuration.value = sentMs.value = 0;
+        const retry = retries[kind] ? '?retry=' + retries[kind] : '';
         try {
-          pcm16 = await decodeFileTo16kPCM(file);
-        } catch (e) {
-          hint.value = t('err.decode', e.message);
-          fileRunning.value = false;
-          statusKey.value = 'idle'; statusDetail.value = '';
+          run.module = await (run.mic ? import('./recorder.js' + retry) : import('./file-stream.js' + retry));
+        } catch {
+          retries[kind]++;
+          if (run !== active) return;
+          hint.value = tr('输入模块加载失败，请再次点击开始重试。', 'Input module unavailable. Click Start to retry.');
+          finish();
           return;
         }
-        if (fileAborted) { fileRunning.value = false; return; }
-
-        openWs(async () => {
-          wsSendJson(startMsg());
-          statusKey.value = 'pushing'; statusDetail.value = '';
-          startDiag();
-          pushStartTs = performance.now();
-          const total = pcm16.length;
-          const frameMs = FRAME / RT_SR * 1000;   // 200ms
-          for (let i = 0; i < total; i += FRAME) {
-            if (fileAborted || !ws || ws.readyState !== WebSocket.OPEN) { fileRunning.value = false; return; }
-            await waitDrain();                     // 背压：发送缓冲过高时等排空
-            if (noThrottle.value) await waitBacklogBudget();   // 不限速＝贴服务端积压上限控速
-            if (fileAborted || !ws || ws.readyState !== WebSocket.OPEN) { fileRunning.value = false; return; }
-            const chunk = pcm16.subarray(i, Math.min(i + FRAME, total));
-            ws.send(chunk);
-            pushedBytes += chunk.byteLength;
-            sentFrames++;
-            fileProgress.value = Math.round(Math.min(i + FRAME, total) / total * 100);
-            if (!noThrottle.value) await sleep(frameMs);
+        if (run !== active) return;
+        if (!run.mic) {
+          ffLoading.value = useFfmpeg.value;
+          if (ffLoading.value) statusKey.value = 'loadingFf';
+          try {
+            run.pcm = await run.module.decodeFile({
+              file: streamFile.value, enhanced: useFfmpeg.value, signal: run.input.signal,
+              fallback: () => { warn.value = tr('增强解码不可用，已尝试浏览器解码。', 'Enhanced decoder unavailable. Using browser decoding.'); },
+            });
+          } catch {
+            if (run !== active) return;
+            hint.value = tr('音频解码失败，请更换文件或解码方式。', 'Cannot decode audio. Try a different file or decoder.');
+            finish();
+            return;
           }
-          if (fileAborted || !ws || ws.readyState !== WebSocket.OPEN) { fileRunning.value = false; return; }
-          fileProgress.value = 100;
-          streamState.value = 'stopping';
-          wsSendJson({ type: 'stop' });
-          statusKey.value = 'fileDone'; statusDetail.value = '';
-          fileRunning.value = false;
-        });
-      }
-      function stopFile() {
-        fileAborted = true;
-        streamState.value = 'stopping';
-        wsSendJson({ type: 'stop' });
-        statusKey.value = 'fileStopped'; statusDetail.value = '';
-        fileRunning.value = false;
-      }
-
-      // —— 能力预检 ——
-      async function precheck() {
+          if (run !== active) return;
+          fileDuration.value = run.pcm.length / 16;
+          ffLoading.value = false;
+        }
+        if (!enabled.value) { finish(); return; }
+        statusKey.value = 'connecting';
+        const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+        const token = apiKey.value ? '?token=' + encodeURIComponent(apiKey.value) : '';
         try {
-          const r = await fetch('/v2/capabilities');
-          if (r.ok) {
-            const c = await r.json();
-            canIdentify.value = !!c.speaker_identification;
-            streamDisabled.value = !(c.stream && c.stream.enabled);
-            srv.words = !!(c.stream && c.stream.word_timestamps);
-            srv.speaker = !!c.speaker_labels;
-            srv.speakerDb = !!c.speaker_identification;
-            srv.scene = !!(c.stream && c.stream.scene);
-            scenePresets.value = c.scene_presets || [];
-            scenePreset.value = c.scene_preset || (scenePresets.value[0] || '');
-            srv.defaults = c.defaults || {};
-          }
-          const h = await fetch('/v2/health');     // punc 能力仅 health 暴露
-          if (h.ok) srv.punc = !!(await h.json()).punc_enabled;
-        } catch (e) { /* 服务未起，忽略 */ }
+          run.socket = new WebSocket(proto + '://' + location.host + '/v2/asr/stream' + token);
+        } catch {
+          hint.value = tr('无法建立实时连接。', 'Cannot connect to the live service.');
+          finish();
+          return;
+        }
+        const { socket } = run;
+        run.deadline = setTimeout(() => {
+          if (active !== run || run.created) return;
+          hint.value = tr('实时握手超时，请检查代理和服务状态。', 'Handshake timed out. Check the proxy and the service.');
+          finish();
+        }, 15000);
+        socket.onopen = () => log('evt', 'WS open');
+        socket.onmessage = event => receive(run, event.data);
+        socket.onerror = () => log('evt', 'WS error');
+        socket.onclose = ({ code }) => {
+          if (run !== active) return;
+          log('evt', 'WS close ' + code);
+          recordFailure(code);
+          handshakeFailed.value = !run.created && code === 1006;
+          if (code === 1008) {
+            hint.value = t('err.authFailed');
+            reportAuth(401);
+          } else if (code === 1013) hint.value = t('err.concurrencyFull');
+          else if (code === 1011) hint.value = t('err.notReady');
+          else hint.value = tr('连接中断，请检查服务和访问条件后重试。', 'Disconnected. Check service availability and access, then retry.');
+          finish('disconnectedCode', code);
+        };
       }
-      onMounted(precheck);
-      onBeforeUnmount(() => { cleanupMic(); closeWs(); stopDiag(); });
 
-      // 页面标题本地化：随语言切换更新 document.title
-      const setTitle = () => { document.title = t('page.title'); };
-      setTitle();
-      watch(locale, setTitle);
+      const leave = () => finish('disconnected', '', true);
+      watch(apiKey, () => finish());
+      window.addEventListener('beforeunload', beforeLeave);
+      window.addEventListener('pagehide', leave);
+      onBeforeUnmount(() => {
+        window.removeEventListener('pagehide', leave);
+        window.removeEventListener('beforeunload', beforeLeave);
+        leave();
+      });
+      watch(locale, () => { document.title = t('page.title'); }, { immediate: true });
 
       return {
-        t,
-        lang, canIdentify, identifySpeakers, returnSpeakerId, consent, enrollName, enrolledMap,
-        sessionSpeakers, enrollSpeaker, copyId,
-        appendMode, srv, adv, warn, ph,
-        scenePreset, scenePresetOptions,
-        streamState, statusText, busy, source,
-        capWarning, hint, capParts, capFlags, diag, vuRef,
-        finals, partial, sceneLabel, sceneCls, sceneTags, scenePct, fmtMs, transcriptRef, spkIdx,
-        logs, logOpen, logRef,
-        streamFile, streamFileList, streamFileSize, onStreamUploadChange,
-        noThrottle, useFfmpeg, ffLoading, fileProgress, fileRunning,
-        startMic, stopMic, startFile, stopFile, forceClose,
+        t, tr, service, refreshService, openKey, loadPolicy, enabled, settings, resetSettings, controls, caps, presets, ph,
+        streamState, statusText, busy, source, capWarning, hint, warn, handshakeFailed, capParts, capFlags, diag, vuRef,
+        session, speakers, speaker, selectedLabel, drafts, pendingLabel, consent, enrollSpeaker, copyId,
+        finals, pageEnd, pageSize, visible, changePage, partials, download, clearResults, transcriptRef,
+        auxiliary, filters, popup, filterSpeaker, query, filtering, showEvents, showSpeakers, showWords,
+        descending, sortLabel, resetFilters, voices, voiceLabel, hasEvents, hasWords, hasUnknown, matches,
+        sceneLabel, sceneCls, scenePct, fmtMs, spkIdx, logs, logOpen, logRef,
+        reviewing, setupOpen, showOptions, optionsPanel, workspace, fileDuration, sentMs,
+        streamFile, streamFileList, fmtBytes, onStreamUploadChange, noThrottle, useFfmpeg, ffLoading, fileProgress,
+        start, stop, forceClose, devices, deviceId, deviceNotice, listDevices, micIssue, inputName,
+        waitingForTail, elapsed, level, latestScene, rounds, reviewJob, readError, review, Reader, holdPosition, onScroll, followLatest,
       };
     },
     template: `
-      <div class="page-flex">
-        <n-alert v-if="capWarning" type="warning" :show-icon="true" style="margin-bottom:16px;">{{ capWarning }}</n-alert>
-
-        <n-card :bordered="false" class="panel" size="small" style="margin-bottom:20px;">
-          <div class="console-row">
-            <span class="status-pill" :class="streamState"><span class="dot"></span>{{ statusText }}</span>
-            <div v-if="diag.on" class="diag-row">
-              <n-statistic :label="t('diag.sent')" :value="diag.sent"><template #suffix><span class="diag-unit">{{ t('diag.unit.frame') }}</span></template></n-statistic>
-              <n-statistic :label="t('diag.recv')" :value="diag.recv"><template #suffix><span class="diag-unit">{{ t('diag.unit.msg') }}</span></template></n-statistic>
-              <n-statistic :label="t('diag.buf')" :value="diag.buf"><template #suffix><span class="diag-unit">{{ t('diag.unit.kb') }}</span></template></n-statistic>
-              <n-statistic :label="t('diag.frame')" :value="diag.frame"><template #suffix><span class="diag-unit">{{ t('diag.unit.sample') }}</span></template></n-statistic>
-              <n-statistic :label="t('diag.stall')" :value="diag.stall"><template #suffix><span class="diag-unit">{{ t('diag.unit.ms') }}</span></template></n-statistic>
-            </div>
+      <main ref="workspace" class="page-flex live-page" :class="{ reviewing, recording: busy }">
+        <div class="spread page-title">
+          <div class="actions live-title">
+            <h1>{{ tr('实时转写', 'Live transcription') }}</h1>
+            <span class="status-pill" role="status" :class="streamState"><span class="dot"></span>{{ statusText }}</span>
+            <span v-if="busy && auxiliary" class="live-warning" role="status">{{ auxiliary }}</span>
           </div>
-        </n-card>
-
-        <div class="workspace">
-          <div class="side-col">
-            <n-card :bordered="false" class="panel" size="small">
-              <template #header><span class="panel-title"><a-icon name="mic" size="15"></a-icon>{{ t('panel.input') }}</span></template>
-              <n-input v-model:value="lang" size="small" :placeholder="t('input.langPlaceholder')" style="margin-bottom:12px;"></n-input>
-              <div v-if="srv.scene && scenePresetOptions.length" class="adv-field" style="margin-bottom:12px;">
-                <span class="lbl">{{ t('scene.preset') }}</span>
-                <n-select v-model:value="scenePreset" :options="scenePresetOptions" size="small" :disabled="busy" style="width:188px;"></n-select>
-              </div>
-              <n-checkbox v-if="canIdentify" v-model:checked="identifySpeakers" size="small" :disabled="busy || !adv.diarize" style="margin-bottom:12px;">
-                {{ t('input.identify') }}
-              </n-checkbox>
-              <n-checkbox v-if="canIdentify && identifySpeakers" v-model:checked="returnSpeakerId" size="small" :disabled="busy" style="margin-bottom:12px;">
-                {{ t('input.returnId') }}
-              </n-checkbox>
-              <n-checkbox v-model:checked="appendMode" size="small" :disabled="busy" style="margin-bottom:12px;">
-                {{ t('input.appendMode') }}
-              </n-checkbox>
-              <n-collapse style="margin-bottom:12px;">
-                <n-collapse-item :title="t('adv.title')" name="adv">
-                  <div class="adv-hint">{{ t('adv.hint') }}</div>
-                  <div class="sec-title">{{ t('adv.farfield') }}</div>
-                  <div class="adv-field"><span class="lbl">{{ t('adv.noiseFilter') }}</span><n-switch v-model:value="adv.noiseFilter" size="small" :disabled="busy"></n-switch></div>
-                  <template v-if="adv.noiseFilter">
-                    <div class="adv-field"><span class="lbl">{{ t('adv.energyFloor') }}</span><n-input-number v-model:value="adv.energyFloor" size="small" :min="-90" :max="0" clearable :placeholder="ph('energy_floor_dbfs')" :disabled="busy" style="width:128px;"></n-input-number></div>
-                    <div class="adv-field"><span class="lbl">{{ t('adv.snrMin') }}</span><n-input-number v-model:value="adv.snrMin" size="small" :min="0" :max="40" clearable :placeholder="ph('snr_min_db')" :disabled="busy" style="width:128px;"></n-input-number></div>
-                  </template>
-                  <div class="sec-title">{{ t('adv.timing') }}</div>
-                  <div class="adv-field"><span class="lbl">{{ t('adv.endSilence') }}</span><n-input-number v-model:value="adv.maxEndSilence" size="small" :min="200" :max="2000" :step="50" clearable :placeholder="ph('max_end_silence_ms')" :disabled="busy" style="width:128px;"></n-input-number></div>
-                  <div class="adv-field"><span class="lbl">{{ t('adv.segmentSec') }}</span><n-input-number v-model:value="adv.maxSegmentSec" size="small" :min="1" :max="60" clearable :placeholder="ph('max_segment_sec')" :disabled="busy" style="width:128px;"></n-input-number></div>
-                  <template v-if="srv.speaker">
-                    <div class="sec-title">{{ t('adv.speaker') }}</div>
-                    <div class="adv-field"><span class="lbl">{{ t('adv.diarize') }}</span><n-switch v-model:value="adv.diarize" size="small" :disabled="busy"></n-switch></div>
-                    <div class="adv-field"><span class="lbl" :class="{ muted: !adv.diarize }">{{ t('adv.spkThreshold') }}</span><n-input-number v-model:value="adv.spkThreshold" size="small" :min="0.2" :max="0.9" :step="0.05" clearable :placeholder="ph('speaker_threshold')" :disabled="busy || !adv.diarize" style="width:128px;"></n-input-number></div>
-                    <div class="adv-field"><span class="lbl" :class="{ muted: !adv.diarize }">{{ t('adv.spkMinSeg') }}</span><n-input-number v-model:value="adv.spkMinSeg" size="small" :min="0" :max="10000" :step="100" clearable :placeholder="ph('speaker_min_seg_ms')" :disabled="busy || !adv.diarize" style="width:128px;"></n-input-number></div>
-                    <div class="adv-field"><span class="lbl" :class="{ muted: !adv.diarize }">{{ t('adv.spkMax') }}</span><n-input-number v-model:value="adv.spkMax" size="small" :min="1" :max="50" clearable :placeholder="ph('speaker_max')" :disabled="busy || !adv.diarize" style="width:128px;"></n-input-number></div>
-                    <template v-if="srv.speakerDb">
-                      <div class="adv-field"><span class="lbl" :class="{ muted: !adv.diarize }">{{ t('adv.idThreshold') }}</span><n-input-number v-model:value="adv.idThreshold" size="small" :min="0" :max="1" :step="0.05" clearable :placeholder="ph('speaker_id_threshold')" :disabled="busy || !adv.diarize" style="width:128px;"></n-input-number></div>
-                      <div class="adv-field"><span class="lbl" :class="{ muted: !adv.diarize }">{{ t('adv.idMargin') }}</span><n-input-number v-model:value="adv.idMargin" size="small" :min="0" :max="1" :step="0.05" clearable :placeholder="ph('speaker_id_margin')" :disabled="busy || !adv.diarize" style="width:128px;"></n-input-number></div>
-                    </template>
-                  </template>
-                  <template v-if="srv.punc || srv.words">
-                    <div class="sec-title">{{ t('adv.output') }}</div>
-                    <div v-if="srv.punc" class="adv-field"><span class="lbl">{{ t('adv.punc') }}</span><n-switch v-model:value="adv.withPunc" size="small" :disabled="busy"></n-switch></div>
-                    <div v-if="srv.words" class="adv-field"><span class="lbl">{{ t('adv.words') }}</span><n-switch v-model:value="adv.withWords" size="small" :disabled="busy"></n-switch></div>
-                  </template>
-                </n-collapse-item>
-              </n-collapse>
-              <n-tabs v-model:value="source" type="segment" size="small">
-                <n-tab-pane name="mic" :tab="t('tab.mic')" :disabled="busy && source !== 'mic'">
-                  <n-space vertical size="large" style="margin-top:12px;">
-                    <n-button v-if="!busy" id="micStart" type="primary" size="large" block strong @click="startMic">
-                      <a-icon name="mic" size="15" style="margin-right:7px;"></a-icon>{{ t('mic.start') }}
-                    </n-button>
-                    <n-button v-else type="error" size="large" block strong @click="streamState === 'stopping' ? forceClose() : stopMic()">
-                      <a-icon name="stop" size="15" style="margin-right:7px;"></a-icon>{{ streamState === 'stopping' ? t('mic.forceClose') : t('mic.stop') }}
-                    </n-button>
-                    <canvas ref="vuRef" class="vu-canvas" width="300" height="12"></canvas>
-                    <n-text depth="3" style="font-size:.78em;">{{ t('mic.hint') }}</n-text>
-                  </n-space>
-                </n-tab-pane>
-                <n-tab-pane name="file" :tab="t('tab.file')" :disabled="busy && source !== 'file'">
-                  <n-space vertical size="medium" style="margin-top:12px;">
-                    <!-- 不设 :max="1"：达到 max 后 n-upload 会禁用触发器导致无法换文件；
-                         替换语义由 onStreamUploadChange 取末项实现（列表恒 ≤1） -->
-                    <n-upload :file-list="streamFileList" :default-upload="false" :show-file-list="false"
-                              :disabled="busy || fileRunning" accept="audio/*" @change="onStreamUploadChange">
-                      <n-upload-dragger>
-                        <div style="color:#14b8a6;margin-bottom:6px;"><a-icon name="file" size="26"></a-icon></div>
-                        <n-text style="font-size:.88em;font-weight:600;">{{ t('file.dragHint') }}</n-text>
-                        <n-p depth="3" style="font-size:.74em;margin:5px 0 0;">{{ t('file.frameNote') }}</n-p>
-                      </n-upload-dragger>
-                    </n-upload>
-                    <div v-if="streamFile" class="file-meta" style="margin-top:0;">
-                      <a-icon name="file" size="14"></a-icon>
-                      <span class="file-name" :title="streamFile.name">{{ streamFile.name }}</span>
-                      <n-tag size="tiny" :bordered="false">{{ streamFileSize }}</n-tag>
-                    </div>
-                    <div class="ff-opt">
-                      <n-checkbox v-model:checked="useFfmpeg" size="small" :disabled="busy || fileRunning">{{ t('file.useFfmpeg') }}</n-checkbox>
-                      <n-popover trigger="hover" placement="top">
-                        <template #trigger><span class="info-dot"><a-icon name="info" size="15"></a-icon></span></template>
-                        <div class="ff-tip">{{ t('file.ffmpegTip') }}</div>
-                      </n-popover>
-                    </div>
-                    <div class="ff-opt">
-                      <n-checkbox v-model:checked="noThrottle" size="small">{{ t('file.noThrottle') }}</n-checkbox>
-                      <n-popover trigger="hover" placement="top">
-                        <template #trigger><span class="info-dot"><a-icon name="info" size="15"></a-icon></span></template>
-                        <div class="ff-tip">{{ t('file.longHint') }}</div>
-                      </n-popover>
-                    </div>
-                    <n-button v-if="!busy && !fileRunning" type="primary" size="large" block strong @click="startFile">
-                      <a-icon name="play" size="15" style="margin-right:7px;"></a-icon>{{ t('file.start') }}
-                    </n-button>
-                    <n-button v-else type="error" size="large" block strong @click="streamState === 'stopping' ? forceClose() : stopFile()">
-                      <a-icon name="stop" size="15" style="margin-right:7px;"></a-icon>{{ streamState === 'stopping' ? t('file.forceClose') : t('file.stop') }}
-                    </n-button>
-                    <div v-if="ffLoading" class="ff-loading"><n-spin :size="14"></n-spin><span>{{ t('file.ffLoading') }}</span></div>
-                    <n-progress v-if="fileRunning || fileProgress > 0" type="line" :percentage="fileProgress" :height="8" :border-radius="4" :show-indicator="false"></n-progress>
-                  </n-space>
-                </n-tab-pane>
-              </n-tabs>
-              <n-alert v-if="hint" type="error" :show-icon="true" style="margin-top:12px;">{{ hint }}</n-alert>
-              <n-alert v-if="warn" type="warning" :show-icon="true" :bordered="false" style="margin-top:12px;">{{ t('warn.ignored', warn) }}</n-alert>
-            </n-card>
-
-            <n-card v-if="canIdentify && identifySpeakers" :bordered="false" class="panel" size="small" style="margin-top:20px;">
-              <template #header><span class="panel-title"><a-icon name="mic" size="15"></a-icon>{{ t('spk.panel') }}</span></template>
-              <n-checkbox v-model:checked="consent" size="small" style="margin-bottom:10px;">{{ t('spk.consent') }}</n-checkbox>
-              <n-empty v-if="!sessionSpeakers.length" :description="t('spk.empty')" size="small" style="margin:8px 0;"></n-empty>
-              <div v-for="sp in sessionSpeakers" :key="sp.label" class="spk-enroll-row" style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
-                <span class="speaker-badge" :class="'spk-' + spkIdx(sp.label)">{{ sp.name || sp.label }}</span>
-                <template v-if="sp.name">
-                  <n-tag size="tiny" type="success" :bordered="false">{{ t('spk.enrolled') }}</n-tag>
-                  <n-text v-if="sp.speakerId" depth="3" :title="t('spk.idTip')" style="font-size:.72em;cursor:pointer;font-family:monospace;" @click="copyId(sp.speakerId)">{{ sp.speakerId.slice(0, 8) }}…</n-text>
-                </template>
-                <template v-else>
-                  <n-input v-model:value="enrollName[sp.label]" size="tiny" :placeholder="t('spk.namePlaceholder')" style="flex:1;min-width:80px;"></n-input>
-                  <n-button size="tiny" type="primary" :disabled="!consent || !(enrollName[sp.label] || '').trim()" @click="enrollSpeaker(sp.label)">{{ t('spk.enroll') }}</n-button>
-                </template>
-              </div>
-            </n-card>
-
-            <n-card v-if="capParts" :bordered="false" class="panel sess-card" size="small">
-              <template #header><span class="panel-title"><a-icon name="chip" size="15"></a-icon>{{ t('sess.title') }}</span></template>
-              <div class="sess-proto">
-                <span class="id">{{ capParts.protocol }}</span>
-                <span class="ver">{{ t('cap.version') }}{{ capParts.version }}</span>
-              </div>
-              <div class="sess-meta">
-                <span class="k">{{ t('cap.mode') }}</span><span class="v">{{ capParts.mode }}</span>
-                <span class="k">{{ t('cap.backend') }}</span><span class="v">{{ capParts.backend }}</span>
-                <span class="k">{{ t('cap.sampleRate') }}</span><span class="v">{{ capParts.sampleRate }} Hz</span>
-              </div>
-              <template v-if="capFlags.length">
-                <div class="sess-caps-label">{{ t('cap.capabilities') }}</div>
-                <div class="sess-caps">
-                  <n-tooltip v-for="f in capFlags" :key="f.key" trigger="hover" :disabled="!f.tip">
-                    <template #trigger><span class="cap-chip" :class="[f.on ? 'on' : 'off', { 'has-tip': f.tip }]">{{ f.label }}</span></template>
-                    {{ f.tip }}
-                  </n-tooltip>
-                </div>
-              </template>
-            </n-card>
-          </div>
-
-          <div class="main-col">
-            <n-card :bordered="false" class="panel" content-class="panel-body" size="small">
-              <template #header><span class="panel-title"><a-icon name="doc" size="15"></a-icon>{{ t('panel.result') }}</span></template>
-              <div id="transcript" ref="transcriptRef">
-                <n-empty v-if="!finals.length && !partial" :description="t('result.waiting')" size="small" style="margin:24px 0;"></n-empty>
-                <template v-for="(line, i) in finals" :key="line.key">
-                  <div v-if="i > 0 && line.batch !== finals[i - 1].batch" class="transcript-divider"><span>{{ t('result.divider') }}</span></div>
-                  <div class="transcript-line">
-                    <span class="t">{{ line.start != null ? fmtMs(line.start) : '' }}</span>
-                    <span class="tx"><span v-if="line.scene" class="scene-badge" :class="sceneCls(line.scene)" :title="sceneLabel(line.scene)">{{ sceneLabel(line.scene) }}{{ scenePct(line.sceneScores, line.scene) }}</span><span v-for="tag in sceneTags(line.sceneScores, line.scene)" :key="tag.label" class="scene-badge" :class="sceneCls(tag.label)" :title="sceneLabel(tag.label)">{{ sceneLabel(tag.label) }} {{ tag.pct }}%</span><span v-if="line.speaker" class="speaker-badge" :class="'spk-' + spkIdx(line.speaker)" :title="line.speakerId ? line.speakerId + ' · ' + t('spk.idTip') : ''" :style="line.speakerId ? 'cursor:pointer' : ''" @click="line.speakerId && copyId(line.speakerId)">{{ line.speakerName || line.speaker }}</span>{{ line.text }}<n-text v-if="line.words" depth="3" style="font-size:.78em;"> {{ t('result.words', line.words) }}</n-text></span>
-                  </div>
-                </template>
-                <div v-if="partial" class="partial-line">{{ partial }}<span class="cursor-blk"></span></div>
-              </div>
-            </n-card>
+          <div class="actions live-actions">
+            <button v-if="!busy && (enabled || reviewing)" class="btn" :class="{ 'jump-settings': !reviewing }"
+              :aria-label="tr('输入与会话设置', 'Input and session settings')" @click="showOptions">
+              <a-icon name="sliders" size="16"></a-icon><span>{{ reviewing && setupOpen ? tr('收起设置', 'Hide settings') : tr('设置', 'Settings') }}</span>
+            </button>
+            <button v-if="busy" class="btn end-stream" :id="source === 'mic' ? 'micStop' : 'fileStop'"
+              :disabled="streamState === 'stopping'" @click="stop">
+              <a-icon name="stop" size="16"></a-icon>
+              {{ streamState === 'connecting' ? tr('取消', 'Cancel') : streamState === 'stopping' ?
+                tr('等待尾句…', 'Finalizing…') : t(source === 'mic' ? 'mic.stop' : 'file.stop') }}
+            </button>
+            <button v-else-if="source === 'mic'" id="micStart" class="btn primary" :disabled="!enabled || !!micIssue" @click="start">
+              <a-icon name="mic" size="17"></a-icon>{{ finals.length ? tr('追加录音', 'Append recording') : t('mic.start') }}
+            </button>
+            <button v-else id="fileStart" class="btn primary" :disabled="!enabled || !streamFile" @click="start">
+              <a-icon name="play" size="16"></a-icon>{{ finals.length ? tr('追加模拟推流', 'Append stream') : t('file.start') }}
+            </button>
           </div>
         </div>
 
-        <n-card :bordered="false" class="panel dock-card" :class="{ open: logOpen }" content-class="dock-content" size="small" style="margin-top:20px;">
-          <n-space justify="space-between" align="center">
-            <n-button text style="font-size:.95em;font-weight:600;" @click="logOpen = !logOpen">
-              <a-icon name="doc" size="15" style="margin-right:7px;color:#14b8a6;"></a-icon>{{ t('log.title') }}
-              <a-icon name="chev" size="13" :style="{ marginLeft: '7px', transition: 'transform .2s', transform: logOpen ? 'rotate(180deg)' : 'none' }"></a-icon>
-            </n-button>
-            <n-button v-if="logOpen" size="tiny" tertiary @click="logs.length = 0">{{ t('log.clear') }}</n-button>
-          </n-space>
-          <div v-if="logOpen" ref="logRef" class="proto-log dock-body" style="margin-top:10px;">
-            <div v-for="l in logs" :key="l.key" :class="l.kind">{{ l.ts }} {{ l.kind === 'send' ? '→' : l.kind === 'recv' ? '←' : '•' }} {{ l.text }}</div>
-            <div v-if="!logs.length">{{ t('log.empty') }}</div>
+        <section v-show="!reviewing || setupOpen" class="monitor" :aria-label="tr('输入监测', 'Input monitor')">
+          <div class="input-panel" :class="source">
+            <div v-if="!busy" class="source-switch" role="group" :aria-label="t('panel.input')">
+              <button v-for="key in ['mic','file']" :key="key" :aria-pressed="source === key" @click="source = key">
+                <a-icon :name="key === 'mic' ? 'mic' : 'offline'" size="16"></a-icon>{{ t('tab.' + key) }}
+              </button>
+            </div>
+            <div v-if="busy" class="file-meta">
+              <a-icon :name="source === 'mic' ? 'mic' : 'offline'" size="18"></a-icon>
+              <span class="file-name" :title="inputName">{{ inputName }}</span>
+            </div>
+            <div v-show="!busy" v-if="source === 'mic' && !micIssue" class="actions devices">
+              <select id="mic-device" class="field" :title="inputName" v-model="deviceId" :disabled="busy" :aria-label="tr('输入设备', 'Input device')">
+                <option value="">{{ tr('系统默认麦克风', 'Default input') }}</option>
+                <option v-for="device in devices" :key="device.id" :value="device.id">{{ device.name }}</option>
+              </select>
+              <button id="mic-list" class="iconbtn" :aria-label="tr('刷新设备', 'Refresh devices')" :title="tr('刷新设备', 'Refresh devices')" @click="listDevices"><a-icon name="refresh" size="16"></a-icon></button>
+              <field-help field="device" :label="tr('输入设备', 'Input device')" :text="tr('默认使用系统麦克风。授权后可刷新列表选择具体设备。开始录音后需先停止才能切换。', 'Defaults to the system microphone. Refresh after granting permission. Stop recording before switching devices.')"></field-help>
+            </div>
+            <p v-else-if="source === 'mic'" class="notice" role="alert">{{ micIssue }}</p>
+            <n-upload v-else-if="!busy" :file-list="streamFileList" :default-upload="false" :show-file-list="false"
+                      accept="audio/*" @change="onStreamUploadChange">
+              <n-upload-dragger>
+                <div class="file-meta">
+                  <a-icon name="upload" size="16"></a-icon>
+                  <span class="file-name" :title="streamFile?.name">{{ streamFile?.name || t('file.dragHint') }}</span>
+                  <span v-if="streamFile">{{ fmtBytes(streamFile.size) }}</span>
+                </div>
+              </n-upload-dragger>
+            </n-upload>
           </div>
-        </n-card>
-      </div>`,
+          <div v-if="source === 'mic' && !micIssue" class="meter">
+            <div class="spread note"><span>{{ tr('输入电平', 'Input level') }}</span><span>{{ level }}%</span></div>
+            <canvas ref="vuRef" class="vu-canvas" width="1280" height="88" aria-hidden="true"></canvas>
+          </div>
+          <div v-else-if="source === 'file' && fileDuration && busy" class="transfer-step">
+            <div class="spread">
+              <span>{{ tr('已推送音频', 'Audio sent') }} · {{ fmtMs(sentMs) }} / {{ fmtMs(fileDuration) }}</span>
+              <strong>{{ fileProgress }}%</strong>
+            </div>
+            <progress :value="fileProgress" max="100" :aria-label="tr('已推送音频', 'Audio sent')"></progress>
+          </div>
+          <div v-else-if="source === 'file'" class="note">{{ ffLoading ? t('file.ffLoading') : t('file.frameNote') }}</div>
+          <div class="live-clock" v-if="!micIssue || source === 'file'">
+            <span class="note">{{ tr('会话用时', 'Elapsed') }}</span>
+            <strong>{{ fmtMs(busy ? elapsed : 0).slice(0, -3) }}</strong>
+          </div>
+        </section>
+        <div v-if="capWarning" class="spread notice" role="status">{{ capWarning }}
+          <button class="btn quiet" @click="refreshService"><a-icon name="refresh" size="14"></a-icon>{{ tr('重新检查', 'Check again') }}</button>
+        </div>
+        <p v-if="source === 'mic' && deviceNotice" class="note" role="status">{{ deviceNotice }}</p>
+        <p v-if="waitingForTail" class="note" role="status">{{ tr('仍在等待尾句。可继续等待，或强制结束并保留已定稿内容。', 'Still waiting for the last result. Wait or force close to keep confirmed text.') }}</p>
+        <button v-if="streamState === 'stopping'" id="force-close" class="btn danger" @click="forceClose">
+          {{ tr('强制结束', 'Force close') }}
+        </button>
+        <n-alert v-if="hint" type="error" :show-icon="true">{{ hint }}
+          <button v-if="service.auth === 'denied' || handshakeFailed" class="btn" @click="openKey">{{ tr('检查密钥', 'Check key') }}</button>
+        </n-alert>
+        <n-alert v-if="warn && !(reviewing && reviewJob.gaps.some(gap => gap.reason === warn))" type="warning" :show-icon="true" :bordered="false">{{ warn }}</n-alert>
+        <p v-if="!busy && (!reviewing || setupOpen)" class="note privacy-note">{{ tr('开始后音频将发送给本服务，可能转交上游识别。', 'Audio is sent to this service and may be forwarded upstream.') }}</p>
+        <dialog v-if="!reviewing" ref="filters" class="reader-popup" aria-labelledby="live-filter-title" @click.self="filters.close()">
+          <div class="popup-body">
+            <div class="spread">
+              <div class="actions">
+                <h3 id="live-filter-title">{{ tr('列表筛选', 'List filters') }}</h3>
+                <field-help field="live-filter" :label="tr('列表筛选', 'List filters')"
+                  :text="tr('只改变实时列表。搜索或筛选说话人时只显示定稿。全部原稿 TXT 保留各场所有定稿及原序。', 'Search and speaker filters show confirmed lines only. The TXT export keeps all original lines in session order.')"></field-help>
+              </div>
+              <button class="iconbtn" autofocus :aria-label="tr('关闭', 'Close')" @click="filters.close()"><a-icon name="close"></a-icon></button>
+            </div>
+            <input class="field" v-model="query" type="search" :aria-label="tr('查找文字或说话人', 'Find text or speaker')"
+              :placeholder="tr('查找文字或说话人', 'Find text or speaker')" @keydown.enter.prevent="filters.close()">
+            <label v-if="voices.size" class="speaker-picker">{{ tr('说话人', 'Speaker') }}
+              <select v-model="filterSpeaker" id="live-speaker" class="field">
+                <option :value="null">{{ tr('全部说话人', 'All speakers') }}</option>
+                <option v-for="[key, line] in voices" :key="key" :value="key">{{ voiceLabel(line) }}</option>
+                <option v-if="hasUnknown" value="">{{ tr('未区分', 'Unattributed') }}</option>
+              </select>
+            </label>
+            <div class="events-toggle">
+              <label v-if="voices.size" class="actions"><input type="checkbox" v-model="showSpeakers">{{ tr('显示说话人', 'Show speakers') }}</label>
+              <label v-if="hasEvents || latestScene" class="actions"><input type="checkbox" v-model="showEvents">{{ tr('显示事件和场景', 'Show events and scenes') }}</label>
+              <label v-if="hasWords" class="actions"><input type="checkbox" v-model="showWords">{{ tr('显示词数', 'Show word counts') }}</label>
+            </div>
+            <div class="spread">
+              <button class="btn quiet" @click="resetFilters">{{ tr('重置', 'Reset') }}</button>
+              <button class="btn primary" @click="filters.close()">{{ tr('完成', 'Done') }}</button>
+            </div>
+          </div>
+        </dialog>
+        <div class="workspace live-studio">
+          <div class="main-col">
+            <teleport defer to=".live-page .page-title" :disabled="!reviewing">
+              <div class="spread live-toolbar">
+                <div class="view-switch" role="group" :aria-label="tr('会话视图', 'Session view')">
+                  <button :aria-pressed="!logOpen" @click="logOpen = false">
+                    {{ reviewing ? tr('分场校对', 'Review') : t('panel.result') }}
+                    <span v-if="finals.length" class="note">{{ !reviewing && matches.length !== finals.length ? matches.length + ' / ' : '' }}{{ finals.length }}</span>
+                  </button>
+                  <button :aria-pressed="logOpen" @click="logOpen = true">{{ t('log.title') }}</button>
+                </div>
+                <label v-if="reviewing && !logOpen && (rounds.length > 1 || reviewJob.options.wav_name !== 'stream')" class="round-picker">
+                  <select id="review-session" :aria-label="tr('会话', 'Session')" class="field" :value="reviewJob.local" @change="review(rounds.find(r => r.local === +$event.target.value))">
+                    <option v-for="round in rounds" :key="round.local" :value="round.local">
+                      {{ tr('第 ' + round.local + ' 场', 'Session ' + round.local) }}
+                      {{ round.options.wav_name === 'stream' ? '' : ' · ' + round.options.wav_name }} · {{ round.data.finals.length }}
+                      {{ round.data.incomplete ? tr('（不完整）', '(incomplete)') : '' }}{{ round.dirty ? ' *' : '' }}
+                    </option>
+                  </select>
+                </label>
+                <button v-if="logOpen" class="btn quiet" @click="logs.length = 0">{{ t('log.clear') }}</button>
+                <div v-else-if="rounds.length" class="actions live-tools">
+                  <span v-if="busy && latestScene && showEvents" class="scene-badge" :class="sceneCls(latestScene)">{{ sceneLabel(latestScene) }}</span>
+                  <template v-if="!reviewing && finals.length">
+                    <button class="iconbtn sort-order" :class="{ descending }" @click="descending = !descending"
+                      :aria-label="sortLabel" :title="sortLabel" :aria-pressed="descending"><a-icon name="sort"></a-icon></button>
+                    <button class="btn filter-trigger" aria-haspopup="dialog" :aria-pressed="filtering" @click="popup(filters, $event.currentTarget)"
+                      :aria-label="tr('列表筛选', 'List filters')" :title="tr('列表筛选', 'List filters')">
+                      <a-icon name="filter"></a-icon><span>{{ filterSpeaker == null ? tr('筛选', 'Filter') :
+                        filterSpeaker ? voiceLabel(voices.get(filterSpeaker)) : tr('未区分', 'Unattributed') }}</span>
+                    </button>
+                  </template>
+                  <button v-if="finals.length" id="download-finals" class="btn quiet" @click="download"
+                    :title="tr('全部原稿 TXT', 'All originals TXT')" :aria-label="tr('全部原稿 TXT', 'All originals TXT')">
+                    <a-icon name="download" size="16"></a-icon><span>{{ tr('全部原稿 TXT', 'All originals TXT') }}</span>
+                  </button>
+                  <button v-if="!busy" id="clear-finals" class="btn quiet" @click="clearResults" :title="tr('清空', 'Clear')" :aria-label="tr('清空', 'Clear')">
+                    <a-icon name="trash" size="16"></a-icon><span>{{ tr('清空', 'Clear') }}</span>
+                  </button>
+                </div>
+                <span v-else-if="enabled && caps.partial_results != null" class="note">{{ caps.partial_results ?
+                  tr('边说边出字', 'Partial updates') : tr('停顿后出整句', 'Results after a pause') }}</span>
+              </div>
+            </teleport>
+            <section v-if="logOpen" class="protocol-view">
+              <dl v-if="diag.on" class="diag-row">
+                <div v-for="[key, unit] in [['sent','frame'],['recv','msg'],['buf','kb'],['frame','sample'],['stall','ms']]" :key="key">
+                  <dt class="note">{{ t('diag.' + key) }}</dt>
+                  <dd>{{ diag[key] }} <span class="note">{{ t('diag.unit.' + unit) }}</span></dd>
+                </div>
+              </dl>
+              <div ref="logRef" class="proto-log" tabindex="0">
+                <div v-for="l in logs" :key="l.key" :class="l.kind">{{ l.ts }} {{ l.kind === 'send' ? '→' : l.kind === 'recv' ? '←' : '•' }} {{ l.text }}</div>
+                <div v-if="!logs.length">{{ t('log.empty') }}</div>
+              </div>
+              <n-card v-if="capParts" :bordered="false" class="panel sess-card" size="small">
+                <template #header><span class="panel-title"><a-icon name="chip" size="15"></a-icon>{{ t('sess.title') }}</span></template>
+                <div class="sess-proto">
+                  <span class="id">{{ capParts.protocol }}</span>
+                  <span class="ver">{{ t('cap.version') }}{{ capParts.version }}</span>
+                </div>
+                <div class="sess-meta">
+                  <span class="k">{{ t('cap.mode') }}</span><span class="v">{{ capParts.mode }}</span>
+                  <span class="k">{{ t('cap.backend') }}</span><span class="v">{{ capParts.backend }}</span>
+                  <span class="k">{{ t('cap.sampleRate') }}</span><span class="v">{{ capParts.sampleRate }} Hz</span>
+                </div>
+                <template v-if="capFlags.length">
+                  <div class="sess-caps-label">{{ t('cap.capabilities') }}</div>
+                  <div class="sess-caps">
+                    <n-tooltip v-for="f in capFlags" :key="f.key" trigger="hover" :disabled="!f.tip">
+                      <template #trigger><span class="cap-chip" :class="[f.on ? 'on' : 'off', { 'has-tip': f.tip }]">{{ f.label }}</span></template>
+                      {{ f.tip }}
+                    </n-tooltip>
+                  </div>
+                </template>
+              </n-card>
+            </section>
+            <div v-show="!logOpen" v-if="!reviewing || !Reader" class="live-feed">
+              <div v-if="matches.length > pageSize || pageEnd != null" class="actions live-pager">
+                <template v-if="matches.length > pageSize">
+                  <button class="btn quiet" :disabled="pageEnd != null && pageEnd <= pageSize" @click="changePage(-1)">{{ tr('更早', 'Earlier') }}</button>
+                  <button class="btn quiet" :disabled="pageEnd == null" @click="changePage(1)">{{ tr('更晚', 'Later') }}</button>
+                </template>
+                <button v-if="pageEnd != null" id="latest" class="btn" @click="pageEnd = null">{{ tr('回到最新', 'Jump to latest') }}<span v-if="matches.length > pageEnd">· {{ matches.length - pageEnd }}</span></button>
+              </div>
+              <div id="transcript" ref="transcriptRef" tabindex="0" :aria-label="t('panel.result')"
+                @scroll.passive="onScroll" @wheel.passive="(descending ? $event.deltaY > 0 : $event.deltaY < 0) && holdPosition()"
+                @keydown.up="!descending && holdPosition()" @keydown.page-up="!descending && holdPosition()" @keydown.home="!descending && holdPosition()"
+                @keydown.down="descending && holdPosition()" @keydown.page-down="descending && holdPosition()" @keydown.end="descending && holdPosition()">
+                <div v-if="!finals.length && !partials.length" class="empty-studio">
+                  <a-icon name="logo" size="38"></a-icon>
+                  <strong>{{ busy ? tr('等待转写结果', 'Listening for speech') :
+                    source === 'file' && streamFile ? tr('音频已就绪', 'Audio ready') : t('result.waiting') }}</strong>
+                  <span class="note">{{ busy ? tr('结束后可分场校对和导出。', 'Review and export when finished.') :
+                    source === 'file' ? tr('开始模拟推流后，定稿会按时间排列。', 'Start streaming to see the transcript in order.') : micIssue ? tr('可切换至文件模拟', 'Switch to file simulation') : t('mic.hint') }}</span>
+                </div>
+                <div v-else-if="!matches.length && !partials.length" class="empty-studio">
+                  <strong>{{ tr('没有符合条件的定稿', 'No matching results') }}</strong>
+                  <button class="btn" @click="resetFilters">{{ tr('重置筛选', 'Reset filters') }}</button>
+                </div>
+                <div v-else class="live-table" role="table" :aria-label="t('panel.result')"
+                  :class="{ descending, 'with-speakers': showSpeakers && voices.size, 'with-events': showEvents && hasEvents, 'with-words': showWords && hasWords }">
+                  <div v-if="matches.length" class="live-columns" role="row">
+                    <span role="columnheader" class="t" :aria-sort="descending ? 'descending' : 'ascending'">
+                      <button :title="sortLabel" @click="descending = !descending">{{ tr('时间', 'Time') }} {{ descending ? '↓' : '↑' }}</button>
+                    </span>
+                    <span v-if="showSpeakers && voices.size" role="columnheader" class="live-speaker">{{ tr('说话人', 'Speaker') }}</span>
+                    <span class="tx" role="columnheader">{{ tr('转写内容', 'Transcript') }}</span>
+                    <span v-if="showEvents && hasEvents" class="live-scenes" role="columnheader">{{ tr('事件和场景', 'Events and scenes') }}</span>
+                    <span v-if="showWords && hasWords" class="word-count" role="columnheader">{{ tr('词数', 'Words') }}</span>
+                  </div>
+                  <template v-for="(line, i) in visible" :key="line.key">
+                    <div v-if="rounds.length > 1 && (!i || line.sessionId !== visible[i - 1].sessionId)" class="transcript-divider" role="row">
+                      <span role="rowheader">{{ tr('第 ' + line.sessionId + ' 场', 'Session ' + line.sessionId) }}</span>
+                    </div>
+                    <div class="transcript-line" role="row" :data-line="line.key">
+                      <span class="t" role="cell">{{ line.start != null ? fmtMs(line.start) : '—' }}</span>
+                      <span v-if="showSpeakers && voices.size" class="live-speaker" role="cell">
+                        <span v-if="line.identity?.name && line.identity.name !== line.speaker" class="note">{{ line.speaker }} </span>
+                        <component v-if="line.speaker" :is="line.identity.speakerId ? 'button' : 'span'" class="speaker-badge"
+                          :class="'spk-' + spkIdx(line.speaker)" :title="line.identity.speakerId ? line.identity.speakerId + ' · ' + t('spk.idTip') : ''"
+                          @click="line.identity.speakerId && copyId(line.identity.speakerId)">{{ line.identity.name || line.speaker }}</component>
+                        <span v-else class="missing-cell">—</span>
+                      </span>
+                      <span class="tx" role="cell">
+                        <template v-if="line.text?.trim()">{{ line.text }}</template>
+                        <span v-else class="note">{{ tr('无对应字幕', 'No transcript') }}</span>
+                        <small v-if="line.segmentWarnings.has(line.seg_id)" class="notice">{{ tr('本句有附加结果缺失', 'Missing auxiliary data') }}</small>
+                      </span>
+                      <div v-if="showEvents && hasEvents" class="live-scenes" role="cell">
+                        <scene-entry v-if="line.scene || line.scene_scores" :scores="line.scene_scores" :label="line.scene || ''" :field="'live-' + line.key" @resize="followLatest">
+                          <span v-if="line.scene" class="scene-badge" :class="sceneCls(line.scene)">{{ sceneLabel(line.scene) }}{{ scenePct(line.scene_scores, line.scene) }}</span>
+                          <span v-else class="note">{{ tr('场景', 'Scene') }}</span>
+                        </scene-entry>
+                      </div>
+                      <span v-if="showWords && hasWords" class="word-count" role="cell">
+                        <template v-if="line.words?.length">{{ line.words.length }}<span>{{ tr(' 词', ' words') }}</span></template>
+                        <span v-else class="missing-cell">—</span>
+                      </span>
+                    </div>
+                  </template>
+                  <template v-if="pageEnd == null">
+                    <div v-for="[segId, text] in partials" :key="segId" class="partial-line" role="row">
+                      <span role="cell">{{ text }}<span class="cursor-blk"></span></span>
+                    </div>
+                  </template>
+                </div>
+              </div>
+            </div>
+            <section v-if="reviewing" v-show="!logOpen" class="live-review">
+              <div v-if="reviewJob.gaps.length" class="live-gaps" role="status">
+                <p v-for="(gap, i) in reviewJob.gaps" :key="i">{{ fmtMs(gap.at) }} · {{ gap.reason }}</p>
+              </div>
+              <details v-if="reviewJob.unconfirmed.length" class="unconfirmed">
+                <summary>{{ tr('未确认文字，不计入导出', 'Unconfirmed text, excluded from exports') }}</summary>
+                <p v-for="(text, i) in reviewJob.unconfirmed" :key="i">{{ text }}</p>
+              </details>
+              <component v-if="Reader" :is="Reader" :job="reviewJob" :key="reviewJob.local"
+                @dirty="(job, dirty) => job.dirty = dirty" @saved="job => job.saved = true"></component>
+              <button v-else-if="readError" class="btn" @click="review(reviewJob)">{{ tr('重试加载阅读器', 'Reload reader') }}</button>
+            </section>
+          </div>
+          <aside ref="optionsPanel" v-show="!reviewing || setupOpen" class="side-col" tabindex="-1">
+            <n-card v-if="session?.identify && streamState === 'streaming'" :bordered="false" class="panel enrollment" size="small">
+              <template #header><span class="panel-title"><a-icon name="mic" size="15"></a-icon>{{ t('spk.panel') }}</span></template>
+              <n-empty v-if="!speaker" :description="t('spk.empty')" size="small"></n-empty>
+              <template v-else>
+                <label class="adv-field">{{ t('adv.speaker') }}
+                  <select class="btn" id="enroll-target" :value="speaker.label" @change="selectedLabel = $event.target.value">
+                    <option v-for="sp in speakers" :key="sp.label" :value="sp.label">{{ sp.name || sp.label }}</option>
+                  </select>
+                </label>
+                <div v-if="speaker.name" class="actions">
+                  <n-tag size="tiny" type="success" :bordered="false">{{ speaker.enrolled === 'matched' ? tr('已匹配已有说话人', 'Matched existing speaker') :
+                    speaker.enrolled === 'created' ? t('spk.enrolled') : tr('已关联声纹库', 'Linked to library') }}</n-tag>
+                  <button v-if="speaker.speakerId" class="btn" :title="t('spk.idTip')" @click="copyId(speaker.speakerId)">
+                    {{ speaker.speakerId.slice(0, 8) }}…
+                  </button>
+                </div>
+                <template v-else>
+                  <div class="field-title">
+                    <span>{{ tr('登记姓名', 'Enrollment name') }}</span>
+                    <field-help field="enroll-name" :label="tr('声纹登记', 'Voiceprint enrollment')" :text="tr('选择本场的说话人标签，输入 1–128 个字符的显示名。仅在本人同意后登记，此操作会持久保存声纹。', 'Choose a speaker label from this session and a display name of 1–128 characters. Enrollment stores a persistent voiceprint and requires consent.')"></field-help>
+                  </div>
+                  <n-input :key="speaker.label" v-model:value="drafts[speaker.label]" :maxlength="128" :placeholder="t('spk.namePlaceholder')" :disabled="!!pendingLabel"></n-input>
+                  <label class="adv-field"><span class="lbl">{{ t('spk.consent') }}</span>
+                    <input type="checkbox" id="enroll-consent" v-model="consent" :disabled="!!pendingLabel">
+                  </label>
+                  <n-button id="enroll" type="primary" :disabled="!!pendingLabel || !consent || !drafts[speaker.label]?.trim()"
+                    @click="enrollSpeaker">{{ t('spk.enroll') }}</n-button>
+                </template>
+              </template>
+            </n-card>
+            <section v-if="source === 'file'" class="stream-options">
+              <h2>{{ tr('模拟推流', 'File stream') }}</h2>
+              <div class="ff-opt">
+                <n-checkbox v-model:checked="useFfmpeg" size="small" :disabled="busy">{{ t('file.useFfmpeg') }}</n-checkbox>
+                <field-help field="ffmpeg" :label="tr('增强解码', 'Enhanced decoding')" :text="t('file.ffmpegTip')"></field-help>
+              </div>
+              <div class="ff-opt">
+                <n-checkbox v-model:checked="noThrottle" size="small">{{ t('file.noThrottle') }}</n-checkbox>
+                <field-help field="noThrottle" :label="tr('推流速度', 'Stream pacing')" :text="t('file.longHint')"></field-help>
+              </div>
+              <p class="note">{{ tr('在浏览器中解码整个文件。长录音建议使用', 'Decodes the entire file in memory. For long recordings use') }}
+                <a href="/web-ui">{{ tr('文件转写', 'File transcription') }}</a>
+              </p>
+              <p v-if="useFfmpeg" class="note">{{ tr('从公共 CDN 下载 ffmpeg-wasm，失败后尝试原生解码。', 'Loads ffmpeg-wasm from a public CDN with browser decoding as fallback.') }}</p>
+            </section>
+            <section class="session-settings" v-if="enabled">
+              <div class="spread">
+                <h2 class="panel-title">{{ tr('会话设置', 'Session settings') }}</h2>
+                <button class="btn quiet" id="reset-session" :disabled="busy" @click="resetSettings">
+                  <a-icon name="refresh" size="14"></a-icon>{{ tr('重置', 'Reset') }}
+                </button>
+              </div>
+              <language-picker class="session-language" v-if="controls.language" v-model="settings.language"
+                :placeholder="caps.languages_auto === false ? tr('服务默认', 'Service default') : t('input.langPlaceholder')" :disabled="busy"></language-picker>
+              <div v-if="controls.scenePreset" class="adv-field">
+                <div class="field-title">
+                  <label for="live-scene">{{ t('scene.preset') }}</label>
+                  <param-help field="scene_preset" :label="t('scene.preset')"></param-help>
+                </div>
+                <select class="btn" v-model="settings.scene_preset" id="live-scene" name="scene_preset" :disabled="busy">
+                  <option value="">{{ tr('服务默认', 'Default') }}</option>
+                  <option v-for="preset in presets" :key="preset" :value="preset">{{ ['balanced', 'live', 'music'].includes(preset) ? t('preset.' + preset) : preset }}</option>
+                </select>
+              </div>
+              <template v-if="controls.identify">
+                <div class="adv-field">
+                  <div class="field-title">
+                    <label for="live-identify">{{ t('input.identify') }}</label>
+                    <param-help field="identify_speakers" :label="t('input.identify')"></param-help>
+                  </div>
+                  <input type="checkbox" name="identify_speakers" id="live-identify" v-model="settings.identify_speakers" :disabled="busy">
+                </div>
+                <p v-if="settings.identify_speakers" class="note">
+                  {{ service.policy?.stream_speaker_auto_enroll === true ? tr('实时自动登记已开启。', 'Live auto-enrollment is on.') :
+                    service.policy?.stream_speaker_auto_enroll === false ? tr('实时自动登记已关闭。', 'Live auto-enrollment is off.') :
+                    tr('策略未知，匹配可能生成持久声纹记录。', 'Policy unknown. Matching may create persistent voiceprints.') }}
+                  <button v-if="service.caps?.task_history?.policy && !service.policy && !busy" class="btn quiet" @click="loadPolicy">{{ tr('查看策略', 'Check policy') }}</button>
+                </p>
+                <div class="adv-field" v-if="settings.identify_speakers">
+                  <div class="field-title">
+                    <label for="live-return">{{ t('input.returnId') }}</label>
+                    <param-help field="return_speaker_id" :label="t('input.returnId')"></param-help>
+                  </div>
+                  <input type="checkbox" name="return_speaker_id" id="live-return" v-model="settings.return_speaker_id" :disabled="busy">
+                </div>
+              </template>
+              <details class="session-advanced">
+                <summary>{{ t('adv.title') }}</summary>
+                <p class="adv-hint">{{ t('adv.hint') }}</p>
+                <div class="adv-field">
+                  <div class="field-title">
+                    <label for="live-name">{{ tr('会话名称', 'Session name') }}</label>
+                    <param-help field="wav_name" :label="tr('会话名称', 'Session name')"></param-help>
+                  </div>
+                  <input class="field" id="live-name" maxlength="64" v-model="settings.wav_name" name="wav_name" placeholder="stream" :disabled="busy">
+                </div>
+                <div v-for="[key, label, canDisable] in controls.toggles" :key="key" class="adv-field">
+                  <div class="field-title">
+                    <label :for="key">{{ t('adv.' + label) }}</label>
+                    <param-help :field="key" :label="t('adv.' + label)"></param-help>
+                  </div>
+                  <select class="btn" v-model="settings[key]" :name="key" :id="key" :disabled="busy">
+                    <option :value="null">{{ tr('服务默认', 'Default') }}</option>
+                    <option :value="true">{{ tr('开启', 'On') }}</option>
+                    <option v-if="canDisable" :value="false">{{ tr('关闭', 'Off') }}</option>
+                  </select>
+                </div>
+                <p v-if="caps.features?.punctuation?.native !== false" class="adv-hint">
+                  {{ caps.features?.punctuation?.native ? tr('保留原生标点', 'Native punctuation stays') :
+                    tr('原生标点未确认', 'Native punctuation unknown') }}
+                </p>
+                <div v-for="[key, label, min, max, step] in controls.numbers" :key="key" class="number-setting">
+                  <label class="adv-field">
+                    <span class="lbl">{{ t('adv.' + label) }}<small>{{ min }} – {{ max }}</small></span>
+                    <n-input-number v-model:value="settings[key]" size="small" :min="min" :max="max" :step="step"
+                      clearable :placeholder="ph(key)" :disabled="busy"></n-input-number>
+                  </label>
+                  <param-help :field="key" :label="t('adv.' + label)"></param-help>
+                </div>
+              </details>
+            </section>
+            <p class="note">{{ tr('定稿只保留在本页，追加时另起一场。', 'Transcripts stay in this tab. Each new session starts its own timeline.') }}</p>
+          </aside>
+        </div>
+      </main>`,
   };
 
   mountApp(AppBody);

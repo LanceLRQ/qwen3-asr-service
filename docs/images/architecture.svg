@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="493" viewBox="0 0 1000 493" role="img" aria-labelledby="title" lang="zh">
+  <title id="title">离线直调和排队共享一个推理名额。实时会话独立管理音频帧。</title>
+  <defs>
+    <marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path fill="#69838f" d="M0 0 10 5 0 10Z"/></marker>
+  </defs>
+  <rect width="1000" height="493" rx="16" fill="#f5f8fa"/>
+  <g font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">
+    <rect x="25" y="24" width="290" height="85" rx="10" fill="#fff" stroke="#ccdce1"/>
+    <text x="170" y="58" font-size="22" fill="#102e3b" font-weight="650">直接转写</text>
+    <text x="170" y="88" font-size="17" fill="#4e6472" font-weight="400">/v2/asr/sync · transcribe()</text>
+    <rect x="355" y="24" width="290" height="85" rx="10" fill="#fff" stroke="#ccdce1"/>
+    <text x="500" y="58" font-size="22" fill="#102e3b" font-weight="650">提交任务</text>
+    <text x="500" y="88" font-size="17" fill="#4e6472" font-weight="400">/v2/asr · submit()</text>
+    <rect x="685" y="24" width="290" height="85" rx="10" fill="#fff" stroke="#ccdce1"/>
+    <text x="830" y="58" font-size="22" fill="#102e3b" font-weight="650">实时推流</text>
+    <text x="830" y="88" font-size="17" fill="#4e6472" font-weight="400">WS /v2/asr/stream</text>
+    <path d="M170 109v33" fill="none" stroke="#69838f" stroke-width="2" marker-end="url(#arrow)"/>
+    <path d="M500 109v33" fill="none" stroke="#69838f" stroke-width="2" marker-end="url(#arrow)"/>
+    <path d="M830 109v33" fill="none" stroke="#69838f" stroke-width="2" marker-end="url(#arrow)"/>
+    <rect x="25" y="145" width="290" height="85" rx="10" fill="#fff" stroke="#ccdce1"/>
+    <text x="170" y="179" font-size="22" fill="#102e3b" font-weight="650">同步等待</text>
+    <text x="170" y="209" font-size="17" fill="#4e6472" font-weight="400">繁忙时立即返回</text>
+    <rect x="355" y="145" width="290" height="85" rx="10" fill="#fff" stroke="#ccdce1"/>
+    <text x="500" y="179" font-size="22" fill="#102e3b" font-weight="650">TaskManager</text>
+    <text x="500" y="209" font-size="17" fill="#4e6472" font-weight="400">排队、进度、取消、历史</text>
+    <rect x="685" y="145" width="290" height="85" rx="10" fill="#eaf1ff" stroke="#ccdce1"/>
+    <text x="830" y="179" font-size="22" fill="#28559b" font-weight="650">实时会话</text>
+    <text x="830" y="209" font-size="17" fill="#4e6472" font-weight="400">接收音频帧、判断句末</text>
+    <path d="M170 230v33" fill="none" stroke="#69838f" stroke-width="2" marker-end="url(#arrow)"/>
+    <path d="M500 230v33" fill="none" stroke="#69838f" stroke-width="2" marker-end="url(#arrow)"/>
+    <path d="M830 230v33" fill="none" stroke="#69838f" stroke-width="2" marker-end="url(#arrow)"/>
+    <rect x="25" y="266" width="620" height="85" rx="10" fill="#e3f5f0" stroke="#94cec5"/>
+    <text x="335" y="300" font-size="23" fill="#066860" font-weight="700">OfflineRunner</text>
+    <text x="335" y="331" font-size="19" fill="#066860" font-weight="400">同一组引擎一次执行一份离线转写</text>
+    <rect x="685" y="266" width="290" height="85" rx="10" fill="#eaf1ff" stroke="#ccdce1"/>
+    <text x="830" y="300" font-size="22" fill="#28559b" font-weight="650">整句或增量解码</text>
+    <text x="830" y="330" font-size="17" fill="#4e6472" font-weight="400">按连接维护状态</text>
+    <path d="M335 352v31" fill="none" stroke="#69838f" stroke-width="2" marker-end="url(#arrow)"/>
+    <path d="M830 352v31" fill="none" stroke="#69838f" stroke-width="2" marker-end="url(#arrow)"/>
+    <rect x="25" y="386" width="620" height="82" rx="10" fill="#102e3b" stroke="#102e3b"/>
+    <text x="335" y="418" font-size="21" fill="#fff" font-weight="650">按启动模式运行离线流程</text>
+    <text x="335" y="448" font-size="18" fill="#c8e3ea" font-weight="400">ASRPipeline.run   /   run_vllm_offline</text>
+    <rect x="685" y="386" width="290" height="85" rx="10" fill="#eaf1ff" stroke="#ccdce1"/>
+    <text x="830" y="420" font-size="22" fill="#28559b" font-weight="650">按句返回</text>
+    <text x="830" y="450" font-size="17" fill="#4e6472" font-weight="400">final 或 partial → final</text>
+  </g>
+</svg>

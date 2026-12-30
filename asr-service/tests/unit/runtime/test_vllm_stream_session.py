@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from app.engines.asr_result import BackendCapabilities
 from app.runtime.vllm_stream_session import (
     EnergyEndpointer, VllmStreamSession, VllmStreamBackend,
 )
@@ -67,9 +68,14 @@ def test_endpointer_reset():
 class _MockEngine:
     """累积式 mock：每次 feed 追加一个字符，finish 补句号。"""
 
+    capabilities = BackendCapabilities(realtime_incremental=True)
+
     def __init__(self):
         self.feeds = 0
         self.new_states = 0
+
+    def new_speech_detector(self):
+        return lambda samples: samples.max() > 0.1
 
     def new_state(self, language=None, chunk_size_sec=None):
         self.new_states += 1
@@ -99,7 +105,8 @@ def test_configure_warns_unsupported_params():
     _, sess = _make_session()
     warns = sess.configure({"audio_fs": 16000, "with_words": True, "diarize": True,
                             "with_punc": True, "speaker_threshold": 0.5})
-    assert set(warns) == {"with_words", "diarize", "with_punc", "speaker_threshold"}
+    assert set(warns) == {"with_words", "diarize", "speaker_threshold"}
+    assert sess.configure({"with_words": False, "diarize": False, "with_punc": False}) == ["with_punc"]
 
 
 def test_configure_invalid_audio_fs_raises():
@@ -194,6 +201,67 @@ def test_feed_audio_silence_only_no_segment():
     assert eng.new_states == 0 and eng.feeds == 0
 
 
+@pytest.mark.parametrize("boundary", ["stop", "silence", "configure"])
+async def test_noise_never_emits_partial_or_final_and_next_speech_is_intact(boundary):
+    eng = _MockEngine()
+    backend, session = _make_session(eng, end_silence_ms=200, max_utterance_sec=1)
+    try:
+        session.configure({"language": "en"})
+        noise = np.random.default_rng(103).integers(-1600, 1601, 320, dtype="<i2").tobytes()
+        for _ in range(60):
+            assert not await _collect(session.feed_audio(noise))
+        start = 1200
+        if boundary == "silence":
+            assert not await _collect(session.feed_audio(_silence()))
+            start += 200
+        elif boundary == "configure":
+            session.configure({})
+            start = 0
+        else:
+            assert not await _collect(session.flush())
+        assert eng.new_states == eng.feeds == 0
+        assert await _collect(session.feed_audio(_voice()))
+        final, = await _collect(session.flush())
+        assert (final["seg_id"], final["start"], final["end"]) == (0, start, start + 200)
+    finally:
+        backend.shutdown()
+
+
+async def test_speech_confirmation_replays_onset_once():
+    from unittest.mock import Mock
+
+    eng = _MockEngine()
+    eng.feed = Mock(wraps=eng.feed)
+    backend, session = _make_session(eng)
+    try:
+        onset = _pcm16_bytes(0.05, 100)
+        assert not await _collect(session.feed_audio(onset))
+        assert await _collect(session.feed_audio(_voice()))
+        np.testing.assert_allclose(eng.feed.call_args.args[0],
+                                   np.frombuffer(onset + _voice(), "<i2") / 32768)
+        final, = await _collect(session.flush())
+        assert (final["start"], final["end"]) == (0, 300)
+    finally:
+        backend.shutdown()
+
+
+async def test_long_noise_retains_only_half_a_second_and_counts_fractional_packets():
+    from unittest.mock import Mock
+
+    eng = _MockEngine()
+    eng.feed = Mock(wraps=eng.feed)
+    backend, session = _make_session(eng)
+    try:
+        for _ in range(100):
+            assert not await _collect(session.feed_audio(_pcm16_bytes(0.05, 11)[:322]))  # 每包 161 个样本
+        assert await _collect(session.feed_audio(_voice()))
+        assert eng.feed.call_args.args[0].size == 11200
+        final, = await _collect(session.flush())
+        assert (final["start"], final["end"]) == (506, 1206)
+    finally:
+        backend.shutdown()
+
+
 # ─── VllmStreamBackend ───
 
 def test_backend_capabilities():
@@ -202,6 +270,35 @@ def test_backend_capabilities():
     assert backend.capabilities["partial_results"] is True
     assert backend.capabilities["word_timestamps"] is False
     assert backend.capabilities["speaker_labels"] is False
+
+
+async def test_shutdown_waits_for_disconnected_decode():
+    from threading import Event
+
+    started, finish = Event(), Event()
+
+    def feed(arr, state):
+        started.set()
+        assert finish.wait(5)
+        return "done", state.language
+
+    engine = _MockEngine()
+    engine.feed = feed
+    backend, session = _make_session(engine)
+    session.configure({})
+    consumer = asyncio.create_task(_collect(session.feed_audio(_voice())))
+    assert await asyncio.to_thread(started.wait, 2)
+    consumer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await consumer
+    backend.release(session)
+    shutdown = asyncio.create_task(asyncio.to_thread(backend.shutdown))
+    try:
+        done, _ = await asyncio.wait([shutdown], timeout=0.1)
+        assert not done
+    finally:
+        finish.set()
+        await asyncio.wait_for(shutdown, timeout=2)
 
 
 def test_backend_acquire_release_limits():
@@ -235,5 +332,42 @@ async def test_compat_vad_silence_applies_only_to_its_session():
         assert native.configure({"max_end_silence_ms": 400}) == ["max_end_silence_ms"]
         await _collect(native.feed_audio(_voice()))
         assert not any(m["type"] == "final" for m in await _collect(native.feed_audio(_silence(400))))
+    finally:
+        backend.shutdown()
+
+
+@pytest.mark.parametrize("limit", [0.2, 20])
+async def test_commit_boundary_never_creates_empty_final_or_loses_next_audio(limit):
+    engine = _MockEngine()
+    backend, session = _make_session(engine, max_utterance_sec=limit)
+    try:
+        outputs = []
+        for _ in range(2):
+            outputs += await _collect(session.feed_audio(_voice(200)))
+            outputs += await _collect(session.flush())
+            assert not await _collect(session.flush())
+        assert [(msg["seg_id"], msg["start"], msg["end"], msg["text"]) for msg in outputs
+                if msg["type"] == "final"] == [(0, 0, 200, "字。"), (1, 200, 400, "字。")]
+        assert engine.feeds == engine.new_states == 2 and session.state is None
+    finally:
+        backend.shutdown()
+
+
+async def test_compat_only_announces_confirmed_speech_at_replayed_start():
+    backend, session = _make_session()
+    try:
+        session.configure({"emit_vad_events": True})
+        assert not await _collect(session.feed_audio(_silence()))
+        assert not session.has_pending_audio
+        for _ in range(6):
+            assert not await _collect(session.feed_audio(_pcm16_bytes(0.05, 100)))
+            assert session.has_pending_audio
+        start, partial = await _collect(session.feed_audio(_voice()))
+        assert start == {"type": "vad_start", "start": 300}
+        assert partial["type"] == "partial"
+        end, final = await _collect(session.flush())
+        assert end == {"type": "vad_end", "start": 300, "end": 1000}
+        assert (final["start"], final["end"]) == (300, 1000)
+        assert not session.has_pending_audio
     finally:
         backend.shutdown()

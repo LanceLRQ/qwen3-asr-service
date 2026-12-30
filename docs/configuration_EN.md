@@ -30,11 +30,16 @@ All parameters are passed through `bash start.sh <args>`. Config-file key = long
 
 | Parameter | Values | Default | Description |
 |-----------|--------|---------|-------------|
-| `--serve-mode` | `standard` / `vllm` | `standard` | Serving mode; `vllm` = vLLM native streaming (GPU-only, partial→final realtime + offline `/v2/asr`) |
+| `--serve-mode` | `standard` / `vllm` / `remote` | `standard` | Serving mode; `vllm` = vLLM native streaming (GPU-only, partial→final realtime + offline `/v2/asr`) |
+| `--remote-base-url` | API URL | Unset | Required in remote mode. Set the offline base URL, e.g. `http://offline:8001/v1`, here or through `ASR_REMOTE_BASE_URL`. |
+| `--remote-model` | Alias | `qwen3-asr` | `/models` confirms the alias only. Check language support, timestamps and streaming separately. |
+| `--remote-word-timestamps` / `--no-remote-word-timestamps` | Boolean | Disabled | YAML `remote_word_timestamps`. Enable only for a verified `verbose_json` upstream with word granularity and chunk-relative seconds. `with_words=false` skips the request for timestamps and local alignment. |
+| `--remote-enable-align` / `--no-remote-align` | Boolean | Disabled | YAML `remote_enable_align`. Locally align offline chunks with missing or invalid words when a supported language is available. This does not add words to remote realtime sessions. |
+| `--remote-stream-url` | HTTP(S) origin | Unset | YAML key `remote_stream_url`. With `--enable-stream`, select a separate qwen-asr-demo-streaming server, e.g. `http://demo:8000`. Omit for whole-utterance VAD. |
 | `--device` | `auto` / `cuda` / `cpu` | `auto` | Device; `auto` detects (≥6GB VRAM → 1.7B, 4–6GB → 0.6B, <4GB disables alignment, no GPU falls back to CPU/OpenVINO) |
 | `--model-size` | `0.6b` / `1.7b` | Auto by VRAM | ASR model size |
-| `--enable-align` / `--no-align` | - | Enabled | Alignment model (word-level timestamps); force-disabled in CPU mode |
-| `--use-punc` / `--no-punc` | - | Disabled | Punctuation restoration |
+| `--enable-align` / `--no-align` | - | Enabled | Disabled for local CPU inference in standard mode. For a remote CPU gateway use `remote_enable_align`. Standard and vLLM load ASR first. Missing or unusable aligner weights leave transcription available with `word_timestamps=false`. Explicit word requests on speech return a `with_words` warning |
+| `--use-punc` / `--no-punc` | - | Disabled | Load CT-Transformer for missing punctuation in standard or remote whole-utterance processing. Disabling restoration preserves model punctuation. |
 | `--model-source` | `modelscope` / `huggingface` | `modelscope` | Model download source |
 
 ### Service
@@ -43,23 +48,26 @@ All parameters are passed through `bash start.sh <args>`. Config-file key = long
 |-----------|--------|---------|-------------|
 | `--host` | IP address | `127.0.0.1` | Listen address, `0.0.0.0` for LAN access |
 | `--port` | Port number | `8765` | Listen port |
-| `--web` / `--no-web` | - | Disabled | Web UI (`/web-ui` offline demo, `/web-ui/stream` real-time test page, `/web-ui/docs` documentation center) |
+| `--web` / `--no-web` | - | Disabled | Mount the [UI](webui_EN.md#deployment) on the main service. Standard example `web: true`, remote example `web: false`. CLI flags override these settings independently of realtime and the standalone host |
 | `--api-key` | String | None | API key; enables Bearer Token auth (overrides the `ASR_API_KEY` env var) |
 | `--max-segment` | Seconds | `5` | Max VAD segment merge duration |
 | `--asr-batch-size` | Number | `32` | Chunks per offline inference batch (Qwen3 `max_inference_batch_size`); also affects CPU/OpenVINO batching, must be a positive integer, lower it if VRAM is tight |
 | `--max-queue-size` | Number | `100` | Max offline task queue length |
+| `--sync-timeout` | Positive integer seconds | `300` | YAML key `sync_timeout`. Limits only the wait for inference after upload on [`POST /v2/asr/sync`](api/v2/transcription_EN.md#synchronous-transcription). A busy slot returns 503 immediately. A timeout returns 504. |
+
+`remote_timeout` limits network waits for each upstream HTTP request. `TASK_TIMEOUT` limits processing time for a queued task. `--openai-sync-timeout` controls how long the OpenAI-compatible endpoint waits for a task. Native synchronous requests bypass the task queue and leave no record in `tasks.db`.
 
 ### Real-time Transcription
 
 | Parameter | Values | Default | Description |
 |-----------|--------|---------|-------------|
-| `--enable-stream` / `--no-stream` | - | Disabled (enabled in configs generated from the example) | Mount the real-time endpoint `WS /v2/asr/stream` (standard mode) |
-| `--max-stream-sessions` | Number | `16` | Max concurrent real-time sessions (excess connections closed with 1013) |
+| `--enable-stream` / `--no-stream` | - | Disabled (enabled in configs generated from the example) | Mount the real-time endpoint `WS /v2/asr/stream` (standard and remote modes) |
+| `--max-stream-sessions` | Number | `16` | Max concurrent real-time sessions (excess connections closed with 1013). The remote demo backend always admits one session |
 | `--stream-asr-concurrency` | Number | `1` | Real-time ASR decoding concurrency cap (the model layer holds an inference lock; >1 brings no gain) |
 
 ### Far-field Noise Filtering
 
-Reduces false triggers from far-field sounds and ambient noise. `--vad-speech-noise-thres` tunes VAD sensitivity (offline + real-time unified); `--stream-noise-filter` enables real-time segment-level energy/SNR gating (real-time only, off by default).
+Raising `--vad-speech-noise-thres` makes FSMN more selective. This setting applies to offline and realtime paths using FSMN. Local vLLM uses Silero. The optional `--stream-noise-filter` gates realtime segments by energy and signal-to-noise ratio and is off by default.
 
 | Parameter | Values | Default | Description |
 |-----------|--------|---------|-------------|
@@ -129,7 +137,7 @@ When enabled, the service reuses the same audio to additionally output general A
 >
 > **Singing limitation**: PANNs often emits only `Music` (not `Singing`, singing-bucket score near zero) for **accompanied singing**, which threshold/weight tuning cannot recover; so offline and per-sentence realtime use the fact that **ASR already transcribed lyrics = vocals present**, splitting speech/singing by `--scene-speech-min` (disable via `--no-scene-lyrics-aware`). The realtime **continuous `scene` message** has no per-segment text and still decides by model scores, so accompanied singing may still read as `music` there — use `final.scene` for per-sentence scenes.
 >
-> YAMNet is a non-recommended lightweight fallback (lower accuracy than PANNs, unavailable in vLLM mode).
+> PANNs is the default tagging engine. YAMNet is an optional lightweight alternative. Local vLLM ignores `--enable-audio-tagging`. Check `audio_tagging` in `GET /v2/capabilities` before sending requests.
 
 ### vLLM Native Streaming (only `--serve-mode vllm`)
 
@@ -154,7 +162,7 @@ Effective only in vllm mode; requires a CUDA GPU and an isolated environment/ima
 |------------|---------|-------------|
 | `vllm_unfixed_chunk_num` | `2` | Number of leading streaming chunks that don't take history as prefix (cold-start stability) |
 | `vllm_unfixed_token_num` | `5` | After the leading chunks, roll back the last K tokens as prefix (reduces jitter) |
-| `vllm_energy_floor_dbfs` | `-45.0` | Streaming energy-endpoint gate (dBFS); above this counts as speech / sentence start |
+| `vllm_energy_floor_dbfs` | `-45.0` | Streaming energy threshold (dBFS) for starting a candidate utterance. Silero then checks for speech. |
 | `vllm_offline_chunk_sec` | `180` | Offline chunk-by-chunk transcription chunk length (sec); lower = finer progress, lower peak VRAM (see [Long audio & progress](#vllm-native-streaming-mode) below) |
 
 ### Config-file Meta Parameters
@@ -193,6 +201,7 @@ bash start.sh --no-config
 - **Sync missing keys (`--update-config`)**: `--update-config` is a **standalone maintenance command** — it only updates the config file, then **exits without starting the service**. It appends keys **missing** from the target config, **only adding, never overwriting**: existing values and keys you've commented/declared stay untouched. Appended lines have **inline comments stripped and no extra marker**, keeping `config.yaml` concise.
   - **Default adds recommended keys only**: the **active (uncommented)** keys in the example, written as `key: default`.
   - **`--all` also adds advanced keys**: the **commented** advanced/optional keys in the example are added too, but kept commented out (`# key: default`, a disabled default reference, ready to uncomment) — this avoids mistaking an "enabled recommended value" for the default and writing it active.
+  - The updater leaves omitted environment settings inactive, even when run outside the service environment. This applies to `api_key`, `model_source`, `remote_base_url` and `remote_api_key`. Explicit YAML values still override the environment.
   - Target precedence: the file given via `--config` > the auto-discovered `config.yaml`/`config.yml`; if neither exists locally it is bootstrapped from the example. `--update-config` is mutually exclusive with `--no-config`.
 
   ```bash
@@ -217,9 +226,11 @@ bash start.sh --no-config
 | Variable | Config Key | Description |
 |----------|------------|-------------|
 | `ASR_API_KEY` | `api_key` | API key; lower priority than the config file and CLI (`api_key: ""` in the config file also overrides it — remove that line to use the env var) |
-| `MODEL_SOURCE` | `model_source` | Model download source |
+| `ASR_REMOTE_BASE_URL` | `remote_base_url` | File transcription base URL including `/v1`. Use an address reachable inside the container |
+| `ASR_REMOTE_API_KEY` | `remote_api_key` | Upstream Bearer key. Keep it separate from inbound authentication |
+| `MODEL_SOURCE` | `model_source` | Model download source. Set the environment variable to `manual` and omit the config key to use only local weights |
 
-Empty environment variables are treated as unset.
+Empty environment variables are treated as unset. The gateway sample `asr-service/config.remote.example.yaml` omits the base URL and keys so environment values take effect. CPU Compose also reads `ASR_CPU_IMAGE` (default `lancelrq/qwen3-asr-service:latest-cpu`) and `ASR_CPU_BIND` (default `8765`, e.g. `127.0.0.1:8765`). See [build, mounts and rollback](deployment_EN.md).
 
 ## Offline Task Persistence (tasks.db)
 
@@ -236,7 +247,7 @@ enable_task_store: true
 
 - **Queryable results, no resume**: tasks left unfinished (`pending` / `processing`) at the previous shutdown are marked `failed` (`error: "service restarted"`) on restart; they are not re-run automatically.
 - **Retention cleanup runs at startup only**: terminal records older than `task_retention_days` are deleted and space is reclaimed.
-- Query and deletion endpoints for historical tasks: see [API reference · How Task Persistence Affects the API](api/v2/tasks_EN.md#how-task-persistence-affects-the-api).
+- The UI reads effective retention from [deployment policy](api/v2/basics_EN.md#deployment-policy). For history, see [pagination and search](api/v2/tasks_EN.md#pagination-and-search) and [cancellation and deletion](api/v2/tasks_EN.md#cancel--delete-task).
 - Only text results and metadata are stored — **no original audio is retained**; persistence write failures are logged as warnings and never affect task execution.
 - Deleting `data/tasks.db` = clearing history without affecting functionality. For stricter content-retention requirements, lower `task_retention_days` or turn the switch off.
 
@@ -256,8 +267,9 @@ api_key: "sk-your-key"
 - **Diarization**: anonymous labels `A`/`B`/`C`… scoped to a single file/session; the same person is not guaranteed the same label across tasks; any failure along the way only drops the label, transcription is unaffected.
 - **Voiceprint-database degradation matrix**: if any of the following conditions is not met, the module automatically degrades and disables itself (ERROR log + `/v2/speakers*` returns 503, while the service still starts normally): ① `enable_speaker` is on and the engine loads successfully; ② `api_key` is non-empty; ③ the database is created successfully. When stored templates do not match the current engine's `model_tag`, only enrollment/identification is disabled while viewing and deletion are retained (right to be forgotten).
 - **Data is never auto-cleaned**: `speakers.db` has no TTL (unlike tasks.db's 7-day cleanup) — voiceprints are a long-term accumulating asset, and identification gets more accurate the more they are used; the only way to delete is `DELETE /v2/speakers/{id}` (hard delete + physical reclamation) or deleting the database file.
-- **Auto-enrollment**: during offline transcription with `identify_speakers` enabled, speakers that miss the database and have sufficient speech (default ≥10s) are auto-enrolled as `说话人_NN` (Chinese for "Speaker_NN"); after renaming via `/web-ui/speakers` or `PATCH /v2/speakers/{id}`, subsequent transcriptions display the real name directly; the real-time path does not auto-enroll (online clustering drift easily causes duplicate records); matched speakers never get templates auto-appended either (to prevent sample poisoning) — add samples manually via `POST /v2/speakers/{id}/templates`.
-- **Compliance**: the enrollment endpoint enforces `consent=true` as double-insurance (endpoint + database constraint); enabling auto-enrollment means the deployer declares data-subject consent has been obtained; audio is not retained by default; the audit log is persisted alongside the database. **Backup = copy the single `data/speakers.db` file** (recommend including it in your regular backup plan); deleting the database completely erases all voiceprint data.
+- **Auto-enrollment**. With `identify_speakers` and `speaker_auto_enroll` enabled for files, an unmatched speaker with sufficient speech (default ≥10s) is registered as `说话人_NN`. Realtime uses a separate `stream_speaker_auto_enroll` switch, off by default. Check the [deployment policy](api/v2/basics_EN.md#deployment-policy) before matching. Renaming in `/web-ui/speakers` or via `PATCH /v2/speakers/{id}` affects future transcriptions. To add samples to a matched speaker, use the management page or `POST /v2/speakers/{id}/templates`.
+- **Compliance**: the enrollment endpoint enforces `consent=true` as double-insurance (endpoint + database constraint); enabling auto-enrollment means the deployer declares data-subject consent has been obtained; audio is not retained by default; the audit log is persisted alongside the database.
+- **Backup and restore**. Stop the service and back up the entire data directory, including SQLite sidecar files and any saved template audio. Include custom storage paths. Copying only `speakers.db` while the service runs may omit committed records still in the WAL. Restore the complete snapshot with the service stopped and verify the speaker and template counts before resuming traffic.
 
 ## vLLM Native Streaming Mode
 
@@ -270,8 +282,8 @@ api_key: "sk-your-key"
 | Endpoints | offline v1/v2 + realtime WS (`--enable-stream`) | **offline v1/v2 + realtime WS `/v2/asr/stream` (always on)** + `/health` `/capabilities` |
 | Incremental results (realtime) | none (per-segment final) | **partial→final** |
 | Word timestamps | supported | **offline supported** (ForcedAligner, on by default); not in realtime |
-| Speaker diarization/ID | supported | **offline supported** (CAM++, requires `--enable-speaker`; energy-VAD windowing); not in realtime |
-| Punctuation | CT-Transformer (toggleable) | model-native (**cannot be turned off**) |
+| Speaker diarization/ID | supported | **offline only** (CAM++, requires `--enable-speaker`, uses Silero and energy detection for windowing) |
+| Punctuation | Native with optional CT-Transformer fallback | Native only |
 | Offline segment boundaries | FSMN-VAD | punctuation-first / whole-text fallback (coarser) |
 | Device | GPU / CPU | **CUDA GPU only** (CPU disabled by design, no CPU image) |
 | Throughput | concurrent sessions | single-stream serial (generate is serial; ≈ standard) |
@@ -279,20 +291,23 @@ api_key: "sk-your-key"
 
 **Why an isolated environment**: vLLM pins a specific torch/CUDA (incompatible with standard's torch), so it requires an isolated `venv-vllm` or a separate image (`docker/Dockerfile.vllm`, derived from the official vLLM image). See the [deployment guide](deployment_EN.md).
 
+vLLM uses **Silero VAD** to check for speech. To upgrade, run `venv-vllm/bin/python -m pip install -r requirements-vllm.txt` from `asr-service` or rebuild the vLLM image. The `silero-vad` package includes the CPU model and requires no download at startup. Offline transcription returns empty text and segments when it detects no speech. For multiple chunks it skips chunks without speech and keeps the original time offsets. Streaming waits for speech before emitting partial or final text and includes up to half a second of preceding audio. The detector can miss very short utterances or speech masked by noise.
+
 **Offline transcription (`/v2/asr`)**: vllm mode reuses the **exact same async task contract** as standard (`POST /v2/asr` → `task_id` → poll `GET /v2/tasks/{id}`, persistence, cancel), with ASR via vLLM batched `transcribe`. All differences from standard are **quality differences that do not break the result structure**, and are flagged in `result.warnings`:
-- **Segmentation**: punctuation-first splitting on model-native sentence punctuation (`。！？；`, with comma sub-split for sentences exceeding `--max-segment`); word timestamps only locate start/end. Falls back to inter-word gap (`--vllm-segment-gap-ms`, default 500ms) / a single whole-text segment when the aligner is off. Boundary precision is lower than FSMN-VAD.
-- **Punctuation**: produced natively by Qwen3-ASR (already punctuated); cannot be turned off — `with_punc=false` is recorded in `warnings`.
+- **Segmentation** uses native punctuation when word timing is available. Setting `max_segment` explicitly also splits long sentences at commas. Without sentence punctuation, the service uses word gaps (`--vllm-segment-gap-ms`, default 500 ms).
+- **Diarization** uses Silero to locate speech. The service merges adjacent spans when one continuous energy interval covers a brief pause. When the speakers differ, the service keeps the midpoint of the low-energy interval if it falls inside the speech gap. Otherwise it splits at the midpoint of the speech gap. Words are aligned within each chunk and reported relative to the start of the recording. Clear speaker changes within a sentence trigger a split at a word boundary. Without word timing, segment times cover the input chunks and may include silence. Untimed segments spanning multiple speakers have no label and trigger a `diarize` warning. Disabling both options yields one segment.
+- **Punctuation** comes from Qwen3-ASR. It may be absent on individual chunks. `with_punc=false` preserves existing punctuation and adds `with_punc` to `warnings` for speech.
 - **Word timestamps**: `--vllm-enable-align` (on by default) via ForcedAligner, same as standard; `--no-vllm-align` disables it to save VRAM.
-  - ⚠️ **Long-audio alignment OOM**: the aligner is a standalone transformers model in the main process and its VRAM is **not counted in `gpu_memory_utilization`** (which only bounds the vLLM EngineCore subprocess). `transcribe` chunks internally at ≤180s, but by default (`max_inference_batch_size=-1`) it feeds **all** of a file's chunks into the aligner forward at once — long audio (e.g. 30 min ≈ 10 chunks) stacks activations and hits `CUDA out of memory` (short audio is a single chunk and is unaffected). Remedies (recommended order): ① **`--vllm-infer-batch-size`** (now defaults to `4`) aligns batch-by-batch, peak VRAM drops linearly with batch size, stays on GPU and is fastest — drop to `1` if long audio still OOMs; ② `--vllm-align-device cpu` to run the aligner on CPU (no GPU contention, slower but safe); ③ lower `--gpu-memory-utilization` to leave more GPU headroom; ④ `--no-vllm-align` to drop word timestamps.
-- **Long audio & progress**: offline audio longer than `vllm_offline_chunk_sec` (default 180s) is transcribed **chunk by chunk** at silence boundaries, so transcription progress (0.1→0.85) updates per chunk and cancellation is honored between chunks (short audio is transcribed in one pass). Chunks use qwen_asr's own splitting (concatenation reproduces the original), so quality matches whole-file transcription; lowering `vllm_offline_chunk_sec` gives finer progress and lower peak VRAM.
-- **Speaker diarization/ID**: with `--enable-speaker` (plus `--enable-speaker-db` for the voiceprint DB), offline `segments[].speaker` / `speaker_name` / `speakers` match standard; the engine is CAM++ (CPU, torch, not funasr), and **windowing uses an energy VAD instead of FSMN-VAD** (coarser boundaries). When disabled, `diarize`/`identify_speakers` are recorded in `warnings`. Requires extra deps `scipy`/`scikit-learn`/`modelscope` (or a pre-mounted CAM++ model dir); see [requirements-vllm.txt](../asr-service/requirements-vllm.txt). Realtime streaming still has no speaker labels.
+  - **GPU memory.** `--gpu-memory-utilization` controls the vLLM engine. The aligner in the main process needs separate memory. With word timestamps enabled, the service caps each chunk at 180 seconds. The model batch limit (`--vllm-infer-batch-size`) defaults to 4. If memory runs low, reduce `vllm_offline_chunk_sec` or move the aligner to the CPU with `--vllm-align-device cpu`.
+- **Long recordings** and speaker turns exceeding `vllm_offline_chunk_sec` (default 180 seconds) are split at low-energy boundaries. The chunks preserve all samples but may change recognition context. Progress updates per chunk and cancellation takes effect between chunks.
+- **Speaker diarization/ID**: with `--enable-speaker` (plus `--enable-speaker-db` for the voiceprint DB), offline `segments[].speaker` / `speaker_name` / `speakers` match standard. CAM++ extracts voiceprints on the CPU. If speech is too brief to yield any speaker windows, the service keeps the transcript, reports a `diarize` warning, and skips enrollment. When disabled, `diarize`/`identify_speakers` are recorded in `warnings`. Requires extra deps `scipy`/`scikit-learn`/`modelscope` (or a pre-mounted CAM++ model dir); see [requirements-vllm.txt](../asr-service/requirements-vllm.txt). Realtime streaming still has no speaker labels.
 > For high-fidelity with FSMN segmentation / CT-Transformer punctuation / realtime speakers, use `standard` mode.
 
 **Compatibility APIs (`/compat/*`)**: vllm mode also supports the OpenAI / DashScope compatibility APIs, with the same switches as standard (`--enable-openai-api` / `--enable-dashscope-api`); endpoint docs are in the [development guide](development_EN.md). Differences from standard:
 - **Offline compat** (OpenAI `audio/transcriptions`·`models`, DashScope file transcription) reuses the vLLM offline pipeline, so segmentation/punctuation/speaker quality is as described above; `audio/translations` stays 501 (ASR-only, naturally aligned with standard).
-- **Realtime compat** (OpenAI `WS /realtime`, DashScope `WS …/inference`) is mounted alongside the compat switches (vLLM streaming is always on, **no** `--enable-stream` needed); vLLM's incremental partials are forwarded over the compat protocols (`capabilities.compat.realtime_partial=true`): DashScope uses intermediate `result-generated` (`sentence_end=false`, a natural fit for its cumulative semantics); OpenAI uses `…transcription.delta`, which is **best-effort** — OpenAI expects incremental chunks while vLLM partials are cumulative and may be revised, so only append-only frames emit the new suffix as a delta (revision frames are skipped) and the authoritative full transcript is always the `…completed` event.
+- **Realtime compatibility** is enabled by the corresponding API flags. OpenAI `/realtime` emits append-only deltas. Paraformer `/inference` emits cumulative `result-generated` events. Qwen `/realtime` sends `text + stash` for preview. OpenAI and Qwen manual turns return the final transcript at commit.
 - DashScope server-side `file_urls` download needs `httpx` (bundled in requirements-vllm); the SSRF guard and `--compat-fetch-*` options are inherited from standard.
-- The `compat` section of `/capabilities` reflects the mounted endpoints: `{openai, dashscope, realtime, realtime_partial}`.
+- The `compat` section of `/capabilities` reflects the mounted endpoints: `{openai, dashscope, realtime, realtime_partial, realtime_protocols}`.
 
 **Start**
 

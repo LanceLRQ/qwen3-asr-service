@@ -1,0 +1,551 @@
+{
+  "short": {
+    "baseline": {
+      "client_s": 1.128,
+      "segments": 1,
+      "words": 6,
+      "issues": [],
+      "wer": 0.0,
+      "units": 6,
+      "errors": 0,
+      "edits": {},
+      "diff": [],
+      "turns": "A",
+      "wrong_turns": 0,
+      "missing": 0,
+      "missed_switches": 0,
+      "extra_switches": 0,
+      "collapsed": false
+    },
+    "candidate": {
+      "client_s": 1.298,
+      "segments": 1,
+      "words": 6,
+      "issues": [],
+      "wer": 0.0,
+      "units": 6,
+      "errors": 0,
+      "edits": {},
+      "diff": [],
+      "turns": "A",
+      "wrong_turns": 0,
+      "missing": 0,
+      "missed_switches": 0,
+      "extra_switches": 0,
+      "collapsed": false
+    },
+    "regressions": [],
+    "sync_equal": true,
+    "passed": true
+  },
+  "dialogue": {
+    "baseline": {
+      "client_s": 2.236,
+      "segments": 3,
+      "words": 18,
+      "issues": [],
+      "wer": 0.0,
+      "units": 18,
+      "errors": 0,
+      "edits": {},
+      "diff": [],
+      "turns": "AAA",
+      "wrong_turns": 1,
+      "missing": 0,
+      "missed_switches": 2,
+      "extra_switches": 0,
+      "collapsed": true
+    },
+    "candidate": {
+      "client_s": 2.134,
+      "segments": 3,
+      "words": 18,
+      "issues": [],
+      "wer": 0.0,
+      "units": 18,
+      "errors": 0,
+      "edits": {},
+      "diff": [],
+      "turns": "ABA",
+      "wrong_turns": 0,
+      "missing": 0,
+      "missed_switches": 0,
+      "extra_switches": 0,
+      "collapsed": false
+    },
+    "regressions": [],
+    "sync_equal": true,
+    "passed": true
+  },
+  "silence": {
+    "baseline": {
+      "client_s": 0.105,
+      "segments": 0,
+      "words": 0,
+      "issues": [],
+      "wer": null,
+      "units": 0,
+      "errors": 0,
+      "edits": {},
+      "diff": [],
+      "turns": "",
+      "wrong_turns": 0,
+      "missing": 0,
+      "missed_switches": 0,
+      "extra_switches": 0,
+      "collapsed": false
+    },
+    "candidate": {
+      "client_s": 0.105,
+      "segments": 0,
+      "words": 0,
+      "issues": [],
+      "wer": null,
+      "units": 0,
+      "errors": 0,
+      "edits": {},
+      "diff": [],
+      "turns": "",
+      "wrong_turns": 0,
+      "missing": 0,
+      "missed_switches": 0,
+      "extra_switches": 0,
+      "collapsed": false
+    },
+    "regressions": [],
+    "sync_equal": true,
+    "passed": true
+  },
+  "noise": {
+    "baseline": {
+      "client_s": 0.105,
+      "segments": 0,
+      "words": 0,
+      "issues": [],
+      "wer": null,
+      "units": 0,
+      "errors": 0,
+      "edits": {},
+      "diff": [],
+      "turns": "",
+      "wrong_turns": 0,
+      "missing": 0,
+      "missed_switches": 0,
+      "extra_switches": 0,
+      "collapsed": false
+    },
+    "candidate": {
+      "client_s": 0.106,
+      "segments": 0,
+      "words": 0,
+      "issues": [],
+      "wer": null,
+      "units": 0,
+      "errors": 0,
+      "edits": {},
+      "diff": [],
+      "turns": "",
+      "wrong_turns": 0,
+      "missing": 0,
+      "missed_switches": 0,
+      "extra_switches": 0,
+      "collapsed": false
+    },
+    "regressions": [],
+    "sync_equal": true,
+    "passed": true
+  },
+  "long": {
+    "baseline": {
+      "client_s": 17.559,
+      "segments": 30,
+      "words": 180,
+      "issues": [],
+      "wer": 0.02778,
+      "units": 180,
+      "errors": 5,
+      "edits": {
+        "S": 5
+      },
+      "diff": [
+        [
+          "S",
+          17,
+          "bag",
+          "gag"
+        ],
+        [
+          "S",
+          53,
+          "bag",
+          "gag"
+        ],
+        [
+          "S",
+          89,
+          "bag",
+          "gag"
+        ],
+        [
+          "S",
+          125,
+          "bag",
+          "gag"
+        ],
+        [
+          "S",
+          161,
+          "bag",
+          "gag"
+        ]
+      ],
+      "turns": "ABCABCABCABCABCABCABCABCABCABC",
+      "wrong_turns": 10,
+      "missing": 0,
+      "missed_switches": 0,
+      "extra_switches": 9,
+      "collapsed": false
+    },
+    "candidate": {
+      "client_s": 17.569,
+      "segments": 30,
+      "words": 180,
+      "issues": [],
+      "wer": 0.02778,
+      "units": 180,
+      "errors": 5,
+      "edits": {
+        "S": 5
+      },
+      "diff": [
+        [
+          "S",
+          17,
+          "bag",
+          "gag"
+        ],
+        [
+          "S",
+          53,
+          "bag",
+          "gag"
+        ],
+        [
+          "S",
+          89,
+          "bag",
+          "gag"
+        ],
+        [
+          "S",
+          125,
+          "bag",
+          "gag"
+        ],
+        [
+          "S",
+          161,
+          "bag",
+          "gag"
+        ]
+      ],
+      "turns": "ABAABAABAABAABAABAABAABAABAABA",
+      "wrong_turns": 0,
+      "missing": 0,
+      "missed_switches": 0,
+      "extra_switches": 0,
+      "collapsed": false
+    },
+    "regressions": [],
+    "sync_equal": true,
+    "passed": true
+  },
+  "zh-short": {
+    "baseline": {
+      "client_s": 1.322,
+      "segments": 1,
+      "words": 17,
+      "issues": [],
+      "cer": 0.0,
+      "units": 17,
+      "errors": 0,
+      "edits": {},
+      "diff": [],
+      "turns": "A",
+      "wrong_turns": 0,
+      "missing": 0,
+      "missed_switches": 0,
+      "extra_switches": 0,
+      "collapsed": false
+    },
+    "candidate": {
+      "client_s": 1.319,
+      "segments": 1,
+      "words": 17,
+      "issues": [],
+      "cer": 0.0,
+      "units": 17,
+      "errors": 0,
+      "edits": {},
+      "diff": [],
+      "turns": "A",
+      "wrong_turns": 0,
+      "missing": 0,
+      "missed_switches": 0,
+      "extra_switches": 0,
+      "collapsed": false
+    },
+    "regressions": [],
+    "sync_equal": true,
+    "passed": true
+  },
+  "zh-noise": {
+    "baseline": {
+      "client_s": 1.526,
+      "segments": 2,
+      "words": 25,
+      "issues": [],
+      "cer": 0.0,
+      "units": 25,
+      "errors": 0,
+      "edits": {},
+      "diff": [],
+      "turns": "A",
+      "wrong_turns": 0,
+      "missing": 0,
+      "missed_switches": 0,
+      "extra_switches": 0,
+      "collapsed": false
+    },
+    "candidate": {
+      "client_s": 1.524,
+      "segments": 2,
+      "words": 25,
+      "issues": [],
+      "cer": 0.0,
+      "units": 25,
+      "errors": 0,
+      "edits": {},
+      "diff": [],
+      "turns": "A",
+      "wrong_turns": 0,
+      "missing": 0,
+      "missed_switches": 0,
+      "extra_switches": 0,
+      "collapsed": false
+    },
+    "regressions": [],
+    "sync_equal": true,
+    "passed": true
+  },
+  "zh-dialogue": {
+    "baseline": {
+      "client_s": 5.07,
+      "segments": 4,
+      "words": 80,
+      "issues": [],
+      "cer": 0.02439,
+      "units": 82,
+      "errors": 2,
+      "edits": {
+        "D": 2
+      },
+      "diff": [
+        [
+          "D",
+          17,
+          "嗯"
+        ],
+        [
+          "D",
+          62,
+          "嗯"
+        ]
+      ],
+      "turns": "ABAB",
+      "wrong_turns": 0,
+      "missing": 0,
+      "missed_switches": 0,
+      "extra_switches": 0,
+      "collapsed": false
+    },
+    "candidate": {
+      "client_s": 5.071,
+      "segments": 4,
+      "words": 80,
+      "issues": [],
+      "cer": 0.02439,
+      "units": 82,
+      "errors": 2,
+      "edits": {
+        "D": 2
+      },
+      "diff": [
+        [
+          "D",
+          17,
+          "嗯"
+        ],
+        [
+          "D",
+          62,
+          "嗯"
+        ]
+      ],
+      "turns": "ABAB",
+      "wrong_turns": 0,
+      "missing": 0,
+      "missed_switches": 0,
+      "extra_switches": 0,
+      "collapsed": false
+    },
+    "regressions": [],
+    "sync_equal": true,
+    "passed": true
+  },
+  "zh-long": {
+    "baseline": {
+      "client_s": 24.934,
+      "segments": 20,
+      "words": 400,
+      "issues": [],
+      "cer": 0.02439,
+      "units": 410,
+      "errors": 10,
+      "edits": {
+        "D": 10
+      },
+      "diff": [
+        [
+          "D",
+          17,
+          "嗯"
+        ],
+        [
+          "D",
+          62,
+          "嗯"
+        ],
+        [
+          "D",
+          99,
+          "嗯"
+        ],
+        [
+          "D",
+          144,
+          "嗯"
+        ],
+        [
+          "D",
+          181,
+          "嗯"
+        ],
+        [
+          "D",
+          226,
+          "嗯"
+        ],
+        [
+          "D",
+          263,
+          "嗯"
+        ],
+        [
+          "D",
+          308,
+          "嗯"
+        ],
+        [
+          "D",
+          345,
+          "嗯"
+        ],
+        [
+          "D",
+          390,
+          "嗯"
+        ]
+      ],
+      "turns": "AAAAAAAAAAAAAAAAAAAA",
+      "wrong_turns": 10,
+      "missing": 0,
+      "missed_switches": 19,
+      "extra_switches": 0,
+      "collapsed": true
+    },
+    "candidate": {
+      "client_s": 24.83,
+      "segments": 20,
+      "words": 400,
+      "issues": [],
+      "cer": 0.02439,
+      "units": 410,
+      "errors": 10,
+      "edits": {
+        "D": 10
+      },
+      "diff": [
+        [
+          "D",
+          17,
+          "嗯"
+        ],
+        [
+          "D",
+          62,
+          "嗯"
+        ],
+        [
+          "D",
+          99,
+          "嗯"
+        ],
+        [
+          "D",
+          144,
+          "嗯"
+        ],
+        [
+          "D",
+          181,
+          "嗯"
+        ],
+        [
+          "D",
+          226,
+          "嗯"
+        ],
+        [
+          "D",
+          263,
+          "嗯"
+        ],
+        [
+          "D",
+          308,
+          "嗯"
+        ],
+        [
+          "D",
+          345,
+          "嗯"
+        ],
+        [
+          "D",
+          390,
+          "嗯"
+        ]
+      ],
+      "turns": "ABABABABABABABABABAB",
+      "wrong_turns": 0,
+      "missing": 0,
+      "missed_switches": 0,
+      "extra_switches": 0,
+      "collapsed": false
+    },
+    "regressions": [],
+    "sync_equal": true,
+    "passed": true
+  }
+}

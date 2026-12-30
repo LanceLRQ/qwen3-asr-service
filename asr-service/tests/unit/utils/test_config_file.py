@@ -1,6 +1,7 @@
 """app/utils/config_file.py 测试（C2）：自动发现/引导生成/校验/四层合并优先级。"""
 import argparse
 import os
+from pathlib import Path
 
 import pytest
 
@@ -15,6 +16,8 @@ def service_root(tmp_path, monkeypatch):
     monkeypatch.setattr(cf, "SERVICE_ROOT", str(tmp_path))
     monkeypatch.delenv("MODEL_SOURCE", raising=False)
     monkeypatch.delenv("ASR_API_KEY", raising=False)
+    monkeypatch.delenv("ASR_REMOTE_BASE_URL", raising=False)
+    monkeypatch.delenv("ASR_REMOTE_API_KEY", raising=False)
     saved = cfg.CONFIG_FILE
     yield tmp_path
     cfg.CONFIG_FILE = saved
@@ -176,6 +179,18 @@ def test_merge_env_over_defaults(service_root, monkeypatch):
     assert merged.api_key == "env-secret"
 
 
+def test_remote_gateway_env_and_overrides(service_root, monkeypatch):
+    monkeypatch.setenv("ASR_REMOTE_BASE_URL", "http://upstream:8000/v1")
+    monkeypatch.setenv("ASR_REMOTE_API_KEY", "upstream-secret")
+    monkeypatch.setenv("ASR_API_KEY", "client-secret")
+    merged = cf.merge_runtime_config(_ns(no_config=True))
+    assert merged.remote_base_url == "http://upstream:8000/v1"
+    assert merged.remote_api_key == "upstream-secret" and merged.api_key == "client-secret"
+    _write(service_root, "remote_base_url: http://file/v1\n")
+    assert cf.merge_runtime_config(_ns()).remote_base_url == "http://file/v1"
+    assert cf.merge_runtime_config(_ns(remote_base_url="http://cli/v1")).remote_base_url == "http://cli/v1"
+
+
 def test_merge_file_over_env(service_root, monkeypatch):
     monkeypatch.setenv("MODEL_SOURCE", "huggingface")
     monkeypatch.setenv("ASR_API_KEY", "env-secret")
@@ -234,7 +249,7 @@ def test_example_passes_schema_validation():
     assert parsed["enable_align"] is False
     assert parsed["enable_stream"] is True
     assert parsed["web"] is True
-    assert parsed["api_key"] == ""
+    assert "api_key" not in parsed and "model_source" not in parsed
     assert parsed["enable_task_store"] is True   # P 系列：example 默认开启（schema 默认关闭）
     assert parsed["enable_speaker"] is False     # S 系列：example 默认关闭（与 schema 一致）
     assert parsed["enable_speaker_db"] is False  # V 系列：example 默认关闭（依赖 api_key）
@@ -341,6 +356,48 @@ def test_update_config_syncs_and_returns_added(service_root):
     added = cf.run_config_update(None, no_config=False)
     assert added == ["use_punc"]
     assert "use_punc: true" in (service_root / "config.yaml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("include_all", [False, True])
+@pytest.mark.parametrize("env_at_update", [False, True])
+@pytest.mark.parametrize("template", ["remote", "legacy", "bootstrap"])
+def test_update_preserves_environment(service_root, monkeypatch, make_client, tm_factory, template,
+                                      env_at_update, include_all):
+    root = Path(cfg.BASE_DIR)
+    example = (root / cf.EXAMPLE_NAME).read_text(encoding="utf-8")
+    if template == "legacy":
+        example = 'api_key: ""\nmodel_source: modelscope\nremote_api_key: ""\nremote_base_url: http://old/v1\n'
+    _ex(service_root, example)
+    if template != "bootstrap":
+        _write(service_root, (root / "config.remote.example.yaml").read_text(encoding="utf-8"))
+    env = {"MODEL_SOURCE": "manual", "ASR_API_KEY": "client-key",
+           "ASR_REMOTE_BASE_URL": "http://test/v1", "ASR_REMOTE_API_KEY": "upstream-key"}
+    if env_at_update:
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+    cf.run_config_update(None, no_config=False, include_all=include_all)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    assert cf.run_config_update(None, no_config=False, include_all=include_all) == []
+    merged = cf.merge_runtime_config(_ns())
+    assert merged.model_source == "manual" and merged.api_key == "client-key"
+    assert merged.remote_base_url == "http://test/v1" and merged.remote_api_key == "upstream-key"
+    assert "client-key" not in (service_root / "config.yaml").read_text(encoding="utf-8")
+    monkeypatch.setattr(cfg, "API_KEY", merged.api_key)
+    with make_client(task_manager=tm_factory(), service_info={"status": "ready", "device": "cpu"}) as client:
+        assert client.get("/v2/tasks").status_code == 401
+        assert client.get("/v2/tasks", headers={"Authorization": "Bearer client-key"}).status_code == 200
+
+
+def test_update_keeps_explicit_anonymous_access_and_cli_override(service_root, monkeypatch):
+    _ex(service_root, 'api_key: "default"\nmodel_source: modelscope\nenable_stream: true\n')
+    _write(service_root, 'api_key: ""\n# model_source: modelscope\n')
+    monkeypatch.setenv("ASR_API_KEY", "env-key")
+    monkeypatch.setenv("MODEL_SOURCE", "manual")
+    assert cf.run_config_update(None, no_config=False, include_all=True) == ["enable_stream"]
+    merged = cf.merge_runtime_config(_ns())
+    assert merged.api_key == "" and merged.model_source == "manual"
+    assert cf.merge_runtime_config(_ns(api_key="cli-key")).api_key == "cli-key"
 
 
 def test_update_config_bootstraps_when_no_local(service_root):

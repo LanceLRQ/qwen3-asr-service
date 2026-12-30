@@ -40,6 +40,26 @@ def test_tag_wav_structure_and_events():
     assert out["scene_timeline"] and out["scene_timeline"][0]["label"] == "singing"
 
 
+def test_digital_silence_is_preserved_even_with_confident_model():
+    wav = np.zeros(16000 * 2, dtype=np.float32)
+    out = audio_tagging.tag_wav(FakeTagger("Music"), wav, 16000, interval_ms=960, topk=5,
+                                scene_enable=True)
+    assert out["audio_events"] == []
+    scene, = out["scene_timeline"]
+    assert (scene["label"], scene["start_ms"], scene["end_ms"]) == ("silence", 0, 2000)
+    assert not any(scene["scene_scores"].values())
+
+
+def test_only_zero_windows_skip_tagging():
+    wav = np.zeros(16000 * 2, dtype=np.float32)
+    wav[16000] = 1 / 32768
+    out = audio_tagging.tag_wav(FakeTagger("Speech"), wav, 16000, interval_ms=960, topk=5,
+                                scene_enable=True)
+    assert [(s["label"], s["start_ms"], s["end_ms"]) for s in out["scene_timeline"]] == [
+        ("silence", 0, 960), ("speech", 960, 1920), ("silence", 1920, 2000)]
+    assert out["audio_events"] == [dict(label="Speech", start_ms=960, end_ms=1920, confidence=0.9)]
+
+
 def test_tag_wav_scene_disabled_omits_timeline():
     wav = np.ones(16000, dtype=np.float32) * 0.1
     out = audio_tagging.tag_wav(FakeTagger(), wav, 16000, interval_ms=960, topk=5,

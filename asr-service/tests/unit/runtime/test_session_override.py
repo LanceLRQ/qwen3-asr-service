@@ -5,22 +5,24 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from app.engines.asr_result import BackendCapabilities
 from app.runtime.stream_session import StreamSession
 
 
-def _make_session(*, speaker=None, speaker_service=None, punc=None, enable_words=False):
+def _make_session(*, speaker=None, speaker_service=None, punc=None, enable_words=False, noise_filter=False):
     return StreamSession(
-        "sid", MagicMock(), MagicMock(), punc,
+        "sid", MagicMock(), MagicMock(capabilities=BackendCapabilities()), punc,
         ThreadPoolExecutor(max_workers=1), asyncio.Semaphore(1),
-        speaker=speaker, speaker_service=speaker_service, enable_words=enable_words,
+        speaker=speaker, speaker_service=speaker_service, enable_words=enable_words, noise_filter=noise_filter,
     )
 
 
 # ─── 覆盖字段生效 ───
 
 def test_override_speaker_and_segment_fields():
-    sess = _make_session(speaker=MagicMock())
+    sess = _make_session(speaker=MagicMock(), speaker_service=MagicMock())
     sess.configure({
+        "identify_speakers": True,
         "speaker_threshold": 0.6, "speaker_min_seg_ms": 800, "speaker_max": 5,
         "speaker_id_threshold": 0.5, "speaker_id_margin": 0.2,
         "max_end_silence_ms": 500, "max_segment_sec": 20,
@@ -31,6 +33,15 @@ def test_override_speaker_and_segment_fields():
     assert sess._spk_id_threshold == 0.5 and sess._spk_id_margin == 0.2
     assert sess._max_end_silence_ms == 500
     assert sess._max_segment_sec == 20
+
+
+@pytest.mark.parametrize("identify", [None, False, True])
+def test_id_thresholds_require_identification(identify):
+    session = _make_session(speaker=MagicMock(), speaker_service=MagicMock())
+    msg = {"speaker_id_threshold": 0.6, "speaker_id_margin": 0.0}
+    if identify is not None:
+        msg["identify_speakers"] = identify
+    assert session.configure(msg) == ([] if identify else ["speaker_id_threshold", "speaker_id_margin"])
 
 
 def test_defaults_when_absent():
@@ -46,6 +57,22 @@ def test_diarize_off_skips_cluster():
     sess = _make_session(speaker=MagicMock())
     sess.configure({"diarize": False})
     assert sess._with_diarize is False and sess._spk_cluster is None
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_clustering_and_noise_overrides_follow_active_switches(enabled):
+    sess = _make_session(speaker=MagicMock())
+    overrides = {"speaker_threshold": 0.6, "speaker_min_seg_ms": 600, "speaker_max": 2,
+                 "energy_floor_dbfs": -35, "snr_min_db": 0}
+    warnings = sess.configure({"diarize": enabled, "noise_filter": enabled, **overrides})
+    assert sorted(warnings) == ([] if enabled else sorted(overrides))
+
+
+@pytest.mark.parametrize("options,ignored", [({}, []), ({"noise_filter": False}, ["snr_min_db"])])
+def test_noise_override_can_disable_server_default(options, ignored):
+    sess = _make_session(noise_filter=True)
+    assert sess.configure({"snr_min_db": 0, **options}) == ignored
+    assert (sess._noise_tracker is None) == bool(ignored)
 
 
 def test_diarize_on_builds_cluster():

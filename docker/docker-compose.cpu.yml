@@ -1,15 +1,20 @@
 services:
   asr:
-    image: lancelrq/qwen3-asr-service:latest-cpu
+    image: ${ASR_CPU_IMAGE:-lancelrq/qwen3-asr-service:latest-cpu}
     # build:                                  # 本文件在 docker/ 下，上下文需指向仓库根
     #   context: ..
     #   dockerfile: docker/Dockerfile.cpu
     #   tags:
     #     - lancelrq/qwen3-asr-service:latest-cpu
     ports:
-      - "8765:8765"
-    # environment:                       # 需要时取消下面两行注释
-    #   - ASR_API_KEY=sk-your-key-here   # 设置后启用 Bearer token 认证
+      - "${ASR_CPU_BIND:-8765}:8765"
+    environment:
+      - ASR_API_KEY
+      - ASR_REMOTE_BASE_URL
+      - ASR_REMOTE_API_KEY
+      - MODEL_SOURCE
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       # config.yaml 须先存在（用根目录 manage.sh 引导，或从 config.example.yaml 拷贝）；
       # 缺失时 bind 挂载会创建空目录。容器内服务配置以此文件为准，可在宿主编辑、持久。

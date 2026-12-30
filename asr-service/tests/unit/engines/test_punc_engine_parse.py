@@ -42,3 +42,17 @@ def test_restore_missing_text_key_returns_original():
     eng._model = MagicMock()
     eng._model.generate.return_value = [{}]
     assert eng.restore("abc") == "abc"
+
+
+@pytest.mark.parametrize("text,raw,expected", [
+    ("明天去北京，后天回来", "明天去北京，，后天回来。", "明天去北京，后天回来。"),
+    ("已经？！ 走吧", "已经？！走吧。", "已经？！走吧。"),
+    ("真好！！再见", "真好！！再见。", "真好！！再见。"),
+    ("the train", " The train.", "The train."),
+    ("约3.14元", "约3.14元。", "约3.14元。"),
+])
+def test_ct_transformer_retains_original_punctuation(text, raw, expected):
+    engine = PuncEngine()
+    engine._model = MagicMock()
+    engine._model.generate.return_value = [{"text": raw}]
+    assert engine.restore(text) == expected

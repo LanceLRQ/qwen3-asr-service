@@ -1,12 +1,31 @@
-import os
+"""仅在访问对应页面时读取模板，失败后允许重试。"""
+from functools import cache
+import logging
+from pathlib import Path
 
-_DIR = os.path.dirname(__file__)
+from fastapi import HTTPException
 
-# 读取 HTML 模板文件
-HTML_PAGE = open(os.path.join(_DIR, "index.html"), encoding="utf-8").read()
+from app.web.version import ASSET_VERSION, WEB_UI_VERSION
 
-# 实时转写测试页
-STREAM_PAGE = open(os.path.join(_DIR, "stream.html"), encoding="utf-8").read()
+logger = logging.getLogger(__name__)
+WEB_DIR = Path(__file__).resolve().parent
+ASSET_PREFIX = f"/web-ui/assets/v/{ASSET_VERSION}"
+TEMPLATES = {name: WEB_DIR / f"{name}.html" for name in ("index", "stream", "speakers", "docs_template")}
 
-# 说话人管理页（声纹库）
-SPEAKERS_PAGE = open(os.path.join(_DIR, "speakers.html"), encoding="utf-8").read()
+
+@cache
+def load_page(name: str) -> str:
+    try:
+        html = TEMPLATES[name].read_text(encoding="utf-8")
+        if name == "index":
+            example = WEB_DIR / "assets" / "example"
+            complete = all((example / item).is_file() for item in ("review.wav", "review.json", "README.md"))
+            html = html.replace("__HAS_EXAMPLE__", "1" if complete else "0")
+        return (
+            html.replace("__WEB_UI_VERSION__", WEB_UI_VERSION)
+            .replace("__ASSET_VERSION__", ASSET_VERSION)
+            .replace("/web-ui/assets/", ASSET_PREFIX + "/")
+        )
+    except OSError as exc:
+        logger.error("Web UI 模板读取失败: %s", exc)
+        raise HTTPException(503, "页面模板缺失或不可读，请检查 Web UI 安装") from exc

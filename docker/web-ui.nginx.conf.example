@@ -1,0 +1,61 @@
+# 在 http 块内 include。本例仅监听回环地址，对外部署时配置 HTTPS。
+upstream qwen_web_ui {
+    server 127.0.0.1:8767;
+}
+
+# 将 /v2/ 指向目标 ASR。使用 docker-compose.vllm.yml 时改为 127.0.0.1:8766。
+upstream qwen_asr {
+    server 127.0.0.1:8765;
+}
+
+map $http_upgrade $qwen_connection {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 127.0.0.1:8080;
+    server_name localhost;
+    proxy_cache off;
+    proxy_set_header Host $http_host;
+
+    location = / {
+        return 307 /web-ui;
+    }
+    location = /web-ui {
+        proxy_pass http://qwen_web_ui;
+    }
+    location ^~ /web-ui/ {
+        proxy_pass http://qwen_web_ui;
+    }
+    # 不在 proxy_pass 后加 /，保留 /v2 前缀和原生 WS 的 token 查询参数。
+    location = /v2/asr/stream {
+        # 上游连接失败时错误日志也可能带完整请求行。只在原生 WS 路径抑制这两种日志。
+        access_log off;
+        error_log /dev/null;
+        proxy_pass http://qwen_asr;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $qwen_connection;
+        proxy_read_timeout 3600s;
+        proxy_buffering off;
+    }
+    # 如也提供旧版及兼容接口，将下一行换成 location ~ ^/(v1|v2|compat)/ {
+    location ^~ /v2/ {
+        proxy_pass http://qwen_asr;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $qwen_connection;
+        proxy_read_timeout 3600s;
+        proxy_buffering off;
+        # 此处限制整个请求体，包含 multipart 开销。
+        client_max_body_size 1025m;
+    }
+    location / {
+        return 404;
+    }
+}

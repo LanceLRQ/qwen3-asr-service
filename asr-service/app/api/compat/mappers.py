@@ -82,6 +82,8 @@ def result_to_openai(result: dict, *, response_format: str,
         return result_to_vtt(segments)
 
     # verbose_json
+    if "language" in result.get("warnings", []):
+        language = None  # 已忽略的提示不能覆盖上游实际识别出的语种。
     out = {
         "task": "transcribe",
         "language": language or result.get("language"),

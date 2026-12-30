@@ -6,12 +6,32 @@
 ## [Unreleased]
 
 ### 修复
+- 离线词时间保留数字分隔符、文件路径等词内符号，避免从词内切句。末词越界时只在本地对齐器复核通过后收回终点。长句按时长切分时，尽量避免把零时长词单独切成一段。
+- 说话人分离复核混合窗口和极短末句。vLLM 离线分人只在人声间隙选择换人切点，减少尾噪误分和切字重复。
+- 全零音频窗口不再产生声音事件。开启场景识别时保留静音时间段，非零弱信号仍交给模型。
 - **OpenAI Realtime 转写回执**（#31、#32）：自动断句按 `speech_started` → `speech_stopped` → `committed` → `conversation.item.created` → `completed` 下发。每句共用一个 `item_id`，通过 `previous_item_id` 关联前一句。
 - `session.update` 支持 GA 和 beta 路径。设置 `turn_detection: null` 后由客户端决定提交边界，每次提交只返回一条消息。静音提交以空文本结束，空缓冲提交返回 `input_audio_buffer_commit_empty`，已提交的推理失败返回 `…failed`。
 - 修复连续提交、长句切分和噪声过滤后边界遗漏或编号复用的问题。原生 `/v2/asr/stream` 与 DashScope Paraformer 不下发内部 VAD 事件。
+- 修正 vLLM 实时转写的时间精度。原生 v2 和兼容协议均按累计采样点换算时间，10 个 100.5 毫秒音频包的结束时间由 1000 修正为 1005 毫秒，字段和单位不变。
+- 修复远端增量模式下白噪声触发语音事件和空结果的问题。网关复用已加载的 FSMN，确认人声后才创建上游会话。手动提交无语音的音频仍返回空文本回执。
+- vLLM 使用 Silero VAD 确认人声，减少静音和噪声误转写。修复离线开启词时间时同一音频块内换人漏切、说话人标签缺失的问题。
+- DashScope 批量文件转写按文件隔离下载和入队失败。Paraformer 在同一连接开始新任务时清除上一次的语种提示。远端未采用的语种提示不会再作为识别结果回显。
+- 原生实时转写的 `identify_speakers` 和 `return_speaker_id` 仅接受 JSON 布尔值。关闭识别后，显式登记按服务端默认阈值和余量查重，避免被忽略的覆盖项改变登记结果。
+- 实时页的段级降噪可选择沿用默认值、开启或关闭。降噪或说话人分离关闭时，服务端通过 `params_ignored` 提示未生效的相关阈值和归簇参数。
 
 ### 新增
-- 新增 DashScope `WS /compat/dashscope/api-ws/v1/realtime`（#33），兼容 Qwen3-ASR-Flash-Realtime 的自动断句、手动提交和会话结束事件。支持 8/16 kHz Base64 PCM16，沿用本地模型和实时并发限制，原有 Paraformer `/inference` 端点保留。
+- 新增[固定语料回归](docs/baselines/README.md#固定语料回归)，日常用 Quick，发版前用 Benchmark。自动下载、校验和复用样本，对比同配置历史报告，覆盖转写、分人、声纹识别和声音事件。运行方法见[贡献指南](CONTRIBUTING.md#简体中文)。
+- [Web UI](docs/webui.md) 支持独立部署、批量上传、任务队列和详情直达。文件和实时稿件可按时间排序、按说话人筛选、查看声音事件和分项得分。支持回听、校对、字幕导出及原始 JSON 树形查看。
+- 新增 [Agent Skill](skills/qwen3-asr-service/SKILL.md)，可交给自己的 Agent 安装、配置和验证服务，或使用已有 v2 服务转写录音。补充[架构图解](docs/architecture.md)与中英文界面截图。
+- 支持 `--serve-mode remote`。CPU 网关通过 `/v1/models` 和 `/v1/audio/transcriptions` 对接独立部署的识别服务，可在网关侧完成语音检测、标点恢复、词时间对齐和说话人分离。
+- Python 通过 `open_offline()` 创建服务，调用 `transcribe()` 同步转写或 `submit()` 提交任务。新增 [`POST /v2/asr/sync`](docs/api/v2/transcription.md)，直接返回完整结果，不创建任务记录。原有 `POST /v2/asr` 仍返回任务 ID。
+- [能力查询](docs/api/v2/basics.md)分别列出离线与实时能力、原生输出和可用的辅助模型。优先采用有效的原生结果，无法补齐时返回提示。
+- 新增 DashScope `WS /compat/dashscope/api-ws/v1/realtime`（#33），兼容 Qwen3-ASR-Flash-Realtime 的自动断句、手动提交和会话结束事件。支持 8/16 kHz Base64 PCM16，与原有 Paraformer `/inference` 共用实时后端和并发名额。remote 模式会将音频转发给配置的上游。
+- `/v2/capabilities` 新增 `compat.realtime_protocols` 和 `stream.language_hint`，分别列出已启用的兼容协议和实时后端是否接受语言提示。
+
+### 升级与限制
+- 从 2.4.2 升级可保留原有运行模式和 v2 调用方式。切换远端前请备份配置和数据目录，确认音频允许发往上游，并按[部署指南](docs/deployment.md)配置上游地址、密钥和本地辅助权重。
+- 远端实时默认按整句返回。句中增量需要独立的 Qwen 流式服务，每个实例只支持一个会话，接入流量前需用有声请求预热。远端和 vLLM 的实时模式暂不提供词时间或说话人标签。
 
 ## [2.4.2] - 2026-09-15
 

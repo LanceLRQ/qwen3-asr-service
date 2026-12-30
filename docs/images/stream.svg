@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="298" viewBox="0 0 1000 298" role="img" aria-labelledby="title" lang="zh">
+  <title id="title">整句模式只返回定稿，增量模式先修订临时文字，再返回定稿。</title>
+  <defs>
+    <marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path fill="#69838f" d="M0 0 10 5 0 10Z"/></marker>
+  </defs>
+  <rect width="1000" height="298" rx="16" fill="#f5f8fa"/>
+  <g font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">
+    <text x="114" y="55" font-size="19" fill="#102e3b" font-weight="650">一段语音</text>
+    <path d="M236 48H714" stroke="#b4c6cf" stroke-width="2"/>
+    <path stroke="#16847d" stroke-width="5" stroke-linecap="round" d="M240 42v12 M252 36v24 M264 25v46 M276 37v22 M288 40v16 M300 30v36 M312 38v20 M324 44v8 M336 46v4 M348 41v14 M360 33v30 M372 23v50 M384 35v26 M396 39v18 M408 29v38 M420 38v20 M432 32v32 M444 43v10 M456 45v6 M468 46v4 M480 46v4 M492 41v14 M504 29v38 M516 25v46 M528 34v28 M540 39v18 M552 33v30 M564 41v14 M576 46v4 M588 45v6 M600 32v32 M612 36v24 M624 27v42 M636 38v20 M648 43v10 M660 35v26 M672 46v4 M684 46v4 M696 45v6 M708 46v4"/>
+    <text x="832" y="55" font-size="18" fill="#4e6472" font-weight="400">停顿 / 结束</text>
+    <path d="M740 24V275" stroke-dasharray="5 5" stroke="#8a9ca9"/>
+    <text x="114" y="131" font-size="21" fill="#102e3b" font-weight="650">整句</text>
+    <text x="114" y="157" font-size="16" fill="#4e6472" font-weight="400">vad-offline</text>
+    <rect x="235" y="99" width="471" height="79" rx="10" fill="#fff" stroke="#ccdce1"/>
+    <text x="470" y="145" font-size="18" fill="#4e6472" font-weight="400">接收语音，等待分段</text>
+    <text x="114" y="222" font-size="21" fill="#102e3b" font-weight="650">增量</text>
+    <text x="114" y="249" font-size="16" fill="#4e6472" font-weight="400">支持句中结果</text>
+    <rect x="235" y="195" width="222" height="79" rx="10" fill="#eaf1ff" stroke="#ccdce1"/>
+    <text x="346" y="224" font-size="16" fill="#28559b" font-weight="600">partial</text>
+    <text x="346" y="253" font-size="19" fill="#102e3b" font-weight="650">周五</text>
+    <rect x="484" y="195" width="222" height="79" rx="10" fill="#eaf1ff" stroke="#ccdce1"/>
+    <text x="595" y="224" font-size="16" fill="#28559b" font-weight="600">partial</text>
+    <text x="595" y="253" font-size="19" fill="#102e3b" font-weight="650">周五开会</text>
+    <path d="M462 235h17" fill="none" stroke="#69838f" stroke-width="2" marker-end="url(#arrow)"/>
+    <path d="M709 139h57" fill="none" stroke="#69838f" stroke-width="2" marker-end="url(#arrow)"/>
+    <rect x="770" y="99" width="206" height="79" rx="10" fill="#e3f5f0" stroke="#94cec5"/>
+    <text x="873" y="128" font-size="16" fill="#066860" font-weight="650">final</text>
+    <text x="873" y="157" font-size="19" fill="#066860" font-weight="700">周五开会。</text>
+    <path d="M709 235h57" fill="none" stroke="#69838f" stroke-width="2" marker-end="url(#arrow)"/>
+    <rect x="770" y="195" width="206" height="79" rx="10" fill="#e3f5f0" stroke="#94cec5"/>
+    <text x="873" y="224" font-size="16" fill="#066860" font-weight="650">final</text>
+    <text x="873" y="253" font-size="19" fill="#066860" font-weight="700">周五开会。</text>
+  </g>
+</svg>

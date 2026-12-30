@@ -3,7 +3,7 @@
 `/inference` 为 Paraformer 协议（header/payload 信封）；`/realtime` 为
 Qwen3-ASR-Flash-Realtime 协议（与 DashScope 官方 `/api-ws/v1/realtime` 同构）。
 两者复用 ws_bridge 骨架，仅提供信封翻译 adapter。Paraformer 每句 final →
-`result-generated`（sentence_end=true，整句）；vLLM 路线 A 的累计 partial → 中间
+`result-generated`（sentence_end=true，整句）；vLLM 和远端增量的累计 partial → 中间
 `result-generated`（sentence_end=false），route B 无逐字增量故只发 final。sentence 带
 sentence_id：每个任务从 1 递增，同一句的 partial/final 共用。支持连接复用：task-finished
 后可再 run-task 起新会话。
@@ -45,9 +45,8 @@ def _map_run_task(obj: dict) -> dict:
     if params.get("sample_rate") is not None:
         cfg_msg["audio_fs"] = params["sample_rate"]
     hints = params.get("language_hints")
-    engine_lang = to_engine_language(hints[0] if hints else None)
-    if engine_lang is not None:
-        cfg_msg["language"] = engine_lang
+    # run-task 开始独立任务。显式传 None，清除同一连接上一轮的提示。
+    cfg_msg["language"] = to_engine_language(hints[0] if hints else None)
     return cfg_msg
 
 
@@ -92,7 +91,7 @@ class DashScopeRealtimeAdapter:
         })
 
     def translate_partials(self, partial: dict):
-        # R2：vLLM 路线 A 的累计 partial → 中间 result-generated(sentence_end=false)。
+        # R2：vLLM 和远端增量的累计 partial → 中间 result-generated(sentence_end=false)。
         # DashScope 中间结果本就累计，无需 diff，干净直发。route B 不产 partial 故不触发。
         event = partial_to_dashscope_result(partial, self._task_id)
         event["payload"]["output"]["sentence"]["sentence_id"] = self._sentence_id
@@ -253,6 +252,8 @@ class QwenASRRealtimeAdapter(RealtimeTranscriptionAdapter):
 
     async def on_configured(self, ws: WebSocket, warnings):
         if warnings:
+            if "language" in warnings:
+                self._language = None  # 不向客户端回显后端未采用的提示。
             logger.info(f"[compat-ws/qwen] 忽略未启用参数: {', '.join(warnings)}")
         await ws.send_json({
             "event_id": self._event_id(), "type": "session.updated", "session": self._session_payload(),

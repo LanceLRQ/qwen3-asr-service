@@ -1,0 +1,813 @@
+{
+  "commit": "bf589ad4dda9e7a10c8a0dc47aa18a10be4675fa",
+  "image": "asr-s7:bf589ad4dd-cpu",
+  "version": "dev-bf589ad4dd",
+  "dockerfile": "docker/Dockerfile.cpu",
+  "amd64": {
+    "base": "python:3.12-slim@sha256:7a8b475003c4fe15a2cd4e55e5cfc2f3560bdc9333d624f24cdd6d4340fd7a17",
+    "docker": "29.10.2",
+    "compose": "5.8.1",
+    "python": "3.12.14",
+    "torchaudio": "2.6.0+cpu",
+    "image_id": "sha256:e290b870287f546bfbb56120c19a5659c4316cd8139afabfb3a7a67b271c228d"
+  },
+  "arm64": {
+    "base": "python:3.12-slim@sha256:94f81d83e0b4004eac3b36d9895112740bd9d5524a2981fe6fb7b3e4324f7170",
+    "docker": "29.1.3",
+    "compose": "5.0.0-desktop.1",
+    "python": "3.12.16",
+    "torchaudio": "2.6.0",
+    "image_id": "sha256:97eaacdfc1f426dd19e97d382751ae00338a38920fa120b0b98b6defe11392b4"
+  },
+  "packages": {
+    "torch": "2.6.0+cpu",
+    "funasr": "1.3.1",
+    "httpx": "0.29.0",
+    "qwen-asr": "0.0.6",
+    "transformers": "4.57.6",
+    "numpy": "2.5.5",
+    "scipy": "1.18.1",
+    "scikit-learn": "1.10.0",
+    "openvino": "2026.5.1",
+    "uvicorn": "0.58.0",
+    "websockets": "17.4",
+    "fastapi": "0.168.5",
+    "huggingface-hub": "0.36.2"
+  },
+  "pip_check": "No broken requirements found.",
+  "upstream": {
+    "qwen-asr": "0.0.6",
+    "vllm": "0.14.0",
+    "torch": "2.9.1",
+    "transformers": "4.57.6",
+    "model": "Qwen3-ASR-1.7B"
+  },
+  "cross_host": {
+    "image": "asr-s7:bf589ad4dd-cpu",
+    "digest": "sha256:97eaacdfc1f426dd19e97d382751ae00338a38920fa120b0b98b6defe11392b4",
+    "platform": "linux/arm64",
+    "version": "dev-bf589ad4dd",
+    "device": "cpu",
+    "gpu_requested": false,
+    "backend": "remote",
+    "models": [
+      "vad"
+    ],
+    "started_at": "2026-12-26T05:54:36.142112168Z",
+    "align": false,
+    "speaker": false,
+    "cached_files": 0,
+    "startup": [
+      "2026-12-26 05:54:43,625 [INFO] app.runtime.assembly: 运行配置: device=cpu, model_size=None, align=False, punc=False",
+      "2026-12-26 05:54:43,626 [INFO] app.utils.model_manager: 模型已存在: /app/models/vad/fsmn",
+      "2026-12-26 05:54:43,663 [INFO] app.engines.vad_engine: VAD 模型已加载 (PyTorch): /app/models/vad/fsmn speech_noise_thres=0.6"
+    ]
+  },
+  "plain": {
+    "initial": {
+      "device": "cpu",
+      "gpu_requested": false,
+      "backend": "remote",
+      "models": [
+        "align",
+        "speaker",
+        "vad"
+      ],
+      "started_at": "2026-12-26T05:59:26.49733176Z",
+      "align": false,
+      "speaker": false,
+      "cached_files": 0,
+      "startup": [
+        "2026-12-26 05:59:31,935 [INFO] app.runtime.assembly: 运行配置: device=cpu, model_size=None, align=False, punc=False",
+        "2026-12-26 05:59:31,935 [INFO] app.utils.model_manager: 模型已存在: /app/models/vad/fsmn",
+        "2026-12-26 05:59:31,960 [INFO] app.engines.vad_engine: VAD 模型已加载 (PyTorch): /app/models/vad/fsmn speech_noise_thres=0.6"
+      ]
+    },
+    "restart": {
+      "device": "cpu",
+      "gpu_requested": false,
+      "backend": "remote",
+      "models": [
+        "align",
+        "speaker",
+        "vad"
+      ],
+      "started_at": "2026-12-26T05:59:35.953749504Z",
+      "align": false,
+      "speaker": false,
+      "cached_files": 0,
+      "startup": [
+        "2026-12-26 05:59:41,061 [INFO] app.runtime.assembly: 运行配置: device=cpu, model_size=None, align=False, punc=False",
+        "2026-12-26 05:59:41,061 [INFO] app.utils.model_manager: 模型已存在: /app/models/vad/fsmn",
+        "2026-12-26 05:59:41,082 [INFO] app.engines.vad_engine: VAD 模型已加载 (PyTorch): /app/models/vad/fsmn speech_noise_thres=0.6"
+      ]
+    },
+    "restart_results_equal": true,
+    "features": {
+      "vad": {
+        "native": false,
+        "auxiliary": "fsmn",
+        "can_disable": false
+      },
+      "punctuation": {
+        "native": null,
+        "auxiliary": null,
+        "can_disable": false
+      },
+      "word_timestamps": {
+        "native": null,
+        "auxiliary": null,
+        "can_disable": true
+      },
+      "speaker_labels": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": true
+      },
+      "partial_results": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": false
+      }
+    },
+    "stream": {
+      "vad": {
+        "native": false,
+        "auxiliary": "fsmn",
+        "can_disable": false
+      },
+      "punctuation": {
+        "native": null,
+        "auxiliary": null,
+        "can_disable": false
+      },
+      "word_timestamps": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": true
+      },
+      "speaker_labels": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": true
+      },
+      "partial_results": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": false
+      }
+    },
+    "sync": {
+      "text": "The blue train leaves at noon.",
+      "segments": 1,
+      "words": 0,
+      "labels": [
+        null
+      ],
+      "warnings": [
+        "with_words",
+        "diarize"
+      ]
+    },
+    "async": {
+      "text": "The blue train leaves at noon.Please meet me at the station.I will bring the yellow bag.",
+      "segments": 3,
+      "words": 0,
+      "labels": [
+        null,
+        null,
+        null
+      ],
+      "warnings": [
+        "with_words",
+        "diarize"
+      ]
+    }
+  },
+  "align": {
+    "initial": {
+      "device": "cpu",
+      "gpu_requested": false,
+      "backend": "remote",
+      "models": [
+        "align",
+        "speaker",
+        "vad"
+      ],
+      "started_at": "2026-12-26T05:59:44.431628568Z",
+      "align": true,
+      "speaker": false,
+      "cached_files": 0,
+      "startup": [
+        "2026-12-26 05:59:49,725 [INFO] app.runtime.assembly: 运行配置: device=cpu, model_size=None, align=False, punc=False",
+        "2026-12-26 05:59:49,725 [INFO] app.utils.model_manager: 模型已存在: /app/models/vad/fsmn",
+        "2026-12-26 05:59:49,745 [INFO] app.engines.vad_engine: VAD 模型已加载 (PyTorch): /app/models/vad/fsmn speech_noise_thres=0.6",
+        "2026-12-26 05:59:51,253 [INFO] app.utils.model_manager: 模型已存在: /app/models/align/0.6b"
+      ]
+    },
+    "restart": {
+      "device": "cpu",
+      "gpu_requested": false,
+      "backend": "remote",
+      "models": [
+        "align",
+        "speaker",
+        "vad"
+      ],
+      "started_at": "2026-12-26T05:59:58.78600876Z",
+      "align": true,
+      "speaker": false,
+      "cached_files": 0,
+      "startup": [
+        "2026-12-26 06:00:04,059 [INFO] app.runtime.assembly: 运行配置: device=cpu, model_size=None, align=False, punc=False",
+        "2026-12-26 06:00:04,059 [INFO] app.utils.model_manager: 模型已存在: /app/models/vad/fsmn",
+        "2026-12-26 06:00:04,080 [INFO] app.engines.vad_engine: VAD 模型已加载 (PyTorch): /app/models/vad/fsmn speech_noise_thres=0.6",
+        "2026-12-26 06:00:05,759 [INFO] app.utils.model_manager: 模型已存在: /app/models/align/0.6b"
+      ]
+    },
+    "restart_results_equal": true,
+    "features": {
+      "vad": {
+        "native": false,
+        "auxiliary": "fsmn",
+        "can_disable": false
+      },
+      "punctuation": {
+        "native": null,
+        "auxiliary": null,
+        "can_disable": false
+      },
+      "word_timestamps": {
+        "native": null,
+        "auxiliary": "aligner",
+        "can_disable": true
+      },
+      "speaker_labels": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": true
+      },
+      "partial_results": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": false
+      }
+    },
+    "stream": {
+      "vad": {
+        "native": false,
+        "auxiliary": "fsmn",
+        "can_disable": false
+      },
+      "punctuation": {
+        "native": null,
+        "auxiliary": null,
+        "can_disable": false
+      },
+      "word_timestamps": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": true
+      },
+      "speaker_labels": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": true
+      },
+      "partial_results": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": false
+      }
+    },
+    "sync": {
+      "text": "The blue train leaves at noon.",
+      "segments": 1,
+      "words": 6,
+      "labels": [
+        null
+      ],
+      "warnings": [
+        "diarize"
+      ]
+    },
+    "async": {
+      "text": "The blue train leaves at noon.Please meet me at the station.I will bring the yellow bag.",
+      "segments": 3,
+      "words": 18,
+      "labels": [
+        null,
+        null,
+        null
+      ],
+      "warnings": [
+        "diarize"
+      ]
+    }
+  },
+  "speaker": {
+    "initial": {
+      "device": "cpu",
+      "gpu_requested": false,
+      "backend": "remote",
+      "models": [
+        "align",
+        "speaker",
+        "vad"
+      ],
+      "started_at": "2026-12-26T06:00:13.151844027Z",
+      "align": false,
+      "speaker": true,
+      "cached_files": 0,
+      "startup": [
+        "2026-12-26 06:00:18,333 [INFO] app.runtime.assembly: 运行配置: device=cpu, model_size=None, align=False, punc=False",
+        "2026-12-26 06:00:18,333 [INFO] app.utils.model_manager: 模型已存在: /app/models/vad/fsmn",
+        "2026-12-26 06:00:18,353 [INFO] app.engines.vad_engine: VAD 模型已加载 (PyTorch): /app/models/vad/fsmn speech_noise_thres=0.6",
+        "2026-12-26 06:00:18,376 [INFO] app.utils.model_manager: 模型已存在: /app/models/speaker/campplus",
+        "2026-12-26 06:00:18,664 [INFO] app.engines.speaker_embedding_engine: 说话人 embedding 模型已加载 (PyTorch/CPU): /app/models/speaker/campplus"
+      ]
+    },
+    "restart": {
+      "device": "cpu",
+      "gpu_requested": false,
+      "backend": "remote",
+      "models": [
+        "align",
+        "speaker",
+        "vad"
+      ],
+      "started_at": "2026-12-26T06:00:22.708321449Z",
+      "align": false,
+      "speaker": true,
+      "cached_files": 0,
+      "startup": [
+        "2026-12-26 06:00:27,963 [INFO] app.runtime.assembly: 运行配置: device=cpu, model_size=None, align=False, punc=False",
+        "2026-12-26 06:00:27,963 [INFO] app.utils.model_manager: 模型已存在: /app/models/vad/fsmn",
+        "2026-12-26 06:00:27,985 [INFO] app.engines.vad_engine: VAD 模型已加载 (PyTorch): /app/models/vad/fsmn speech_noise_thres=0.6",
+        "2026-12-26 06:00:28,007 [INFO] app.utils.model_manager: 模型已存在: /app/models/speaker/campplus",
+        "2026-12-26 06:00:28,311 [INFO] app.engines.speaker_embedding_engine: 说话人 embedding 模型已加载 (PyTorch/CPU): /app/models/speaker/campplus"
+      ]
+    },
+    "restart_results_equal": true,
+    "features": {
+      "vad": {
+        "native": false,
+        "auxiliary": "fsmn",
+        "can_disable": false
+      },
+      "punctuation": {
+        "native": null,
+        "auxiliary": null,
+        "can_disable": false
+      },
+      "word_timestamps": {
+        "native": null,
+        "auxiliary": null,
+        "can_disable": true
+      },
+      "speaker_labels": {
+        "native": false,
+        "auxiliary": "speaker",
+        "can_disable": true
+      },
+      "partial_results": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": false
+      }
+    },
+    "stream": {
+      "vad": {
+        "native": false,
+        "auxiliary": "fsmn",
+        "can_disable": false
+      },
+      "punctuation": {
+        "native": null,
+        "auxiliary": null,
+        "can_disable": false
+      },
+      "word_timestamps": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": true
+      },
+      "speaker_labels": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": true
+      },
+      "partial_results": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": false
+      }
+    },
+    "sync": {
+      "text": "The blue train leaves at noon.",
+      "segments": 1,
+      "words": 0,
+      "labels": [
+        "A"
+      ],
+      "warnings": [
+        "with_words"
+      ]
+    },
+    "async": {
+      "text": "The blue train leaves at noon.Please meet me at the station.I will bring the yellow bag.",
+      "segments": 3,
+      "words": 0,
+      "labels": [
+        "A",
+        "B",
+        "A"
+      ],
+      "warnings": [
+        "with_words"
+      ]
+    }
+  },
+  "both": {
+    "initial": {
+      "device": "cpu",
+      "gpu_requested": false,
+      "backend": "remote",
+      "models": [
+        "align",
+        "speaker",
+        "vad"
+      ],
+      "started_at": "2026-12-26T06:00:32.35121473Z",
+      "align": true,
+      "speaker": true,
+      "cached_files": 0,
+      "startup": [
+        "2026-12-26 06:00:37,649 [INFO] app.runtime.assembly: 运行配置: device=cpu, model_size=None, align=False, punc=False",
+        "2026-12-26 06:00:37,649 [INFO] app.utils.model_manager: 模型已存在: /app/models/vad/fsmn",
+        "2026-12-26 06:00:37,670 [INFO] app.engines.vad_engine: VAD 模型已加载 (PyTorch): /app/models/vad/fsmn speech_noise_thres=0.6",
+        "2026-12-26 06:00:39,306 [INFO] app.utils.model_manager: 模型已存在: /app/models/align/0.6b",
+        "2026-12-26 06:00:40,600 [INFO] app.utils.model_manager: 模型已存在: /app/models/speaker/campplus",
+        "2026-12-26 06:00:40,770 [INFO] app.engines.speaker_embedding_engine: 说话人 embedding 模型已加载 (PyTorch/CPU): /app/models/speaker/campplus"
+      ]
+    },
+    "restart": {
+      "device": "cpu",
+      "gpu_requested": false,
+      "backend": "remote",
+      "models": [
+        "align",
+        "speaker",
+        "vad"
+      ],
+      "started_at": "2026-12-26T06:00:46.882349614Z",
+      "align": true,
+      "speaker": true,
+      "cached_files": 0,
+      "startup": [
+        "2026-12-26 06:00:52,195 [INFO] app.runtime.assembly: 运行配置: device=cpu, model_size=None, align=False, punc=False",
+        "2026-12-26 06:00:52,195 [INFO] app.utils.model_manager: 模型已存在: /app/models/vad/fsmn",
+        "2026-12-26 06:00:52,216 [INFO] app.engines.vad_engine: VAD 模型已加载 (PyTorch): /app/models/vad/fsmn speech_noise_thres=0.6",
+        "2026-12-26 06:00:53,902 [INFO] app.utils.model_manager: 模型已存在: /app/models/align/0.6b",
+        "2026-12-26 06:00:55,245 [INFO] app.utils.model_manager: 模型已存在: /app/models/speaker/campplus",
+        "2026-12-26 06:00:55,417 [INFO] app.engines.speaker_embedding_engine: 说话人 embedding 模型已加载 (PyTorch/CPU): /app/models/speaker/campplus"
+      ]
+    },
+    "restart_results_equal": true,
+    "features": {
+      "vad": {
+        "native": false,
+        "auxiliary": "fsmn",
+        "can_disable": false
+      },
+      "punctuation": {
+        "native": null,
+        "auxiliary": null,
+        "can_disable": false
+      },
+      "word_timestamps": {
+        "native": null,
+        "auxiliary": "aligner",
+        "can_disable": true
+      },
+      "speaker_labels": {
+        "native": false,
+        "auxiliary": "speaker",
+        "can_disable": true
+      },
+      "partial_results": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": false
+      }
+    },
+    "stream": {
+      "vad": {
+        "native": false,
+        "auxiliary": "fsmn",
+        "can_disable": false
+      },
+      "punctuation": {
+        "native": null,
+        "auxiliary": null,
+        "can_disable": false
+      },
+      "word_timestamps": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": true
+      },
+      "speaker_labels": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": true
+      },
+      "partial_results": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": false
+      }
+    },
+    "sync": {
+      "text": "The blue train leaves at noon.",
+      "segments": 1,
+      "words": 6,
+      "labels": [
+        "A"
+      ],
+      "warnings": []
+    },
+    "async": {
+      "text": "The blue train leaves at noon.Please meet me at the station.I will bring the yellow bag.",
+      "segments": 3,
+      "words": 18,
+      "labels": [
+        "A",
+        "B",
+        "A"
+      ],
+      "warnings": []
+    }
+  },
+  "local": {
+    "initial": {
+      "device": "cpu",
+      "gpu_requested": false,
+      "backend": "openvino",
+      "models": [
+        "asr",
+        "speaker",
+        "vad"
+      ],
+      "started_at": "2026-12-26T06:01:02.450405288Z",
+      "align": false,
+      "speaker": false,
+      "cached_files": 0,
+      "startup": [
+        "2026-12-26 06:01:07,673 [INFO] app.runtime.assembly: 运行配置: device=cpu, model_size=0.6b, align=False, punc=False",
+        "2026-12-26 06:01:07,673 [INFO] app.utils.model_manager: 模型已存在: /app/models/vad/fsmn",
+        "2026-12-26 06:01:07,693 [INFO] app.engines.vad_engine: VAD 模型已加载 (PyTorch): /app/models/vad/fsmn speech_noise_thres=0.6",
+        "2026-12-26 06:01:07,737 [INFO] app.utils.openvino_model_downloader: OpenVINO 模型已存在: /app/models/asr/openvino/0.6b"
+      ]
+    },
+    "restart": {
+      "device": "cpu",
+      "gpu_requested": false,
+      "backend": "openvino",
+      "models": [
+        "asr",
+        "speaker",
+        "vad"
+      ],
+      "started_at": "2026-12-26T06:01:18.809937831Z",
+      "align": false,
+      "speaker": false,
+      "cached_files": 0,
+      "startup": [
+        "2026-12-26 06:01:23,820 [INFO] app.runtime.assembly: 运行配置: device=cpu, model_size=0.6b, align=False, punc=False",
+        "2026-12-26 06:01:23,820 [INFO] app.utils.model_manager: 模型已存在: /app/models/vad/fsmn",
+        "2026-12-26 06:01:23,840 [INFO] app.engines.vad_engine: VAD 模型已加载 (PyTorch): /app/models/vad/fsmn speech_noise_thres=0.6",
+        "2026-12-26 06:01:23,987 [INFO] app.utils.openvino_model_downloader: OpenVINO 模型已存在: /app/models/asr/openvino/0.6b"
+      ]
+    },
+    "restart_results_equal": true,
+    "features": {
+      "vad": {
+        "native": false,
+        "auxiliary": "fsmn",
+        "can_disable": false
+      },
+      "punctuation": {
+        "native": true,
+        "auxiliary": null,
+        "can_disable": false
+      },
+      "word_timestamps": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": true
+      },
+      "speaker_labels": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": true
+      },
+      "partial_results": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": false
+      }
+    },
+    "stream": {
+      "vad": {
+        "native": false,
+        "auxiliary": "fsmn",
+        "can_disable": false
+      },
+      "punctuation": {
+        "native": true,
+        "auxiliary": null,
+        "can_disable": false
+      },
+      "word_timestamps": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": true
+      },
+      "speaker_labels": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": true
+      },
+      "partial_results": {
+        "native": false,
+        "auxiliary": null,
+        "can_disable": false
+      }
+    },
+    "sync": {
+      "text": "The blue train leaves at noon.",
+      "segments": 1,
+      "words": 0,
+      "labels": [
+        null
+      ],
+      "warnings": [
+        "with_words",
+        "diarize"
+      ]
+    },
+    "async": {
+      "text": "The blue train leaves at noon.Please meet me at the station.I will bring the yellow bag.",
+      "segments": 3,
+      "words": 0,
+      "labels": [
+        null,
+        null,
+        null
+      ],
+      "warnings": [
+        "with_words",
+        "diarize"
+      ]
+    }
+  },
+  "faults": {
+    "startup": {
+      "badkey": {
+        "ready": false,
+        "reason": "远端 ASR 返回 HTTP 401"
+      },
+      "noserver": {
+        "ready": false,
+        "reason": "远端 ASR 连接失败"
+      }
+    },
+    "missing_alignment": {
+      "audit": {
+        "image": "asr-s7:bf589ad4dd-cpu",
+        "digest": "sha256:e290b870287f546bfbb56120c19a5659c4316cd8139afabfb3a7a67b271c228d",
+        "platform": "linux/amd64",
+        "version": "dev-bf589ad4dd",
+        "device": "cpu",
+        "gpu_requested": false,
+        "backend": "remote",
+        "models": [
+          "vad"
+        ],
+        "started_at": "2026-12-26T05:59:13.829663847Z",
+        "align": false,
+        "speaker": false,
+        "cached_files": 0,
+        "startup": [
+          "2026-12-26 05:59:18,996 [INFO] app.runtime.assembly: 运行配置: device=cpu, model_size=None, align=False, punc=False",
+          "2026-12-26 05:59:18,996 [INFO] app.utils.model_manager: 模型已存在: /app/models/vad/fsmn",
+          "2026-12-26 05:59:19,016 [INFO] app.engines.vad_engine: VAD 模型已加载 (PyTorch): /app/models/vad/fsmn speech_noise_thres=0.6",
+          "2026-12-26 05:59:20,676 [WARNING] app.runtime.assembly: 独立对齐器加载失败，降级为仅转写: 模型未找到: /app/models/align/0.6b"
+        ]
+      },
+      "results": {
+        "features": {
+          "vad": {
+            "native": false,
+            "auxiliary": "fsmn",
+            "can_disable": false
+          },
+          "punctuation": {
+            "native": null,
+            "auxiliary": null,
+            "can_disable": false
+          },
+          "word_timestamps": {
+            "native": null,
+            "auxiliary": null,
+            "can_disable": true
+          },
+          "speaker_labels": {
+            "native": false,
+            "auxiliary": null,
+            "can_disable": true
+          },
+          "partial_results": {
+            "native": false,
+            "auxiliary": null,
+            "can_disable": false
+          }
+        },
+        "stream": {
+          "vad": {
+            "native": false,
+            "auxiliary": "fsmn",
+            "can_disable": false
+          },
+          "punctuation": {
+            "native": null,
+            "auxiliary": null,
+            "can_disable": false
+          },
+          "word_timestamps": {
+            "native": false,
+            "auxiliary": null,
+            "can_disable": true
+          },
+          "speaker_labels": {
+            "native": false,
+            "auxiliary": null,
+            "can_disable": true
+          },
+          "partial_results": {
+            "native": false,
+            "auxiliary": null,
+            "can_disable": false
+          }
+        },
+        "sync": {
+          "text": "The blue train leaves at noon.",
+          "segments": 1,
+          "words": 0,
+          "labels": [
+            null
+          ],
+          "warnings": [
+            "with_words",
+            "diarize"
+          ]
+        },
+        "async": {
+          "text": "The blue train leaves at noon.The blue train leaves at noon.The blue train leaves at noon.",
+          "segments": 3,
+          "words": 0,
+          "labels": [
+            null,
+            null,
+            null
+          ],
+          "warnings": [
+            "with_words",
+            "diarize"
+          ]
+        }
+      }
+    },
+    "auth": {
+      "sync": {
+        "status": 502,
+        "detail": "远端转写服务请求失败"
+      },
+      "async": {
+        "status": "failed",
+        "error": "远端 ASR 返回 HTTP 401"
+      }
+    },
+    "unavailable": {
+      "sync": {
+        "status": 502,
+        "detail": "远端转写服务请求失败"
+      },
+      "async": {
+        "status": "failed",
+        "error": "远端 ASR 连接失败"
+      }
+    }
+  }
+}

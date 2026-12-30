@@ -4,7 +4,7 @@
 
 Drop-in shim for clients already built against the **OpenAI** speech ecosystem: point the SDK's base url at this service's `/compat/openai/v1` prefix — no business-code changes. Client base_url = `http://<host>:8765/compat/openai/v1`.
 
-> Offline endpoints need `--enable-openai-api` at startup; realtime additionally needs `--enable-stream`. Authentication and client pointing: see the [Compatibility APIs Overview](../compat_EN.md#2-authentication).
+> Enable `--enable-openai-api`. Standard and remote modes also require `--enable-stream` for realtime. See [authentication](../compat_EN.md#2-authentication).
 
 ## Table of Contents
 
@@ -42,7 +42,7 @@ Synchronous transcription: upload audio, **the response returns the result** (in
 
 - `json`: `{"text": "full transcript"}`
 - `text`: plain text (`text/plain`)
-- `verbose_json`: includes `segments[]` (`start`/`end`/`text` are real) and optional `words[]`
+- `verbose_json` includes `segments[]` with actual `start`, `end` and `text` values and optional `words[]`. When a remote backend ignores a Cantonese hint, `language` contains the detected language or `null` if unavailable.
   > ⚠️ `tokens`/`avg_logprob`/`compression_ratio`/`no_speech_prob`/`seek` are **placeholders** (no corresponding data); do not treat them as real confidence.
 - `srt`/`vtt`: standard subtitle text (`text/plain`)
 
@@ -103,7 +103,7 @@ GET /models
 WS /realtime
 ```
 
-OpenAI Realtime transcription session (standard mode needs `--enable-stream`; under vLLM mode `--serve-mode vllm` it auto-mounts with `--enable-openai-api`, no `--enable-stream` needed). ws base = `ws://<host>:8765/compat/openai/v1`.
+OpenAI Realtime transcription session (standard and remote modes need `--enable-stream`; under vLLM mode `--serve-mode vllm` it auto-mounts with `--enable-openai-api`, no `--enable-stream` needed). ws base = `ws://<host>:8765/compat/openai/v1`.
 
 1. Server → `session.created` (sent on connect)
 2. Client → `session.update`: configure language/sample rate (accepts GA `session.audio.input` and beta field paths)
@@ -114,7 +114,7 @@ OpenAI Realtime transcription session (standard mode needs `--enable-stream`; un
 **Capabilities and limits**
 
 - The `item_id` on each event matches `item.id` in `item.created`. Use `previous_item_id` to link consecutive items.
-- With server VAD, vLLM may also send `…delta` after speech starts. Deltas extend the text already sent. The final `…completed` contains any revisions. Standard and manual mode return only final text.
+- With server VAD, vLLM and incremental remote sessions may also send `…delta` after speech starts. Deltas extend the text already sent. The final `…completed` contains any revisions. Whole-utterance backends and manual mode return only final text. The incremental remote backend allows one session per instance and detects the language automatically.
 - Committed silence and filtered segments complete with an empty string. A commit without pending audio returns `input_audio_buffer_commit_empty`. An inference failure after commitment emits `conversation.item.input_audio_transcription.failed` for that item and closes the connection.
 - [Event sequences and configuration limits](../compat_EN.md#realtime-transcription-lifecycle-events-openai-realtime)
 
@@ -131,6 +131,6 @@ OpenAI style `{"error":{"message","type","param","code"}}`:
 | 501 | `unsupported` | translations |
 | 503 | `overloaded` | task queue full |
 | 504 | `timeout` | sync wait exceeded `--openai-sync-timeout` |
-| 500 | `internal_error` | transcription failed |
+| 500 | `internal_error` | Transcription failed for some or all audio chunks. All formats, including SSE, return the error before sending transcript content. |
 
 > For the DashScope ecosystem see [DashScope Compatibility API](dashscope_EN.md); for compat-vs-native tradeoffs see the [Compatibility APIs Overview](../compat_EN.md#compat-vs-native-v2).

@@ -1,0 +1,10 @@
+# CPU 网关。通过环境变量设置 ASR_REMOTE_BASE_URL（含 /v1）、ASR_REMOTE_API_KEY 和 ASR_API_KEY。
+# 同名配置项会覆盖环境变量，包括空字符串。容器内的 127.0.0.1 指向网关自身。
+serve_mode: remote
+remote_model: qwen3-asr
+remote_enable_align: false  # 词时间补齐需要 models/align/0.6b
+enable_speaker: false       # 说话人分离需要 models/speaker/campplus
+enable_stream: true         # 默认按 VAD 整句返回 final，离线和实时都需要 models/vad/fsmn
+enable_task_store: true
+max_segment: 5
+web: false

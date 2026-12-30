@@ -5,10 +5,7 @@ completed、VAD/commit）、客户端 base64 音频解码、错误事件与正�
 不触网；WS 集成用 FakeBackend/FakeSession 直连 ASGI。
 """
 import base64
-import logging
-import sys
 import threading
-import types
 from unittest.mock import MagicMock
 
 import pytest
@@ -16,6 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import app.config as cfg
+from .test_main_serve_mode import _args, _mock_standard_engines, _mock_vllm_engine, isolated_create_app
 from app.api.compat import ws_bridge
 from app.api.compat.dashscope_ws_routes import (
     QwenASRRealtimeAdapter,
@@ -133,58 +131,12 @@ def test_router_keeps_inference_and_adds_realtime():
     assert QWEN_WS in paths
 
 
-def _args(**over):
-    base = dict(
-        serve_mode="standard", device="cpu", model_size=None, enable_align=True,
-        enable_punc=False, model_source="modelscope", host=None, port=None,
-        web=False, max_segment=5, asr_batch_size=4, api_key=None, max_queue_size=None,
-        enable_stream=True, enable_openai_api=False, enable_dashscope_api=False,
-    )
-    base.update(over)
-    return types.SimpleNamespace(**base)
-
-
-@pytest.fixture
-def isolated_create_app(tmp_path, monkeypatch):
-    """隔离 create_app 的日志/cfg 全局副作用（同 test_main_serve_mode）。"""
-    from app.utils import logger as logger_mod
-
-    monkeypatch.setattr(logger_mod, "LOG_DIR", str(tmp_path / "logs"))
-    monkeypatch.setattr(logger_mod, "LOG_FILE", str(tmp_path / "logs" / "asr.log"))
-    monkeypatch.setattr(ws_bridge, "_backend", None)
-
-    root = logging.getLogger()
-    saved_handlers = root.handlers[:]
-    saved_level = root.level
-    keys = ("SERVE_MODE", "ENABLE_STREAM", "MAX_STREAM_SESSIONS", "STREAM_ASR_CONCURRENCY",
-            "ENABLE_DASHSCOPE_API", "ENABLE_OPENAI_API", "API_KEY", "CONFIG_FILE")
-    snapshot = {k: getattr(cfg, k) for k in keys if hasattr(cfg, k)}
-
-    yield
-
-    for h in root.handlers[:]:
-        try:
-            h.close()
-        except Exception:
-            pass
-    root.handlers[:] = saved_handlers
-    root.setLevel(saved_level)
-    for k, v in snapshot.items():
-        setattr(cfg, k, v)
-
-
 @pytest.mark.parametrize("enabled, stream", [(True, True), (False, True), (True, False)])
 def test_standard_requires_both_switches(isolated_create_app, monkeypatch, enabled, stream):
     import app.main as main
     from starlette.websockets import WebSocketDisconnect
 
-    monkeypatch.setattr(main, "check_ffmpeg", lambda: None)
-    monkeypatch.setattr(main, "detect_device", lambda: {"type": "cuda", "vram_gb": 24.0})
-    monkeypatch.setattr(main, "resolve_device", lambda req, device_info=None: "cuda")
-    for name in ("QwenASREngine", "VADEngine", "TaskManager"):
-        monkeypatch.setattr(main, name, MagicMock())
-    main.QwenASREngine.return_value.align_enabled = False
-    main.VADEngine.BACKEND = "fake"
+    _mock_standard_engines(monkeypatch)
     app = main.create_app(_args(device="auto", enable_stream=stream, enable_dashscope_api=enabled))
     client = TestClient(app)
     if enabled and stream:
@@ -200,28 +152,7 @@ def test_realtime_route_mounted_by_real_vllm_assembly(isolated_create_app, monke
     """走 create_app → _assemble_vllm 的真实挂载分支，仅替换引擎/任务运行时。"""
     import app.main as main
 
-    class FakeVLLMEngine:
-        def __init__(self, *a, **k): pass
-        def load(self): pass
-        @property
-        def align_enabled(self): return True
-
-    class FakeTaskManager:
-        def __init__(self, *a, **k): pass
-        def set_processor(self, fn): pass
-        def start(self): pass
-        def shutdown(self): pass
-        def list_tasks(self, status=None): return []
-        def get_task(self, task_id): return None
-
-    vllm_mod = types.ModuleType("app.engines.vllm_asr_engine")
-    vllm_mod.VLLMASREngine = FakeVLLMEngine
-    monkeypatch.setitem(sys.modules, "app.engines.vllm_asr_engine", vllm_mod)
-    monkeypatch.setattr(main, "detect_device",
-                        lambda: {"type": "cuda", "vram_gb": 24.0, "name": "FakeGPU"})
-    monkeypatch.setattr(main, "resolve_device", lambda req, device_info=None: "cuda")
-    monkeypatch.setattr("app.runtime.task_manager.TaskManager", FakeTaskManager)
-
+    _mock_vllm_engine(monkeypatch)
     enabled = main.create_app(_args(serve_mode="vllm", device="auto",
                                     enable_dashscope_api=True))
     with TestClient(enabled).websocket_connect(QWEN_WS) as ws:
@@ -288,6 +219,27 @@ def test_session_update_defaults_to_16k_without_fabricated_metadata():
     assert adapter.prepare_config({})["audio_fs"] == 16000
     event = adapter.translate_finals(FINAL)[-1]
     assert "language" not in event and "emotion" not in event
+
+
+async def test_sentence_session_echoes_only_effective_language():
+    from app.engines.remote_asr_engine import RemoteASREngine
+    from app.runtime.stream_session import StreamSession
+
+    engine = RemoteASREngine("http://upstream", "model", None, 1)
+    session = StreamSession("sid", MagicMock(), engine, None, None, None)
+    adapter, ws = QwenASRRealtimeAdapter(), FakeWS()
+    for hint, expected, language, ignored in [
+        ("zh", "zh", "Chinese", []), (None, "zh", "Chinese", []),
+        ("yue", None, None, ["language"]), (None, None, None, []),
+        ("en", "en", "English", []),
+    ]:
+        update = {"input_audio_transcription": {"language": hint}} if hint else {}
+        warnings = session.configure(adapter.prepare_config({"session": update}))
+        await adapter.on_configured(ws, warnings)
+        assert warnings == ignored
+        assert session.language == language
+        assert ws.sent[-1]["session"]["input_audio_transcription"].get("language") == expected
+        assert adapter.translate_finals(FINAL)[-1].get("language") == expected
 
 
 async def test_on_configured_echoes_session_updated():
@@ -866,6 +818,7 @@ def test_auto_silence_allows_switch_without_carrying_audio_into_manual_turn(ws_c
     from app.runtime.vllm_stream_session import VllmStreamBackend
 
     engine = MagicMock()
+    engine.new_speech_detector.return_value = lambda samples: bool(samples.any())
     engine.feed.return_value = ("", None)
     engine.finish.return_value = ("有效", None)
     backend = VllmStreamBackend(engine, end_silence_ms=800)
@@ -924,3 +877,19 @@ def test_failed_inference_terminates_the_committed_item(ws_client):
             ws.receive_json()
         assert closed.value.code == 1011
     assert backend.released == 1
+
+
+def test_ignored_language_is_not_advertised_as_active(ws_client):
+    class AutoLanguage(FakeSession):
+        def configure(self, msg):
+            return ["language"]
+
+    backend = FakeBackend(lambda: AutoLanguage())
+    with ws_client(backend).websocket_connect(QWEN_WS) as ws:
+        assert ws.receive_json()["type"] == "session.created"
+        ws.send_json({"type": "session.update", "session": {"input_audio_transcription": {"language": "en"}}})
+        updated = ws.receive_json()
+        assert updated["type"] == "session.updated"
+        assert updated["session"]["input_audio_transcription"] == {}
+        ws.send_json(_FINISH)
+        assert ws.receive_json()["type"] == "session.finished"

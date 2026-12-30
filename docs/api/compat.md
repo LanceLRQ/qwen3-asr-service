@@ -12,7 +12,7 @@
 > python -m app.main --serve-mode vllm --enable-openai-api --enable-dashscope-api --api-key sk-xxx
 > ```
 
-**设计原则**：诚实降级——上游协议里本服务不具备的能力（翻译、温度、引导词、热词、逐字增量等）一律**显式忽略并告警或报错，绝不静默伪造**。
+兼容接口保留各协议的响应格式。需要确认部署能力和单次降级原因时，使用原生接口。
 
 ## 文档导航
 
@@ -41,9 +41,9 @@
 
 ### DashScope Qwen3-ASR-Flash-Realtime WebSocket
 
-Qwen 客户端用 `/realtime` 发送 JSON 事件和 Base64 PCM16。Paraformer 客户端继续用 `/inference` 发送任务信封和二进制音频。两个端点共用鉴权、并发名额和本地实时后端。启用 `--enable-dashscope-api` 后，standard 模式还需开启 `--enable-stream`。
+Qwen 客户端用 `/realtime` 发送 JSON 事件和 Base64 PCM16。Paraformer 客户端继续用 `/inference` 发送任务信封和二进制音频。两个端点共用鉴权、并发名额和当前实时后端。启用 `--enable-dashscope-api` 后，standard 和 remote 模式还需开启 `--enable-stream`。
 
-`model` 是协议别名，识别使用启动时加载的本地模型，音频不会转发到百炼。详见 [Qwen 会话配置、断句和限制](compat/dashscope.md#qwen-realtime)。
+`model` 是协议别名，识别使用启动时选择的后端。remote 模式会把音频转发给配置的上游。详见 [Qwen 会话配置、断句和限制](compat/dashscope.md#qwen-realtime)。
 
 ## 2. 认证
 
@@ -55,16 +55,16 @@ Qwen 客户端用 `/realtime` 发送 JSON 事件和 Base64 PCM16。Paraformer �
 |------|------------|---------------|
 | 离线转写 | ✅ transcriptions | ✅ 录音文件识别 |
 | 本地文件上传 | ✅ multipart | ❌ 仅 file_urls（URL） |
-| 词级时间戳 | ✅ verbose_json + word | ✅ words[] |
-| 说话人分离 | ➖（OpenAI 无对应字段）| ✅ diarization_enabled |
+| 离线词级时间戳 | `verbose_json` + `word`，仅返回可用的词时间 | 结果可含 `words[]`，取决于离线能力 |
+| 离线说话人分离 | 无对应字段 | `diarization_enabled`，需服务端启用 |
 | 翻译 | ❌ 501 | ➖ 不涉及 |
 | HTTP 流式 | ✅ stream=true（SSE） | ➖ 不涉及 |
 | 实时整句 | ✅ completed | ✅ Paraformer `result-generated` / Qwen `completed` |
-| 实时逐字增量 | ✅ delta（仅 vLLM 模式，best-effort）| ✅ Paraformer 中间结果 / Qwen `text` + `stash`（vLLM 自动断句）|
+| 实时增量 | ✅ delta（仅追加后缀）| ✅ Paraformer 中间结果 / Qwen `text` + `stash`（自动断句）|
 | 置信度/logprob | ➖ 占位 | ➖ 不提供 |
 | 引导/温度/热词/顺滑 | ❌ 忽略 | ❌ 忽略 |
 
-> 实时（上表最后两行）的挂载与增量能力因模式而异：**standard**（VAD-offline）需 `--enable-stream`，仅产整句 final、无逐字增量；**vLLM**（`--serve-mode vllm`，原生流式）流式恒开、实时随兼容开关自动挂载（**无需 `--enable-stream`**），并产逐字增量——DashScope 中间 `result-generated`（`sentence_end:false`）天然累计、干净直发；OpenAI 自动断句下的 `…delta` 为 **best-effort**（partial 累计且可修订，仅纯追加时取新增后缀作 delta、修订帧跳过，权威全文仍以 `…completed` 为准）。
+> standard 和 remote 需开启 `--enable-stream`。vLLM 默认提供实时服务。整句后端 `vad-offline` 只输出最终文本，`vllm-native` 和配置了 `--remote-stream-url` 的 `remote-qwen-streaming` 支持增量。通过 `GET /v2/capabilities` 查看 `compat.realtime_protocols` 和 `compat.realtime_partial`。
 
 ## 实时转写生命周期事件（OpenAI Realtime）
 
@@ -95,7 +95,7 @@ conversation.item.input_audio_transcription.completed    # item_id=item_0
 - `turn_detection: null` 开启手动模式。后端仍按语音边界和长度上限分段解码，直到客户端提交才合成一条消息。此模式不发语音起止或 `delta` 事件。
 - 默认模式为 `server_vad`，手动截断已开始的语音时先发 `speech_stopped`。检测阈值和静音时长由后端决定，回显的附加 VAD 参数不会覆盖后端设置。有未提交音频时更新配置会返回 `invalid_config`，保留音频和原配置。
 - 提交的音频没有可识别语音时，`completed.transcript` 为空字符串。已提交的转写失败则返回该条消息的 `conversation.item.input_audio_transcription.failed` 并关闭连接。请在收到终态后再断开。
-- vLLM 使用能量阈值判断语音。持续较响的环境噪声可能触发语音事件和临时增量，最终文本以 `completed` 为准。
+- vLLM 和远端增量先检查能量，再分别由 Silero 和 FSMN 确认人声。确认前不发送语音开始事件或增量，远端网关也不创建上游会话。OpenAI 和 Qwen 手动提交未检测到人声的音频仍会收到空文本回执。
 - OpenAI 和 Qwen 实时转写按需启用后端 VAD 事件。原生 `/v2/asr/stream` 不接受客户端开启此内部选项。
 
 ## 与原生 v2 的取舍
@@ -103,3 +103,33 @@ conversation.item.input_audio_transcription.completed    # item_id=item_0
 - 需要**对接已有 OpenAI/DashScope 生态**（SDK、现成客户端）→ 用兼容接口。
 - 需要本服务**全部能力**（声纹库、任务列表/取消、统一实时信封、按请求覆盖参数）→ 用原生 [API v2](v2.md)。
 - 超长音频：OpenAI 同步端点受 `--openai-sync-timeout` 限制，超长建议走 DashScope 异步兼容或原生 v2 异步。
+
+## 字段和降级反馈
+
+| 接口 | 能收到的结果 | 主转写失败 |
+| --- | --- | --- |
+| OpenAI HTTP | `verbose_json` 配合 word 粒度时，顶层 `words[].word/start/end` 只含有效词，时间为秒。语种优先使用请求提示。无说话人标签。SSE 在解码完成后分段发送文本。 | HTTP 500，`internal_error` |
+| DashScope HTTP | 二跳结果的句子和词时间均为毫秒。`speaker_id` 是匿名整数，A 对应 0。 | 子任务失败，`InternalError` |
+| OpenAI Realtime WS | `completed` 为完整文本。自动断句且支持增量时，`delta` 仅发送追加后缀。无词时间和说话人标签。 | 已提交的消息返回 `conversation.item.input_audio_transcription.failed`，其他错误返回 `error` |
+| DashScope Qwen WS `/realtime` | 自动断句且支持增量时，以 `text` + `stash` 更新预览，最终以 `completed.transcript` 为准。无词时间和说话人标签。 | 已提交的消息返回 `conversation.item.input_audio_transcription.failed`，其他错误返回 `error` |
+| DashScope Paraformer WS `/inference` | 增量模式返回累计中间文本。仅当 `stream.word_timestamps` 可用时，最终句才可能带毫秒词时间。无说话人标签。 | `task-failed` |
+
+主转写缺段时，OpenAI 在发送正文或 SSE 前报错，DashScope 将对应文件标为失败，不提供下载地址。仅辅助功能降级时仍可取得正文。兼容响应保留正文标点，不透传声纹身份、原生 `warnings` 或非致命的 `params_ignored` 和 `auxiliary_failed`。选择接口前可查询[部署能力](v2/basics.md)。排查单次缺项时，使用相同选项查看原生结果。
+
+设置 `ASR_API_KEY`，准备 `speech.wav`，把示例 URL 换成服务可访问的同一音频。提交后[轮询 DashScope 任务](compat/dashscope.md#轮询)取得转写结果地址。
+
+```bash
+base=http://127.0.0.1:8765
+curl -fsS "$base/v2/capabilities"
+curl -fsS -H "Authorization: Bearer $ASR_API_KEY" \
+  -F file=@speech.wav -F language=en -F with_words=true -F diarize=true \
+  "$base/v2/asr/sync"
+curl -fsS -H "Authorization: Bearer $ASR_API_KEY" \
+  -F file=@speech.wav -F model=qwen3-asr-1.7b -F language=en \
+  -F response_format=verbose_json -F 'timestamp_granularities[]=word' \
+  "$base/compat/openai/v1/audio/transcriptions"
+curl -fsS -H "Authorization: Bearer $ASR_API_KEY" \
+  -H 'Content-Type: application/json' -H 'X-DashScope-Async: enable' \
+  -d '{"model":"paraformer-v2","input":{"file_urls":["https://example.com/speech.wav"]},"parameters":{"language_hints":["en"],"diarization_enabled":true}}' \
+  "$base/compat/dashscope/api/v1/services/audio/asr/transcription"
+```

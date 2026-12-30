@@ -1,38 +1,49 @@
-FROM ubuntu:22.04
+FROM python:3.12-slim AS cpu-runtime
 
-ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONUNBUFFERED=1
-
-# APT 镜像源（可选）：默认官方源（CI/境外可达）；本地构建可传 mirrors.hust.edu.cn 加速
 ARG APT_MIRROR=""
 RUN if [ -n "$APT_MIRROR" ]; then \
-        sed -i "s|http://archive.ubuntu.com/ubuntu|http://${APT_MIRROR}/ubuntu|g; s|http://security.ubuntu.com/ubuntu|http://${APT_MIRROR}/ubuntu|g" /etc/apt/sources.list; \
-    fi
-
-# 安装系统依赖：Python 3.12、ffmpeg
-RUN apt-get update && \
-    apt-get install -y software-properties-common && \
-    add-apt-repository -y ppa:deadsnakes/ppa && \
-    apt-get update && \
-    apt-get install -y \
-        python3.12 \
-        python3.12-venv \
-        python3.12-dev \
-        ffmpeg \
-        curl \
-    && curl -sS https://bootstrap.pypa.io/get-pip.py | python3.12 \
-    && ln -sf /usr/bin/python3.12 /usr/bin/python3 \
-    && ln -sf /usr/bin/python3.12 /usr/bin/python \
-    && apt-get clean && rm -rf /var/lib/apt/lists/*
+        sed -i "s|http://deb.debian.org/|https://$APT_MIRROR/|g" /etc/apt/sources.list.d/debian.sources; \
+    fi && \
+    apt-get update && apt-get install -y --no-install-recommends ffmpeg libgomp1 && \
+    rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
-# 安装项目依赖（CPU 版本，不含 CUDA）
-COPY asr-service/requirements-cpu.txt /app/requirements.txt
-RUN pip install --no-cache-dir --ignore-installed -r requirements.txt \
-        --extra-index-url https://download.pytorch.org/whl/cpu
+# 仅从 CPU 索引安装 torch 系列，避免解析到 PyPI 的 CUDA 依赖。其余依赖使用默认索引。
+COPY asr-service/requirements-api-cpu.txt /app/
+RUN --mount=type=cache,target=/root/.cache/pip \
+    grep -E '^(torch|torchaudio)==' requirements-api-cpu.txt > /tmp/torch-cpu.txt && \
+    python -m pip install --no-deps --index-url https://download.pytorch.org/whl/cpu -r /tmp/torch-cpu.txt && \
+    python -m pip install -r requirements-api-cpu.txt && \
+    python -m pip check && \
+    python -c "import torch, httpx, openvino, torchaudio, sklearn; from qwen_asr import Qwen3ForcedAligner; from torchlibrosa.stft import Spectrogram, LogmelFilterBank; assert torch.version.cuda is None"
 
-# 镜像版本号（CI 按 git tag 注入，本地构建默认 dev）；置于依赖安装后，避免版本变更使 pip 层缓存失效
+RUN mkdir -p /app/models /app/logs /app/data
+EXPOSE 8765
+ENTRYPOINT ["python", "-m", "app.main", "--host", "0.0.0.0", "--device", "cpu"]
+
+# --target api 只复制服务端，任何镜像层都不包含网页或文档。
+FROM cpu-runtime AS api
+ARG APP_VERSION=dev
+ENV APP_VERSION=$APP_VERSION
+COPY asr-service/config.example.yaml asr-service/config.remote.example.yaml asr-service/mel_filters.npy ./
+COPY asr-service/app/*.py ./app/
+COPY asr-service/app/api/ ./app/api/
+COPY asr-service/app/data/ ./app/data/
+COPY asr-service/app/engines/ ./app/engines/
+COPY asr-service/app/pipeline/ ./app/pipeline/
+COPY asr-service/app/runtime/ ./app/runtime/
+COPY asr-service/app/utils/ ./app/utils/
+RUN test ! -e app/web && python -c "from importlib.util import find_spec; assert find_spec('markdown') is None"
+CMD ["--no-web"]
+
+# 默认构建保留一体部署，独立安装文档中心所需的依赖。
+FROM cpu-runtime AS bundled
+COPY asr-service/requirements-cpu.txt /app/
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m pip install -r requirements-cpu.txt && python -m pip check
+
 ARG APP_VERSION=dev
 ENV APP_VERSION=$APP_VERSION
 
@@ -42,10 +53,4 @@ COPY asr-service/ /app
 # 复制文档（/web-ui/docs 文档中心；/app 的父目录即 /，与源码仓库布局一致）
 COPY docs/ /docs/
 COPY README.md README_zh.md /
-
-# 创建模型 / 日志 / 数据（SQLite 库）挂载目录
-RUN mkdir -p /app/models /app/logs /app/data
-
-EXPOSE 8765
-
-ENTRYPOINT ["python", "-m", "app.main", "--host", "0.0.0.0", "--device", "cpu"]
+COPY skills/qwen3-asr-service/SKILL.md /skills/qwen3-asr-service/

@@ -1,0 +1,52 @@
+{
+  "task": "transcribe",
+  "language": "en",
+  "duration": 2.75,
+  "text": "The blue train leaves at noon.",
+  "segments": [
+    {
+      "id": 0,
+      "seek": 0,
+      "start": 1.23,
+      "end": 2.75,
+      "text": "The blue train leaves at noon.",
+      "tokens": [],
+      "temperature": 0.0,
+      "avg_logprob": 0.0,
+      "compression_ratio": 0.0,
+      "no_speech_prob": 0.0
+    }
+  ],
+  "words": [
+    {
+      "word": "The",
+      "start": 1.23,
+      "end": 1.31
+    },
+    {
+      "word": "blue",
+      "start": 1.31,
+      "end": 1.47
+    },
+    {
+      "word": "train",
+      "start": 1.55,
+      "end": 1.87
+    },
+    {
+      "word": "leaves",
+      "start": 1.95,
+      "end": 2.27
+    },
+    {
+      "word": "at",
+      "start": 2.27,
+      "end": 2.43
+    },
+    {
+      "word": "noon",
+      "start": 2.43,
+      "end": 2.75
+    }
+  ]
+}

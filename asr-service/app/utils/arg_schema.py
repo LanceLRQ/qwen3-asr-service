@@ -43,12 +43,34 @@ class ArgSpec:
 ARG_SPECS = (
     ArgSpec(
         key="serve_mode", flags=("--serve-mode",), default="standard",
-        choices=("standard", "vllm"), group="服务",
+        choices=("standard", "vllm", "remote"), group="服务",
         help="服务运行模式：standard=transformers/OpenVINO 离线+实时(路线B)；"
-             "vllm=vLLM 原生流式(Phase 3) (default: standard)",
+             "remote=远端转写（离线、整句或增量实时）；vllm=vLLM 原生流式(Phase 3) (default: standard)",
         help_en="Service run mode: standard=transformers/OpenVINO offline+realtime "
-                "(route B); vllm=vLLM native streaming (Phase 3) (default: standard)",
+                "(route B); remote=remote offline and whole-utterance or incremental realtime; vllm=vLLM native streaming (Phase 3) (default: standard)",
     ),
+    ArgSpec("remote_base_url", ("--remote-base-url",), group="远端 ASR",
+            help="上游 API 基址（含 /v1）", help_en="Upstream API base URL including /v1"),
+    ArgSpec("remote_stream_url", ("--remote-stream-url",), group="远端 ASR",
+            help="remote 实时增量后端 qwen-asr-demo-streaming 的 HTTP origin（如 http://host:8000，固定单会话）",
+            help_en="HTTP origin of qwen-asr-demo-streaming for incremental remote realtime "
+                    "(e.g. http://host:8000, one session)"),
+    ArgSpec("remote_model", ("--remote-model",), default=cfg.REMOTE_MODEL, group="远端 ASR",
+            help="上游模型别名", help_en="Upstream model ID"),
+    ArgSpec("remote_api_key", ("--remote-api-key",), group="远端 ASR",
+            help="上游 Bearer 密钥", help_en="Upstream bearer token"),
+    ArgSpec("remote_enable_align", ("--remote-enable-align",), type=bool, default=False,
+            group="远端 ASR", help="远端转写后用本地模型对齐",
+            help_en="Align remote transcripts with the local forced aligner",
+            negative_flags=("--no-remote-align",), negative_help="关闭远端转写对齐",
+            negative_help_en="Disable local alignment of remote transcripts"),
+    ArgSpec("remote_word_timestamps", ("--remote-word-timestamps",), type=bool, default=False,
+            group="远端 ASR", help="上游支持 verbose_json 时请求离线词时间",
+            help_en="Request word timestamps from a verbose_json capable upstream",
+            negative_flags=("--no-remote-word-timestamps",), negative_help="不向上游请求词时间",
+            negative_help_en="Do not request word timestamps from the upstream"),
+    ArgSpec("remote_timeout", ("--remote-timeout",), default=cfg.REMOTE_TIMEOUT, type=float,
+            group="远端 ASR", help="上游 HTTP 超时（秒）", help_en="HTTP timeout in seconds"),
     ArgSpec(
         key="device", flags=("--device",), default="auto",
         choices=("auto", "cuda", "cpu"), group="模型",
@@ -127,19 +149,24 @@ ARG_SPECS = (
         help_en=f"Max task queue length (default: {cfg.MAX_QUEUE_SIZE})",
     ),
     ArgSpec(
+        key="sync_timeout", flags=("--sync-timeout",), default=cfg.SYNC_TIMEOUT, type=int,
+        group="离线任务", help="原生同步转写等待上限（正整数秒，默认 300）",
+        help_en="Native synchronous transcription timeout (positive seconds, default: 300)",
+    ),
+    ArgSpec(
         key="enable_stream", flags=("--enable-stream",), default=False, type=bool,
         group="实时转写",
-        help="挂载实时转写端点 WS /v2/asr/stream（路线B，standard 模式）",
+        help="挂载实时转写端点 WS /v2/asr/stream（standard 和 remote 模式）",
         help_en="Mount realtime transcription endpoint WS /v2/asr/stream "
-                "(route B, standard mode)",
+                "(standard and remote modes)",
         negative_flags=("--no-stream",), negative_help="不挂载实时转写端点（覆盖配置文件）",
         negative_help_en="Do not mount the realtime endpoint (overrides config file)",
     ),
     ArgSpec(
         key="max_stream_sessions", flags=("--max-stream-sessions",), default=None, type=int,
         group="实时转写",
-        help=f"实时最大并发会话数 (default: {cfg.MAX_STREAM_SESSIONS})",
-        help_en=f"Max concurrent realtime sessions (default: {cfg.MAX_STREAM_SESSIONS})",
+        help=f"实时最大并发会话数（远端增量 demo 固定为 1）(default: {cfg.MAX_STREAM_SESSIONS})",
+        help_en=f"Max concurrent realtime sessions (remote streaming demo: 1) (default: {cfg.MAX_STREAM_SESSIONS})",
     ),
     ArgSpec(
         key="stream_asr_concurrency", flags=("--stream-asr-concurrency",), default=None, type=int,

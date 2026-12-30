@@ -1,0 +1,131 @@
+{
+  "old": "lancelrq/qwen3-asr-service:2.4.2-cpu",
+  "old_manifest": "sha256:13362d96de67e9c756c1307c7b6fd7d57d704d0091e4b86873a077eb91a3afea",
+  "old_version": "2.4.2",
+  "old_client": "v2.4.2:asr-service/scripts/e2e/compat_e2e.py",
+  "candidate": "bf589ad4dda9e7a10c8a0dc47aa18a10be4675fa",
+  "cases": [
+    {
+      "stage": "original",
+      "backend": "openvino",
+      "history_before": 1,
+      "original_equal": true,
+      "speaker_equal": true,
+      "matched": true,
+      "new_task_submitted": true
+    },
+    {
+      "stage": "local",
+      "backend": "openvino",
+      "history_before": 1,
+      "original_equal": true,
+      "speaker_equal": true,
+      "matched": true,
+      "new_task_submitted": false
+    },
+    {
+      "stage": "upgrade",
+      "backend": "remote",
+      "history_before": 1,
+      "original_equal": true,
+      "speaker_equal": true,
+      "matched": true,
+      "new_task_submitted": true
+    },
+    {
+      "stage": "restart",
+      "backend": "remote",
+      "history_before": 2,
+      "original_equal": true,
+      "speaker_equal": true,
+      "matched": true,
+      "new_task_submitted": false
+    },
+    {
+      "stage": "rollback",
+      "backend": "openvino",
+      "history_before": 1,
+      "original_equal": true,
+      "speaker_equal": true,
+      "matched": true,
+      "new_task_submitted": true
+    }
+  ],
+  "original_sha256": {
+    "config.yaml": "01f3a73114d57dea2dd4bc6acb33838a9a1941a30ccdc8aaa97780292e1bc931",
+    "data/speakers.db": "8b0e040445867fa6321a5fda868bd4e143273c6279dcfc24cc5ec4fb4706c7aa",
+    "data/tasks.db": "121c3ab8b16c22b083c754f54cfd3cc357d8b20e39c6a38b63ce75183ed3054b"
+  },
+  "rollback_hashes_equal": true,
+  "openvino_weights_sha256": {
+    "audio_encoder_model.bin": "d892464d9b6986719dd6e5c3962b880a2708d874c2c9bdead8958581be2dacb9",
+    "decoder_model.bin": "cc4363c401f5faf41e2bfcb4aea80c72144b8ea66d13ca5ca62cf49421a25778",
+    "thinker_embeddings_model.bin": "a7818fcbd77240fb8705bc47c2a15da98498056cdd419742b7685719b5dc2a44"
+  },
+  "original_voice_sample": "S1 short.wav x3 (flite slt)",
+  "queries": [
+    "/v1/asr/{task_id}",
+    "/v1/tasks/{task_id}",
+    "/v2/tasks/{task_id}",
+    "/v2/tasks?history=true",
+    "/v2/speakers",
+    "/v2/speakers/{speaker_id}",
+    "/v2/speakers/identify"
+  ],
+  "sdk_versions": {
+    "openai": "2.41.0",
+    "dashscope": "1.25.21",
+    "httpx": "0.28.1",
+    "websockets": "16.0"
+  },
+  "passed_checks": [
+    "openai-models",
+    "openai-transcribe-json",
+    "openai-transcribe-verbose",
+    "openai-transcribe-srt",
+    "openai-translate-501",
+    "openai-stream-sse",
+    "dashscope-offline",
+    "openai-realtime",
+    "dashscope-realtime"
+  ],
+  "failed": 0,
+  "skipped": 0,
+  "query_redaction": {
+    "accepted": 2,
+    "rejected": 1,
+    "query_values_in_logs": 0
+  },
+  "gateway_audit": {
+    "image": "asr-s7:bf589ad4dd-cpu",
+    "digest": "sha256:e290b870287f546bfbb56120c19a5659c4316cd8139afabfb3a7a67b271c228d",
+    "platform": "linux/amd64",
+    "version": "dev-bf589ad4dd",
+    "device": "cpu",
+    "gpu_requested": false,
+    "backend": "remote",
+    "models": [
+      "align",
+      "speaker",
+      "vad"
+    ],
+    "started_at": "2026-12-26T06:04:33.586102667Z",
+    "align": true,
+    "speaker": true,
+    "cached_files": 0,
+    "startup": [
+      "2026-12-26 06:04:25,420 [INFO] app.runtime.assembly: 运行配置: device=cpu, model_size=None, align=False, punc=False",
+      "2026-12-26 06:04:25,420 [INFO] app.utils.model_manager: 模型已存在: /app/models/vad/fsmn",
+      "2026-12-26 06:04:25,445 [INFO] app.engines.vad_engine: VAD 模型已加载 (PyTorch): /app/models/vad/fsmn speech_noise_thres=0.6",
+      "2026-12-26 06:04:27,053 [INFO] app.utils.model_manager: 模型已存在: /app/models/align/0.6b",
+      "2026-12-26 06:04:28,415 [INFO] app.utils.model_manager: 模型已存在: /app/models/speaker/campplus",
+      "2026-12-26 06:04:28,726 [INFO] app.engines.speaker_embedding_engine: 说话人 embedding 模型已加载 (PyTorch/CPU): /app/models/speaker/campplus",
+      "2026-12-26 06:04:38,686 [INFO] app.runtime.assembly: 运行配置: device=cpu, model_size=None, align=False, punc=False",
+      "2026-12-26 06:04:38,686 [INFO] app.utils.model_manager: 模型已存在: /app/models/vad/fsmn",
+      "2026-12-26 06:04:38,707 [INFO] app.engines.vad_engine: VAD 模型已加载 (PyTorch): /app/models/vad/fsmn speech_noise_thres=0.6",
+      "2026-12-26 06:04:40,312 [INFO] app.utils.model_manager: 模型已存在: /app/models/align/0.6b",
+      "2026-12-26 06:04:41,592 [INFO] app.utils.model_manager: 模型已存在: /app/models/speaker/campplus",
+      "2026-12-26 06:04:41,749 [INFO] app.engines.speaker_embedding_engine: 说话人 embedding 模型已加载 (PyTorch/CPU): /app/models/speaker/campplus"
+    ]
+  }
+}

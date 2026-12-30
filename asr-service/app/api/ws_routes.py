@@ -13,6 +13,8 @@ from uuid import uuid4
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 import app.config as cfg
+from app.engines.asr_result import TranscriptionError
+from app.pipeline.sentence_segmenter import has_recognized_punctuation, has_sentence_punctuation
 from app.api.ws_schemas import SessionCreated, SessionClosed, ErrorMsg, EnrollMsg, EnrollAck
 
 logger = logging.getLogger(__name__)
@@ -39,6 +41,35 @@ async def verify_ws_token(ws: WebSocket) -> bool:
         if auth and auth.lower().startswith("bearer "):
             token = auth[7:]
     return token is not None and hmac.compare_digest(token, cfg.API_KEY)
+
+
+async def receive_while_consuming(ws, consumer, deadline):
+    """消费结束或失败时唤醒接收循环，即使客户端正等待服务端回包。"""
+    receive = asyncio.create_task(ws.receive())
+    try:
+        done, _ = await asyncio.wait(
+            (receive, consumer), timeout=deadline - asyncio.get_running_loop().time(),
+            return_when=asyncio.FIRST_COMPLETED)
+        if consumer in done:
+            consumer.result()
+            return None
+        if not done:
+            raise asyncio.TimeoutError
+        return receive.result()
+    finally:
+        if not receive.done():
+            receive.cancel()
+            await asyncio.gather(receive, return_exceptions=True)
+
+
+async def release_stream_session(backend, session):
+    """关闭远端推理会话后归还准入名额，本地后端只需同步释放。"""
+    try:
+        close = getattr(session, "aclose", None)
+        if close is not None:
+            await close()
+    finally:
+        backend.release(session)
 
 
 @ws_router_stream.websocket("/stream")
@@ -88,7 +119,10 @@ async def stream(ws: WebSocket):
         try:
             # VAD 边界是 OpenAI 兼容层内部事件，原生客户端不能开启。
             start_msg.pop("emit_vad_events", None)
-            warnings = session.configure(start_msg)
+            for key in ("identify_speakers", "return_speaker_id"):
+                if not isinstance(start_msg.get(key, False), bool):
+                    raise ValueError(f"{key} 必须为布尔值")
+            warnings = session.configure(start_msg) or []
         except ValueError as e:
             # 配置校验失败属客户端错误，消息为服务端自产文案，可直接回传
             await ws.send_json(ErrorMsg(
@@ -98,7 +132,7 @@ async def stream(ws: WebSocket):
         if warnings:
             await ws.send_json(ErrorMsg(
                 code="params_ignored",
-                message="以下参数因对应功能未启用被忽略: " + ", ".join(warnings),
+                message="以下参数无法生效: " + ", ".join(warnings),
                 fatal=False).model_dump())
 
         # ── 收发解耦：接收循环只入队，独立任务消费（VAD/ASR/发送）──
@@ -106,14 +140,33 @@ async def stream(ws: WebSocket):
         # 避免 websockets 接收队列满 → 读帧暂停 → keepalive 误判超时杀连接。
         frame_q: asyncio.Queue = asyncio.Queue()
 
+        async def _send_event(event):
+            nonlocal sent_msgs
+            failed = event.pop("warnings", [])
+            if (event["type"] == "final" and event["text"].strip()
+                    and "with_punc" not in warnings):
+                # 远端可能只能从本次返回判断是否自带标点。增量后端也以 final 为准。
+                if start_msg.get("with_punc") is True and not has_sentence_punctuation(event["text"]):
+                    failed.append("with_punc")
+                elif start_msg.get("with_punc") is False and has_recognized_punctuation(event["text"]):
+                    await ws.send_json(ErrorMsg(code="params_ignored", seg_id=event["seg_id"],
+                                                message="原生标点无法关闭: with_punc").model_dump())
+                    sent_msgs += 1
+            if failed:
+                await ws.send_json(ErrorMsg(
+                    code="auxiliary_failed", seg_id=event["seg_id"],
+                    message="辅助处理未完成: " + ", ".join(dict.fromkeys(failed))).model_dump())
+                sent_msgs += 1
+            await ws.send_json(event)
+            sent_msgs += 1
+
         async def _consume():
             nonlocal backlog_bytes, sent_msgs
             while True:
                 item = await frame_q.get()
                 if item is None:                    # stop 哨兵：冲刷末句后结束
                     async for r in session.flush():
-                        await ws.send_json(r)
-                        sent_msgs += 1
+                        await _send_event(r)
                     return
                 if isinstance(item, tuple):
                     # 控制消息走消费协程（与 final 同一发送方，避免并发写 WS）
@@ -136,9 +189,8 @@ async def stream(ws: WebSocket):
                     continue
                 try:
                     async for r in session.feed_audio(item):
-                        await ws.send_json(r)
-                        sent_msgs += 1
-                except WebSocketDisconnect:
+                        await _send_event(r)
+                except (WebSocketDisconnect, TranscriptionError):
                     raise                           # 连接已断，交由主循环统一收尾
                 except Exception as e:
                     logger.warning(f"音频处理失败: {e}", exc_info=True)
@@ -153,10 +205,9 @@ async def stream(ws: WebSocket):
         consume_task = asyncio.create_task(_consume())
 
         while True:
-            if consume_task.done():
-                consume_task.result()               # 消费侧异常上抛；正常结束则连接已不可用
+            m = await receive_while_consuming(ws, consume_task, deadline)
+            if m is None:
                 break
-            m = await asyncio.wait_for(ws.receive(), timeout=deadline - loop.time())
             if m["type"] == "websocket.disconnect":
                 logger.info(f"[stream] 客户端断开 sid={sid[:8]} "
                             f"累计收字节={recv_bytes} 累计发消息={sent_msgs}")
@@ -192,7 +243,7 @@ async def stream(ws: WebSocket):
                 if typ == "stop":
                     logger.info(f"[stream] 收到 stop sid={sid[:8]} 累计收字节={recv_bytes}")
                     frame_q.put_nowait(None)
-                    await consume_task              # 消费完积压并冲刷末句
+                    await asyncio.wait_for(consume_task, timeout=deadline - loop.time())
                     break
                 if typ == "enroll":
                     # 接收侧按 schema 校验（类型/限长），失败入队回执；保持单一发送方
@@ -226,8 +277,9 @@ async def stream(ws: WebSocket):
                 await consume_task
             except (asyncio.CancelledError, Exception):
                 pass
+        await release_stream_session(_backend, session)
         try:
             await ws.send_json(SessionClosed(reason="end").model_dump())
+            await ws.close(code=1000)
         except Exception:
             pass
-        _backend.release(session)

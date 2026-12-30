@@ -4,8 +4,8 @@
 mode 正确、不误挂离线接口。standard 分支需加载真实模型，留待 T10 集成测试。
 隔离 setup_logger / cfg 全局副作用。
 """
+from app.engines.asr_result import BackendCapabilities
 import logging
-import threading
 import types
 from unittest.mock import MagicMock
 
@@ -41,7 +41,7 @@ def isolated_create_app(tmp_path, monkeypatch):
             "SPEAKER_MIN_SEG_MS", "SPEAKER_MAX_WINDOWS",
             "ENABLE_SPEAKER_DB", "SPEAKER_DB_PATH", "SPEAKER_ID_THRESHOLD", "SPEAKER_ID_MARGIN",
             "SPEAKER_ENROLL_MIN_SEC", "SPEAKER_AUTO_ENROLL", "SPEAKER_AUTO_ENROLL_MIN_SEC",
-            "SPEAKER_STORE_AUDIO")
+            "SPEAKER_STORE_AUDIO", "STREAM_SPEAKER_AUTO_ENROLL")
     snapshot = {k: getattr(cfg, k) for k in keys}
 
     yield
@@ -59,12 +59,12 @@ def isolated_create_app(tmp_path, monkeypatch):
 
 def _mock_vllm_engine(monkeypatch):
     """mock vllm 引擎/设备/离线任务层，避免真实 GPU / vLLM 加载 / worker 线程。"""
-    import app.main as main
-    monkeypatch.setattr(main, "detect_device",
+    monkeypatch.setattr("app.runtime.assembly.detect_device",
                         lambda: {"type": "cuda", "vram_gb": 24.0, "name": "FakeGPU"})
-    monkeypatch.setattr(main, "resolve_device", lambda req, device_info=None: "cuda")
+    monkeypatch.setattr("app.runtime.assembly.resolve_device", lambda req, device_info=None: "cuda")
 
     class FakeVLLMEngine:
+        capabilities = BackendCapabilities(realtime_incremental=True, word_timestamps=True, punctuation=True)
         def __init__(self, *a, **k): pass
         def load(self): pass
         @property
@@ -72,13 +72,12 @@ def _mock_vllm_engine(monkeypatch):
 
     monkeypatch.setattr("app.engines.vllm_asr_engine.VLLMASREngine", FakeVLLMEngine)
 
-    # 离线任务层在 _assemble_vllm 内惰性导入（venv-vllm 顶层为 None）；patch 真实路径
-    # 拦截，避免真实 TaskManager worker 线程
+    # 首次访问 service.tasks 时才导入任务层，测试中避免启动真实线程。
     class FakeTM:
         def __init__(self, *a, **k): pass
         def set_processor(self, fn): pass
         def start(self): pass
-        def shutdown(self): pass
+        def shutdown(self, *, timeout=5): pass
         def list_tasks(self, status=None): return []
         def get_task(self, task_id): return None
 
@@ -96,6 +95,7 @@ def test_vllm_mode_mounts_stream_and_common(isolated_create_app, monkeypatch):
     health = client.get("/v1/health").json()
     assert health["mode"] == "vllm"
     assert health["capabilities"]["offline_api"] is True       # Phase 1：离线已接入
+    assert health["capabilities"]["word_timestamps"] is True
     assert health["align_enabled"] is True                     # 对齐器（词级时间戳）
     assert health["punc_enabled"] is True                      # 模型原生标点
     stream = health["capabilities"]["stream"]
@@ -103,11 +103,23 @@ def test_vllm_mode_mounts_stream_and_common(isolated_create_app, monkeypatch):
     assert stream["enabled"] is True
     assert stream["partial_results"] is True
     assert stream["word_timestamps"] is False
+    features = health["capabilities"]["features"]
+    assert features["vad"] == {"native": False, "auxiliary": "silero", "can_disable": False}
+    assert stream["features"]["vad"] == {"native": False, "auxiliary": "silero+energy", "can_disable": False}
+    assert features["punctuation"] == {"native": True, "auxiliary": None, "can_disable": False}
+    assert features["word_timestamps"]["native"]
+    assert not features["partial_results"]["native"]
+    assert stream["features"]["partial_results"]["native"]
     assert stream["path"] == "/v2/asr/stream"
 
     # capabilities 在 v1/v2 都可用
     assert client.get("/v1/capabilities").json()["mode"] == "vllm"
-    assert client.get("/v2/capabilities").json()["mode"] == "vllm"
+    caps = client.get("/v2/capabilities").json()
+    assert caps["mode"] == "vllm"
+    assert caps["task_history"] == {"paged": True, "intent": True, "policy": True}
+    assert "task_history" not in health["capabilities"]
+    assert client.get("/v2/health").json()["capabilities"] == caps
+    assert client.get("/v2/policy").json()["stream_speaker_auto_enroll"] is None
 
     # vllm 模式现挂离线接口（与 standard 同一套契约）：/tasks 可达（非 404）
     assert client.get("/v1/tasks").status_code == 200
@@ -119,31 +131,67 @@ def test_vllm_mode_mounts_stream_and_common(isolated_create_app, monkeypatch):
         assert created["type"] == "session.created"
         assert created["mode"] == "vllm"
         assert created["backend"] == "vllm-native"
+        assert created["capabilities"]["features"] == stream["features"]
         assert created["capabilities"]["partial_results"] is True
 
 
 def test_vllm_mode_requires_cuda(isolated_create_app, monkeypatch):
     """vllm 模式非 CUDA 设备明确退出（不静默降级到 CPU）。"""
     import app.main as main
-    monkeypatch.setattr(main, "detect_device", lambda: {"type": "cpu", "vram_gb": None, "name": "cpu"})
-    monkeypatch.setattr(main, "resolve_device", lambda req, device_info=None: "cpu")
+    monkeypatch.setattr("app.runtime.assembly.detect_device", lambda: {"type": "cpu", "vram_gb": None, "name": "cpu"})
+    monkeypatch.setattr("app.runtime.assembly.resolve_device", lambda req, device_info=None: "cpu")
     with pytest.raises(SystemExit):
         main.create_app(_args(serve_mode="vllm", device="cpu"))
 
 
+@pytest.mark.parametrize("seconds", [0.5, 5, "0.5", "1.0", "5"])
+def test_start_preserves_session_overrides(isolated_create_app, monkeypatch, seconds):
+    import app.main as main
+    from app.api.ws_schemas import StartMsg
+
+    msg = {"type": "start", "chunk_size_sec": seconds, "scene_preset": "music"}
+    assert StartMsg(**msg).model_dump(exclude_unset=True) == {**msg, "chunk_size_sec": float(seconds)}
+    _mock_vllm_engine(monkeypatch)
+    with TestClient(main.create_app(_args(serve_mode="vllm", device="auto"))) as client:
+        stream = client.get("/v2/capabilities").json()["stream"]
+        assert stream["chunk_size_tunable"] and not stream["scene_preset_tunable"]
+        with client.websocket_connect("/v2/asr/stream") as ws:
+            caps = ws.receive_json()["capabilities"]
+            assert caps["chunk_size_tunable"] and not caps["scene_preset_tunable"]
+            ws.send_json(msg)
+            ws.send_json({"type": "stop"})
+            warning = ws.receive_json()
+            assert warning["code"] == "params_ignored" and not warning["fatal"]
+            assert "scene_preset" in warning["message"] and "chunk_size_sec" not in warning["message"]
+            assert ws.receive_json()["type"] == "session.closed"
+
+
+@pytest.mark.parametrize("seconds", [0.49, 5.01, True, "bad", "0.49", "5.01", "nan"])
+def test_invalid_chunk_size_rejected_by_schema_and_vllm(isolated_create_app, monkeypatch, seconds):
+    import app.main as main
+    from app.api.ws_schemas import StartMsg
+
+    with pytest.raises(ValueError, match="chunk_size_sec"):
+        StartMsg(chunk_size_sec=seconds)
+    _mock_vllm_engine(monkeypatch)
+    with TestClient(main.create_app(_args(serve_mode="vllm", device="auto"))) as client:
+        with client.websocket_connect("/v2/asr/stream") as ws:
+            ws.receive_json()
+            ws.send_json({"type": "start", "chunk_size_sec": seconds})
+            ws.send_json({"type": "stop"})
+            error = ws.receive_json()
+            assert error["code"] == "invalid_config" and error["fatal"]
+            assert "chunk_size_sec" in error["message"]
+
+
 def test_vllm_mode_web_mounts_demo(isolated_create_app, monkeypatch):
-    """vllm + --web：挂载 Web UI，实时演示页（内置 partial 渲染）可达。"""
-    import app.config as cfg
+    """vllm + --web：根路径跳转且实时页可达。"""
     import app.main as main
     _mock_vllm_engine(monkeypatch)
-    saved_web = cfg.ENABLE_WEB
-    try:
-        app = main.create_app(_args(serve_mode="vllm", device="auto", web=True))
-        client = TestClient(app)
+    app = main.create_app(_args(serve_mode="vllm", device="auto", web=True))
+    with TestClient(app) as client:
+        assert client.get("/", follow_redirects=False).headers["location"] == "/web-ui"
         assert client.get("/web-ui/stream").status_code == 200
-        assert cfg.ENABLE_WEB is True
-    finally:
-        cfg.ENABLE_WEB = saved_web
 
 
 # ─── T09: 实时配置与启动参数 ───
@@ -155,17 +203,17 @@ def test_standard_mode_with_stream_mounts_ws(isolated_create_app, monkeypatch):
     """
     import app.main as main
 
-    monkeypatch.setattr(main, "check_ffmpeg", lambda: None)
-    monkeypatch.setattr(main, "detect_device",
+    monkeypatch.setattr("app.pipeline.audio_preprocessor.check_ffmpeg", lambda: None)
+    monkeypatch.setattr("app.runtime.assembly.detect_device",
                         lambda: {"type": "cuda", "vram_gb": 24.0, "name": "FakeGPU"})
-    monkeypatch.setattr(main, "resolve_device", lambda req, device_info=None: "cuda")
+    monkeypatch.setattr("app.runtime.assembly.resolve_device", lambda req, device_info=None: "cuda")
 
     class FakeVAD:
         BACKEND = "pytorch"
-        def __init__(self, *a, **k):
-            self._model = MagicMock()
-            self._infer_lock = threading.Lock()    # 对齐 VADEngine 接口（流式共用推理锁）
+        source = "fsmn"
         def load(self): pass
+        def create_session(self, **kwargs):
+            return MagicMock(flush=MagicMock(return_value=[]))
 
     class FakeASR:
         init_kwargs = None
@@ -176,6 +224,7 @@ def test_standard_mode_with_stream_mounts_ws(isolated_create_app, monkeypatch):
         def load(self): pass
         @property
         def align_enabled(self): return True
+        capabilities = BackendCapabilities(word_timestamps=True)
 
     class FakePunc:
         BACKEND = "pytorch"
@@ -186,12 +235,12 @@ def test_standard_mode_with_stream_mounts_ws(isolated_create_app, monkeypatch):
         def __init__(self, *a, **k): pass
         def set_processor(self, fn): pass
         def start(self): pass
-        def shutdown(self): pass
+        def shutdown(self, *, timeout=5): pass
 
-    monkeypatch.setattr(main, "VADEngine", FakeVAD)
-    monkeypatch.setattr(main, "QwenASREngine", FakeASR)
-    monkeypatch.setattr(main, "PuncEngine", FakePunc)
-    monkeypatch.setattr(main, "TaskManager", FakeTM)
+    monkeypatch.setattr("app.engines.vad_engine.VADEngine", FakeVAD)
+    monkeypatch.setattr("app.engines.qwen_asr_engine.QwenASREngine", FakeASR)
+    monkeypatch.setattr("app.engines.punc_engine.PuncEngine", FakePunc)
+    monkeypatch.setattr("app.runtime.task_manager.TaskManager", FakeTM)
 
     app = main.create_app(_args(
         serve_mode="standard", device="auto", enable_stream=True, asr_batch_size=7))
@@ -201,6 +250,7 @@ def test_standard_mode_with_stream_mounts_ws(isolated_create_app, monkeypatch):
 
     # capabilities 反映实时已启用
     caps = client.get("/v1/capabilities").json()
+    assert caps["word_timestamps"] is True
     assert caps["mode"] == "standard"
     assert caps["offline_api"] is True
     assert caps["stream"]["enabled"] is True
@@ -216,7 +266,16 @@ def test_standard_mode_with_stream_mounts_ws(isolated_create_app, monkeypatch):
         created = ws.receive_json()
         assert created["type"] == "session.created"
         assert created["backend"] == "vad-offline"
+        assert created["capabilities"]["features"] == caps["stream"]["features"]
         assert created["mode"] == "standard"
+        for source in (caps["stream"], created["capabilities"]):
+            assert not source["chunk_size_tunable"] and not source["scene_preset_tunable"]
+        ws.send_json({"type": "start", "chunk_size_sec": 1, "scene_preset": "balanced"})
+        ws.send_json({"type": "stop"})
+        warning = ws.receive_json()
+        assert warning["code"] == "params_ignored" and not warning["fatal"]
+        assert "chunk_size_sec" in warning["message"] and "scene_preset" in warning["message"]
+        assert ws.receive_json()["type"] == "session.closed"
 
 
 def test_config_stream_defaults():
@@ -390,35 +449,35 @@ def test_log_effective_config_backfills_runtime_defaults(caplog):
 
 def _mock_standard_engines(monkeypatch):
     """standard 分支的重引擎全套 mock（体例同 test_standard_mode_with_stream_mounts_ws）。"""
-    import app.main as main
 
-    monkeypatch.setattr(main, "check_ffmpeg", lambda: None)
-    monkeypatch.setattr(main, "detect_device",
+    monkeypatch.setattr("app.pipeline.audio_preprocessor.check_ffmpeg", lambda: None)
+    monkeypatch.setattr("app.runtime.assembly.detect_device",
                         lambda: {"type": "cuda", "vram_gb": 24.0, "name": "FakeGPU"})
-    monkeypatch.setattr(main, "resolve_device", lambda req, device_info=None: "cuda")
+    monkeypatch.setattr("app.runtime.assembly.resolve_device", lambda req, device_info=None: "cuda")
 
     class FakeVAD:
         BACKEND = "pytorch"
-        def __init__(self, *a, **k):
-            self._model = MagicMock()
-            self._infer_lock = threading.Lock()
+        source = "fsmn"
         def load(self): pass
+        def create_session(self, **kwargs):
+            return MagicMock(flush=MagicMock(return_value=[]))
 
     class FakeASR:
         def __init__(self, *a, **k): self._model = MagicMock()
         def load(self): pass
         @property
         def align_enabled(self): return False
+        capabilities = BackendCapabilities()
 
     class FakeTM:
         def __init__(self, *a, **k): pass
         def set_processor(self, fn): pass
         def start(self): pass
-        def shutdown(self): pass
+        def shutdown(self, *, timeout=5): pass
 
-    monkeypatch.setattr(main, "VADEngine", FakeVAD)
-    monkeypatch.setattr(main, "QwenASREngine", FakeASR)
-    monkeypatch.setattr(main, "TaskManager", FakeTM)
+    monkeypatch.setattr("app.engines.vad_engine.VADEngine", FakeVAD)
+    monkeypatch.setattr("app.engines.qwen_asr_engine.QwenASREngine", FakeASR)
+    monkeypatch.setattr("app.runtime.task_manager.TaskManager", FakeTM)
 
 
 def test_standard_mode_speaker_enabled(isolated_create_app, monkeypatch):
@@ -568,8 +627,9 @@ def test_speaker_db_enabled_full_path(isolated_create_app, monkeypatch, tmp_path
     monkeypatch.setattr(
         "app.engines.speaker_embedding_engine.SpeakerEmbeddingEngine", _OkSpeaker)
 
-    app = main.create_app(_args(device="auto", enable_speaker=True, api_key="k",
-                                enable_speaker_db=True,
+    app = main.create_app(_args(device="auto", enable_speaker=True, api_key="k", enable_stream=True,
+                                enable_speaker_db=True, speaker_auto_enroll=False,
+                                stream_speaker_auto_enroll=True, speaker_store_audio=True,
                                 speaker_db_path=str(tmp_path / "spk.db")))
     client = TestClient(app)
     auth = {"Authorization": "Bearer k"}
@@ -577,6 +637,16 @@ def test_speaker_db_enabled_full_path(isolated_create_app, monkeypatch, tmp_path
     assert health["speaker_db_enabled"] is True
     caps = client.get("/v2/capabilities", headers=auth).json()
     assert caps["speaker_identification"] is True
+    assert caps["task_history"] == {"paged": True, "intent": True, "policy": True}
+    assert "task_history" not in client.get("/v1/capabilities").json()
+    assert client.get("/v2/policy").status_code == 401
+    policy = client.get("/v2/policy", headers=auth).json()
+    assert policy["speaker_auto_enroll"] is False
+    assert policy["stream_speaker_auto_enroll"] is True
+    assert policy["speaker_store_audio"] is True
+    for public in (health, caps):
+        assert all(key not in str(public) for key in policy)
+        assert str(tmp_path) not in str(public)
     body = client.get("/v2/speakers", headers=auth).json()
     assert body == {"total": 0, "speakers": []}          # 空库可列
 
@@ -695,7 +765,9 @@ def test_vllm_mode_compat_openai_mounted(isolated_create_app, monkeypatch):
     assert compat["openai"] is True
     assert compat["dashscope"] is False
     assert compat["realtime"] is True             # vLLM 流式恒开 → 实时兼容随挂
-    assert compat["realtime_partial"] is True     # R2 增量已下发（OpenAI delta best-effort）
+    assert compat["realtime_partial"] is True
+    assert compat["realtime_protocols"] == ["openai"]
+    assert client.get("/v2/capabilities").json()["stream"]["language_hint"]
 
     r = client.get("/compat/openai/v1/models", headers={"Authorization": "Bearer k"})
     assert r.status_code == 200
@@ -726,5 +798,35 @@ def test_vllm_mode_compat_disabled_by_default(isolated_create_app, monkeypatch):
     client = TestClient(app)
 
     assert client.get("/v2/capabilities").json()["compat"] == {
-        "openai": False, "dashscope": False, "realtime": False, "realtime_partial": False}
+        "openai": False, "dashscope": False, "realtime": False, "realtime_partial": False, "realtime_protocols": []}
     assert client.get("/compat/openai/v1/models").status_code == 404
+
+def test_failed_optional_models_do_not_contribute_capabilities(isolated_create_app, monkeypatch):
+    import app.main as main
+    _mock_standard_engines(monkeypatch)
+    for path in ("app.engines.punc_engine.PuncEngine", "app.engines.speaker_embedding_engine.SpeakerEmbeddingEngine"):
+        monkeypatch.setattr(path, MagicMock(side_effect=RuntimeError("missing weights")))
+    with TestClient(main.create_app(_args(enable_stream=True, enable_punc=True, enable_speaker=True))) as client:
+        health = client.get("/v2/health").json()
+        assert not health["punc_enabled"] and not health["speaker_enabled"]
+        caps = health["capabilities"]
+        for group in (caps, caps["stream"]):
+            assert group["features"]["punctuation"]["auxiliary"] is None
+            assert group["features"]["speaker_labels"]["auxiliary"] is None
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_standard_compat_capabilities_match_routes(isolated_create_app, monkeypatch, stream):
+    import app.main as main
+    _mock_standard_engines(monkeypatch)
+    app = main.create_app(_args(enable_stream=stream, enable_openai_api=True, enable_dashscope_api=False))
+    with TestClient(app) as client:
+        caps = client.get("/v2/capabilities").json()
+        assert caps["compat"] == dict(openai=True, dashscope=False, realtime=stream, realtime_partial=False,
+                                      realtime_protocols=["openai"] if stream else [])
+        assert caps["stream"]["language_hint"] is stream
+        assert client.get("/v2/health").json()["capabilities"] == caps
+        paths = {route.path for route in app.routes}
+        assert "/compat/openai/v1/audio/transcriptions" in paths
+        assert ("/compat/openai/v1/realtime" in paths) == stream
+        assert "/compat/dashscope/api-ws/v1/inference" not in paths
