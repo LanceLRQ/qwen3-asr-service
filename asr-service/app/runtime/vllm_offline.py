@@ -9,7 +9,7 @@
   standard venv 可单测（mock 引擎）。切块也经 engine.split_chunks（qwen_asr 在引擎侧惰性 import）。
 - 长音频按静音边界逐块转写：转写阶段(0.1→0.85)逐块报进度 + 块间查取消 + 压峰值显存；
   启用说话人分离时，先在不同说话人之间的停顿处切块，限制长段对齐漂移。
-- 说话人滑窗来源 = 传入的离线能量 VAD（无 funasr VAD），镜像 standard 的 vad_segments 路径。
+- 说话人滑窗与换人切点共用 Silero 人声区间，能量辅助合并短停顿和选择切点。
 """
 import logging
 from tempfile import TemporaryDirectory
@@ -19,6 +19,7 @@ import re
 import soundfile as sf
 
 from app import config as cfg
+from app.runtime.energy_vad import EnergyVAD
 from app.pipeline.offline_auxiliary import diarize_audio, finish_result, label_speakers
 from app.pipeline.audio_preprocessor import convert_to_wav, get_audio_duration
 from app.engines.forced_alignment import MAX_ALIGNMENT_SECONDS, resolve_words, valid_words
@@ -85,16 +86,9 @@ def run_vllm_offline(engine, audio_path, *, language=None, options=None, identif
         cuts = []
         if speech and speaker_enabled and diarize:
             # 换人停顿中点切块，保留所有采样。词时间相对每轮音频对齐，避免跨轮漂移。
-            diar, spans = _diarize(speaker_engine, energy_vad, wav_path, duration, settings, cancelled)
+            diar, cuts = _diarize(engine, speaker_engine, energy_vad, wav_path, settings, cancelled)
             if cancelled and cancelled():
                 return _result([], "", language, engine, warnings)
-            if diar is not None and len(diar.labels_in_order) > 1:
-                previous, previous_end = None, 0
-                for start, end in spans:
-                    label = diar.label_for(start / 1000, end / 1000)
-                    if previous and label and previous != label and previous_end < start:
-                        cuts.append((previous_end + start) / 2000)
-                    previous, previous_end = label, end
         # 长音频按静音切块逐块转写：转写阶段 0.1→0.85 逐块报进度 + 块间查取消 + 压峰值显存
         transcribed = _transcribe_progressive(
             engine, wav_path, duration, language, want_words, progress_callback, cancelled, settings, cuts
@@ -149,13 +143,19 @@ def run_vllm_offline(engine, audio_path, *, language=None, options=None, identif
                              identify_speakers=identify_speakers, id_enabled=spk_id_ready)
 
 
-def _diarize(speaker, vad, wav_path, duration, settings, cancelled):
+def _diarize(engine, speaker, vad, wav_path, settings, cancelled):
     try:
-        spans = vad.detect(wav_path) if vad is not None else []
-        if not (cancelled and cancelled()):
-            diar = diarize_audio(speaker, wav_path, spans or [(0, int(duration * 1000))],
-                                  settings, cancelled)
-            return diar, spans
+        vad = vad or EnergyVAD(energy_floor_dbfs=settings.VLLM_ENERGY_FLOOR_DBFS)
+        spans, cuts_ms = vad.speaker_spans(wav_path, engine.speech_spans, settings.VAD_MAX_SILENCE, cancelled)
+        if not spans or (cancelled and cancelled()):
+            return None, []
+        diar = diarize_audio(speaker, wav_path, spans, settings, cancelled)
+        if diar is None or (cancelled and cancelled()) or len(diar.labels_in_order) < 2:
+            return diar, []
+        labels = [diar.label_for(start / 1000, end / 1000) for start, end in spans]
+        cuts = [cut / 1000 for i, cut in enumerate(cuts_ms)
+                if spans[i][1] < spans[i + 1][0] and labels[i] and labels[i + 1] and labels[i] != labels[i + 1]]
+        return diar, cuts
     except Exception:
         logger.warning("说话人分离失败，保留转写")
     return None, []

@@ -11,6 +11,7 @@ from app import config as cfg
 from app.engines.asr_result import ASRResult, BackendCapabilities
 from app.pipeline import asr_pipeline
 from app.runtime import speaker_cluster, vllm_offline
+from app.runtime.energy_vad import EnergyVAD
 from app.runtime.speaker_service import SpeakerService
 
 
@@ -39,6 +40,7 @@ def test_cancel_during_lookup_stops_writes_and_next_cluster(monkeypatch, make_wa
     store.identify.return_value = None
     stop = getattr(store, stage)
     engine = SimpleNamespace(capabilities=BackendCapabilities(), new_speech_detector=lambda: lambda x: True,
+                             speech_spans=lambda wav, **kw: [(0, len(wav) // 16)],
                              transcribe=Mock(return_value=ASRResult("你好。")))
     speaker = SimpleNamespace(embed_windows=lambda wav, windows: np.ones((len(windows), 2)))
     monkeypatch.setattr(speaker_cluster, "cluster_offline", lambda embeddings, **kw: [0] * len(embeddings))
@@ -61,6 +63,7 @@ def test_cancel_during_lookup_stops_writes_and_next_cluster(monkeypatch, make_wa
 
 def test_cancel_before_vote_skips_enrollment(make_wav):
     engine = SimpleNamespace(capabilities=BackendCapabilities(), new_speech_detector=lambda: lambda x: True,
+                             speech_spans=lambda wav, **kw: [(0, len(wav) // 16)],
                              transcribe=Mock(return_value=ASRResult("你好。")))
     speaker = SimpleNamespace(embed_windows=lambda wav, windows: np.ones((len(windows), 2)))
     enrollment = SimpleNamespace(map_and_enroll_clusters=Mock(return_value=[]))
@@ -109,12 +112,15 @@ def test_cancel_does_not_start_next_stage(mode, stage, monkeypatch, make_wav):
                              split_chunks=Mock(return_value=[]),
                              transcribe=Mock(return_value=ASRResult("你好。")))
     spans = [(0, 1000), (1000, 2000)]
+    engine.speech_spans = Mock(return_value=spans)
     vad = SimpleNamespace(detect=Mock(return_value=spans))
+    energy = EnergyVAD()
+    energy.detect_array = Mock(return_value=spans)
     speaker = SimpleNamespace(embed_windows=Mock(side_effect=lambda wav, windows: np.ones((len(windows), 2))))
     cluster = Mock(side_effect=lambda embeddings, **kw: np.zeros(len(embeddings), dtype=int))
     monkeypatch.setattr(speaker_cluster, "cluster_offline", cluster)
     enrollment = SimpleNamespace(map_and_enroll_clusters=Mock(return_value=[]))
-    stop = {"asr": engine.transcribe, "energy-vad": vad.detect,
+    stop = {"asr": engine.transcribe, "energy-vad": energy.detect_array,
             "embedding": speaker.embed_windows, "clustering": cluster}[stage]
     kwargs = dict(identify_speakers=True, cancelled=lambda: stop.called)
     if mode == "standard":
@@ -125,7 +131,7 @@ def test_cancel_does_not_start_next_stage(mode, stage, monkeypatch, make_wav):
         pipe._run_tagging.assert_not_called()
     else:
         result = vllm_offline.run_vllm_offline(
-            engine, make_wav(), speaker_engine=speaker, speaker_service=enrollment, energy_vad=vad, **kwargs)
+            engine, make_wav(), speaker_engine=speaker, speaker_service=enrollment, energy_vad=energy, **kwargs)
     assert stop.called
     enrollment.map_and_enroll_clusters.assert_not_called()
     if mode == "vllm":

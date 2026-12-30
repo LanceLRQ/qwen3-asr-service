@@ -37,7 +37,7 @@
 
 ### 2.3 Speaker diarization / identification
 - Speaker capabilities (`--enable-speaker` / voiceprint DB `--enable-speaker-db`) are **supported in both modes** with identical output fields.
-- vLLM difference: the voiceprint engine is the same CAM++, but **speech regions come from an energy VAD instead of FSMN-VAD** (dependency-neutral, no funasr, coarser boundaries); realtime streaming still carries no speaker labels (offline only).
+- Offline vLLM uses Silero to locate speech and energy detection to merge spans across brief pauses. After CAM++ extracts voiceprints, vLLM splits speaker turns only in gaps between speech spans. Realtime streaming has no speaker labels.
 
 ### 2.4 Compatibility APIs (OpenAI / DashScope)
 - Offline compatibility (OpenAI `audio/transcriptions`, DashScope recorded-file recognition) is **supported in both modes**.
@@ -66,7 +66,7 @@
 | Word timestamps | Offline and native realtime finals with alignment enabled | Offline with alignment enabled; absent in realtime |
 | Audio tagging | Optional YAMNet | Unavailable |
 | Punctuation | Native with optional CT-Transformer fallback | Native only |
-| Speaker diarization / ID | ✅ (FSMN-VAD + CAM++) | ✅ (energy VAD + CAM++) |
+| Speaker diarization / ID | ✅ (FSMN-VAD + CAM++) | ✅ (Silero + energy detection + CAM++) |
 | Compat offline (OpenAI/DashScope) | ✅ | ✅ |
 | Compat realtime — whole sentence | ✅ (needs `--enable-stream`) | ✅ (with compat switches, no `--enable-stream`) |
 | Compat realtime — per-token/intermediate | ❌ | ✅ DashScope intermediate / OpenAI delta(best-effort) |
@@ -124,7 +124,7 @@
 ## 7. Known trade-offs and limitations
 
 - **GPU only**: vLLM mode does not support CPU, and there is no CPU container.
-- **Quality trade-offs**: segmentation (punctuation-first / word-gap) and speaker speech regions (energy VAD) are weaker than standard's FSMN; punctuation cannot be disabled individually. Use standard for high-fidelity segmentation/punctuation/realtime-speaker needs.
+- **Segmentation and punctuation** vary by mode. vLLM splits sentences at punctuation and falls back to gaps between words. Native punctuation stays on. Use standard for FSMN segmentation, punctuation restoration, or realtime speaker labels.
 - **OpenAI realtime delta is best-effort**: the protocol expects incremental fragments while vLLM partials are cumulative and revisable; revision frames are skipped and the authoritative full text is the `completed` event.
 - **Concurrency**: in-process synchronous inference; `workers=1`, and raising `concurrency` yields no throughput gain.
 

@@ -10,6 +10,7 @@ standard / CPU 模式不导入本模块，故不依赖 vLLM。
     finish_streaming_transcribe(state)         # 冲刷尾音
 底层为同步 vllm.LLM、单流、无 batch、无时间戳；generate 非并发安全 → _infer_lock 串行化。
 """
+from concurrent.futures import CancelledError
 from copy import deepcopy
 import logging
 import threading
@@ -133,6 +134,25 @@ class VLLMASREngine:
             return False
 
         return detect
+
+    def speech_spans(self, wav: np.ndarray, *, min_speech_ms: int, end_silence_ms: int,
+                     cancelled=None) -> list[tuple[int, int]]:
+        """分人用的完整人声区间。输入 16 kHz 单声道 PCM，输出整数毫秒。"""
+        import torch
+        from silero_vad import get_speech_timestamps
+
+        def check_cancelled(_progress):
+            if cancelled():
+                raise CancelledError
+
+        try:
+            spans = get_speech_timestamps(
+                torch.from_numpy(wav), deepcopy(self._speech_model), sampling_rate=16000,
+                min_speech_duration_ms=min_speech_ms, min_silence_duration_ms=end_silence_ms,
+                progress_tracking_callback=check_cancelled if cancelled else None)
+        except CancelledError:
+            return []
+        return [(s["start"] // 16, s["end"] // 16) for s in spans]
 
     # ── 三段式流式（同步；调用方在线程池内执行，避免阻塞事件循环）──
     def new_state(self, language=None, chunk_size_sec=None):

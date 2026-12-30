@@ -37,7 +37,7 @@
 
 ### 2.3 说话人分离 / 识别
 - 说话人能力（`--enable-speaker` / 声纹库 `--enable-speaker-db`）**两种模式都支持**，输出字段一致。
-- vLLM 模式差异：声纹引擎同为 CAM++，但**语音区间用能量 VAD 替代 FSMN-VAD**（依赖中性、不引 funasr，边界较粗）；实时流式仍不带说话人（仅离线）。
+- vLLM 离线用 Silero 定位人声，结合能量检测合并短停顿。CAM++ 提取声纹后，服务只在人声间隙内按换人切块。实时流式不提供说话人标签。
 
 ### 2.4 兼容接口（OpenAI / DashScope）
 - 离线兼容（OpenAI `audio/transcriptions`、DashScope 录音文件识别）**两模式都支持**。
@@ -66,7 +66,7 @@
 | 词级时间戳 | 开启对齐后支持离线和原生实时 final | 开启对齐后支持离线；实时无词级时间戳 |
 | 音频标注 | 可选 YAMNet | 未接入 |
 | 标点 | 原生，可选 CT-Transformer 补齐 | 仅原生 |
-| 说话人分离 / 识别 | ✅（FSMN-VAD + CAM++） | ✅（能量 VAD + CAM++） |
+| 说话人分离 / 识别 | ✅（FSMN-VAD + CAM++） | ✅（Silero + 能量检测 + CAM++） |
 | 兼容离线（OpenAI/DashScope） | ✅ | ✅ |
 | 兼容实时——整句 | ✅（需 `--enable-stream`） | ✅（随兼容开关，无需 `--enable-stream`） |
 | 兼容实时——逐字/中间增量 | ❌ | ✅ DashScope 中间结果 / OpenAI delta(best-effort) |
@@ -124,7 +124,7 @@
 ## 7. 已知取舍与限制
 
 - **仅 GPU**：vLLM 模式不支持 CPU，亦无 CPU 容器。
-- **质量取舍**：分段（标点优先 / 词间隙）与说话人语音区间（能量 VAD）弱于 standard 的 FSMN；标点不可单独关。需要高保真分段/标点/实时说话人请用 standard。
+- **分段和标点**会因模式而异。vLLM 优先按标点分句，缺少标点时参考词间隙。原生标点不可单独关闭。需要 FSMN 分段、标点恢复或实时说话人标签时，请用 standard。
 - **OpenAI 实时 delta 为 best-effort**：协议要求增量片段而 vLLM partial 为累计可修订，修订帧跳过，权威全文以 `completed` 为准。
 - **并发**：进程内同步推理，`workers=1`、`concurrency` 提高无吞吐收益。
 

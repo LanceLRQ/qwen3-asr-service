@@ -115,6 +115,7 @@ def test_final_sentence_inside_mixed_window(tmp_path, monkeypatch, mode, case):
     engine = types.SimpleNamespace(
         capabilities=BackendCapabilities(word_timestamps=True),
         new_speech_detector=lambda: lambda samples: True,
+        speech_spans=lambda wav, **kw: [(0, len(wav) // 16)],
         transcribe=lambda *a, **kw: ASRResult("到。结束。好！", words=words))
     vad = types.SimpleNamespace(detect=lambda path: [(0, len(samples) // 16)])
     cancelled = False
@@ -148,7 +149,7 @@ def test_final_sentence_inside_mixed_window(tmp_path, monkeypatch, mode, case):
         pipe = ASRPipeline(engine, vad, speaker_engine=speaker, speaker_service=service)
         result = pipe.run(path, **options)
     else:
-        result = run_vllm_offline(engine, path, speaker_engine=speaker, speaker_service=service, energy_vad=vad, **options)
+        result = run_vllm_offline(engine, path, speaker_engine=speaker, speaker_service=service, **options)
     assert result["full_text"] == "到。结束。好！"
     if case == "cancel":
         assert cancelled and not enrolled

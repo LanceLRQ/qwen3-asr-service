@@ -49,7 +49,7 @@ The gateway still needs FFmpeg and local FSMN speech detection weights. Load ali
 
 ### Why model chunks and subtitle lines differ
 
-1. **Normalize audio.** FFmpeg converts the file to mono 16 kHz audio. Standard and remote use FSMN to find speech and merge spans into bounded chunks. Local vLLM checks for speech with Silero and also uses energy detection for speaker spans when diarization is enabled.
+1. **Normalize audio.** FFmpeg converts the file to mono 16 kHz audio. Standard and remote use FSMN to find speech and merge spans into bounded chunks. Local vLLM checks for speech with Silero. With diarization enabled, Silero locates speech and energy detection helps merge spans across brief pauses and select turn boundaries.
 2. **Recognize chunks.** Each engine normalizes its output into `ASRResult` with text, optional language, chunk ID and word times relative to the chunk start. The remote engine converts upstream text and timing formats.
 3. **Fill gaps.** Keep existing punctuation. Restore it only where needed. Check word order, text coverage and timing bounds per chunk. For remote recognition, `--remote-word-timestamps` requests upstream timings and `--remote-enable-align` fills missing or invalid chunks locally. The switches are independent.
 4. **Restore the recording timeline.** A word 1.2 seconds into a chunk that begins at 38 seconds starts at 39.2 seconds in the transcript. Punctuation, pauses, word boundaries and speaker turns guide sentence breaks. A sentence can span chunks, and a chunk can contain several sentences.

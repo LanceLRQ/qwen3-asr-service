@@ -1,11 +1,7 @@
-"""离线能量 VAD（vLLM 模式说话人分离/声纹库的语音区间来源，无 funasr）。
+"""离线能量 VAD（vLLM 分人时辅助判断停顿，声纹库单独用它切分样本）。
 
-按帧 RMS 能量门限聚合连续语音帧为 [(start_ms, end_ms)]，返回契约对齐 standard 的
-VADEngine.detect（FSMN-VAD）——供 SpeakerEmbeddingEngine 滑窗与 SpeakerService 登记/
-识别样本切分复用同一下游代码。
-
-依赖中性：仅 soundfile + numpy + noise_gate.rms_dbfs，不引 torch/funasr。分段质量弱于
-FSMN（纯能量、无声学模型），仅作 vLLM 镜像下说话人能力的语音区间近似来源。
+detect 按帧 RMS 聚合能量区间，返回与 standard 的 VADEngine.detect 同形的毫秒区间。
+speaker_spans 由调用方提供人声检测器，能量区间只能辅助合并和选点，不能扩大首尾边界。
 """
 import logging
 
@@ -36,6 +32,36 @@ class EnergyVAD:
         self._frame_ms = frame_ms
         self._min_speech_ms = min_speech_ms
         self._end_sil_ms = end_silence_ms
+
+    def speaker_spans(self, wav_path, detect_speech, max_silence_ms,
+                      cancelled) -> tuple[list[tuple[int, int]], list[float]]:
+        """返回人声区间与相邻区间的候选切点，均以毫秒计。"""
+        wav, sr = sf.read(wav_path, dtype="float32")
+        speech = detect_speech(wav, min_speech_ms=self._min_speech_ms,
+                               end_silence_ms=self._end_sil_ms, cancelled=cancelled)
+        if len(speech) < 2 or (cancelled and cancelled()):
+            return speech, []
+
+        energy = iter(self.detect_array(wav, sr))
+        active, following = next(energy, None), next(energy, None)
+        spans, cuts_ms = [speech[0]], []
+        for start, end in speech[1:]:
+            left, right = spans[-1]
+            cut = (right + start) / 2
+            # 原能量停顿中点仍在人声间隙内时沿用，避免无谓改变转写输入。
+            while following:
+                midpoint = (active[1] + following[0]) / 2
+                if midpoint > right:
+                    if midpoint < start:
+                        cut = midpoint
+                    break
+                active, following = following, next(energy, None)
+            if start - right < max_silence_ms and active and active[0] <= right and start <= active[1]:
+                spans[-1] = (left, end)
+            else:
+                spans.append((start, end))
+                cuts_ms.append(cut)
+        return spans, cuts_ms
 
     def detect(self, wav_path: str) -> list[tuple[int, int]]:
         """读取 wav（16k 单声道，离线侧 convert_to_wav 已保证）→ 能量分段。"""

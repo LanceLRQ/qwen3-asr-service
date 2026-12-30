@@ -293,7 +293,7 @@ api_key: "sk-your-key"
 | 接口 | 离线 v1/v2 + 实时 WS（`--enable-stream`） | **离线 v1/v2 + 实时 WS `/v2/asr/stream`（恒开）** + `/health` `/capabilities` |
 | 增量结果（实时） | 无（按段 final） | **有 partial→final** |
 | 词级时间戳 | 支持 | **离线支持**（ForcedAligner，默认开）；实时不支持 |
-| 说话人分离/识别 | 支持 | **离线支持**（CAM++，需 `--enable-speaker`；滑窗用能量 VAD）；实时不支持 |
+| 说话人分离/识别 | 支持 | **离线支持**（CAM++，需 `--enable-speaker`，用 Silero 和能量检测确定滑窗范围），实时不支持 |
 | 标点 | 原生，可选 CT-Transformer 补齐 | 仅原生 |
 | 离线分段边界 | FSMN-VAD | 标点优先 / 整文兜底（边界较粗） |
 | 设备 | GPU / CPU | **仅 CUDA GPU**（直接禁用 CPU，无 CPU 容器） |
@@ -306,12 +306,12 @@ vLLM 使用 **Silero VAD** 检查是否有人声。升级已有环境时，在 `
 
 **离线转写（`/v2/asr`）**：vllm 模式离线复用与 standard **完全一致的异步任务契约**（`POST /v2/asr` 返回 `task_id` → 轮询 `GET /v2/tasks/{id}`、持久化、取消），ASR 走 vLLM 批量 `transcribe`。与 standard 的差异均为**质量差异、不破坏 result 结构**，并以 `result.warnings` 标注：
 - 有词时间时，**分段**优先按原生标点断句。显式指定 `max_segment` 后，超长句再按逗号细分。无句末标点时按词间隙断句（`--vllm-segment-gap-ms`，默认 500 ms）。
-- 启用**说话人分离**时，先用能量 VAD 和声纹聚类找出换人停顿，再分块转写。词时间按块对齐并换算为整段录音的时间。若一句内有词明确属于不同说话人，按词边界继续切分。缺少词时间时按音频块给出段时间，可能包含静音。无词时间的段覆盖多人时省略该段标签并提示 `diarize`。两项都关闭时返回整文单段。
+- 启用**说话人分离**时，Silero 先定位人声区间。若同一能量段覆盖了相邻区间之间的短停顿，就合并这两个区间。相邻区间的说话人不同时，优先沿用落在人声间隙内的能量停顿中点，否则取人声间隙中点。词时间按块对齐并换算为整段录音的时间。若一句内有词明确属于不同说话人，按词边界继续切分。缺少词时间时按音频块给出段时间，可能包含静音。无词时间的段覆盖多人时省略该段标签并提示 `diarize`。两项都关闭时返回整文单段。
 - **标点**由 Qwen3-ASR 输出，部分片段可能缺失。有声结果保留原生标点，请求 `with_punc=false` 时在 `warnings` 中提示 `with_punc`。
 - **词级时间戳**：`--vllm-enable-align`（默认开）经 ForcedAligner 产出，与 standard 同款；`--no-vllm-align` 可关以省显存。
   - ⚠️ **长音频对齐 OOM**：对齐器是主进程内的独立 transformers 模型，其显存**不计入 `gpu_memory_utilization`**（该参数只约束 vLLM EngineCore 子进程）。`transcribe` 内部按 ≤180s 切块，但默认（`max_inference_batch_size=-1`）会把一个文件的**全部块一次性**喂对齐器前向——长音频（如 30 分钟≈10 块）激活叠加即 `CUDA out of memory`（短音频只 1 块、不受影响）。对策（按推荐序）：① **`--vllm-infer-batch-size`**（默认已改为 `4`）逐批对齐，峰值显存随批大小线性下降，仍在 GPU、最快；长音频仍 OOM 则降到 `1`；② `--vllm-align-device cpu` 把对齐器移到 CPU（无 GPU 争用，稳但慢）；③ 降 `--gpu-memory-utilization` 留更多 GPU 余量；④ `--no-vllm-align` 放弃词级时间戳。
 - **长音频**或单个说话轮次超过 `vllm_offline_chunk_sec`（默认 180 秒）时，继续按低能量边界切块。各块拼接还原原音频，切块可能改变识别上下文。转写进度随块更新，块间可取消。
-- **说话人分离/识别**：`--enable-speaker`（+ 声纹库 `--enable-speaker-db`）后离线 `segments[].speaker` / `speaker_name` / `speakers` 字段与 standard 一致；引擎为 CAM++（CPU、torch，非 funasr），**滑窗语音区间用能量 VAD 替代 FSMN-VAD**（边界较粗）。未开启时请求 `diarize`/`identify_speakers` 记入 `warnings`。需额外依赖 `scipy`/`scikit-learn`/`modelscope`（或预挂 CAM++ 模型目录），见 [requirements-vllm.txt](../asr-service/requirements-vllm.txt)。实时流式仍无说话人。
+- **说话人分离/识别**：`--enable-speaker`（+ 声纹库 `--enable-speaker-db`）后离线 `segments[].speaker` / `speaker_name` / `speakers` 字段与 standard 一致。CAM++ 在 CPU 上提取声纹。若人声过短，无法提取分人区间，服务保留转写并提示 `diarize`，跳过声纹登记。未开启时请求 `diarize`/`identify_speakers` 记入 `warnings`。需额外依赖 `scipy`/`scikit-learn`/`modelscope`（或预挂 CAM++ 模型目录），见 [requirements-vllm.txt](../asr-service/requirements-vllm.txt)。实时流式仍无说话人。
 > 需要 FSMN 精分段 / CT-Transformer 标点 / 实时说话人的高保真，请用 `standard` 模式。
 
 **兼容接口（`/compat/*`）**：vllm 模式同样支持 OpenAI / DashScope 兼容接口，开关与 standard 一致（`--enable-openai-api` / `--enable-dashscope-api`）；接口文档见 [开发文档](development.md)。与 standard 的差异：
