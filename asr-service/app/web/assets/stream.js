@@ -6,7 +6,7 @@ import { newSession, streamControls } from './session.js'
   'use strict';
   const { ref, shallowRef, reactive, computed, watch, onBeforeUnmount } = Vue;
   const { fmtMs, fmtBytes, spkIdx, apiKey, mountApp, makeT, locale, tr, ready, service,
-    refreshService, reportAuth, openKey, loadPolicy, recordFailure } = window.AsrCommon;
+    refreshService, reportAuth, openKey, loadPolicy, recordFailure, popup, sceneLabel, sceneCls } = window.AsrCommon;
 
   const M = {
     zh: {
@@ -32,8 +32,6 @@ import { newSession, streamControls } from './session.js'
       'cap.flag.language_hint': '语言提示', 'cap.flag.chunk_size_tunable': '解码块长可调',
       'cap.flag.scene_preset_tunable': '场景预设可调',
       'cap.flag.output_toggles': '输出可控', 'cap.flag.scene': '场景识别',
-      'scene.silence': '静音', 'scene.speech': '语音', 'scene.singing': '歌唱',
-      'scene.music': '音乐', 'scene.other': '其它',
       'scene.preset': '场景预设',
       'preset.balanced': '均衡（人声优先）', 'preset.live': '直播（人声优先+清唱偏置）',
       'preset.music': '音乐优先',
@@ -62,7 +60,7 @@ import { newSession, streamControls } from './session.js'
       'adv.speaker': '说话人', 'adv.diarize': '说话人分离', 'adv.spkThreshold': '归簇阈值 (余弦)', 'adv.spkMinSeg': '短段门槛 (ms)', 'adv.spkMax': '说话人上限',
       'adv.idThreshold': '识别阈值 (余弦)', 'adv.idMargin': '区分余量 (余弦)',
       'adv.punc': '额外标点恢复', 'adv.words': '词级时间戳', 'adv.default': '默认',
-      'warn.ignored': '以下参数未生效：{0}', 'warn.failed': '以下辅助处理未完成：{0}',
+      'warn.ignored': '以下参数未生效：{0}', 'warn.failed': '{0}不完整',
       'tab.mic': '麦克风', 'tab.file': '文件模拟',
       // 麦克风
       'mic.start': '开始录音', 'mic.stop': '停止录音', 'mic.forceClose': '强制断开',
@@ -81,7 +79,7 @@ import { newSession, streamControls } from './session.js'
       'err.concurrencyFull': '并发会话已满（1013）。',
       'err.notReady': '实时端点未就绪，请检查服务状态。',
       // 转写结果
-      'panel.result': '转写结果', 'result.waiting': '等待音频输入…', 'result.words': '({0} 词)', 'result.divider': '新会话',
+      'panel.result': '转写结果', 'result.waiting': '等待音频输入…', 'result.divider': '新会话',
       // 协议日志
       'log.title': '协议日志', 'log.clear': '清空', 'log.empty': '（暂无消息）',
     },
@@ -103,8 +101,6 @@ import { newSession, streamControls } from './session.js'
       'cap.flag.language_hint': 'Language hints', 'cap.flag.chunk_size_tunable': 'Chunk size tunable',
       'cap.flag.scene_preset_tunable': 'Scene preset tunable',
       'cap.flag.output_toggles': 'Output toggles', 'cap.flag.scene': 'Scene',
-      'scene.silence': 'Silence', 'scene.speech': 'Speech', 'scene.singing': 'Singing',
-      'scene.music': 'Music', 'scene.other': 'Other',
       'scene.preset': 'Scene preset',
       'preset.balanced': 'Balanced (vocal-priority)', 'preset.live': 'Live (vocal + a-cappella bias)',
       'preset.music': 'Music-first',
@@ -144,23 +140,12 @@ import { newSession, streamControls } from './session.js'
       'err.authFailed': 'Authentication failed: please check the API Key.',
       'err.concurrencyFull': 'Concurrent sessions are full (1013).',
       'err.notReady': 'Live endpoint not ready. Check service status.',
-      'panel.result': 'Transcription', 'result.waiting': 'Waiting for audio input…', 'result.words': '({0} words)', 'result.divider': 'New session',
+      'panel.result': 'Transcription', 'result.waiting': 'Waiting for audio input…', 'result.divider': 'New session',
       'log.title': 'Protocol log', 'log.clear': 'Clear', 'log.empty': '(no messages)',
     },
   };
   const t = makeT(M);
 
-  // 派生场景：已知五桶给本地化标签 + 固定配色 class，未知值回退原文 + other 配色
-  const SCENE_KEYS = ['silence', 'speech', 'singing', 'music', 'other'];
-  function sceneLabel(s) { return SCENE_KEYS.includes(s) ? t('scene.' + s) : s; }
-  function sceneCls(s) { return 'scene-' + (SCENE_KEYS.includes(s) ? s : 'other'); }
-  function sceneTags(scores, exclude) {
-    if (!scores) return [];
-    return Object.entries(scores)
-      .filter(([k, v]) => v >= 0.10 && k !== exclude)
-      .sort((a, b) => b[1] - a[1])
-      .map(([k, v]) => ({ label: k, pct: Math.round(v * 100) }));
-  }
   // 主场景桶的概率后缀（该桶有分即显示，含文本救回的低分歌声；非内容桶 silence/other 无分则只留标签）
   function scenePct(scores, key) {
     return (scores && scores[key] != null) ? ' ' + Math.round(scores[key] * 100) + '%' : '';
@@ -175,7 +160,7 @@ import { newSession, streamControls } from './session.js'
       const setupOpen = ref(false), workspace = ref(null), optionsPanel = ref(null);
       const statusKey = ref('idle'), statusDetail = ref('');
       const statusText = computed(() => t('st.' + statusKey.value, statusDetail.value));
-      const hint = ref(''), warn = ref(''), handshakeFailed = ref(false);
+      const hint = ref(''), warn = ref(''), auxiliary = ref(''), handshakeFailed = ref(false);
       const enabled = computed(() => ready.value && service.caps?.stream?.enabled === true);
       const capWarning = computed(() => {
         if (service.checking || enabled.value) return '';
@@ -240,30 +225,66 @@ import { newSession, streamControls } from './session.js'
         else optionsPanel.value?.focus();
       }
       let nextSession = 0, readAttempt = 0, saveAttempt = 0;
-      const partials = computed(() => Array.from(session.value?.partials || []));
+      const filters = ref(null), filterSpeaker = ref(null), query = ref('');
+      const showEvents = ref(true), showSpeakers = ref(true), showWords = ref(true), descending = ref(false);
+      const sortLabel = computed(() => descending.value ? tr('时间倒序', 'Latest first') : tr('时间正序', 'Earliest first'));
+      const filtering = computed(() => !!query.value.trim() || filterSpeaker.value != null ||
+        !showEvents.value || !showSpeakers.value || !showWords.value);
+      function resetFilters() {
+        query.value = '';
+        filterSpeaker.value = null;
+        showEvents.value = showSpeakers.value = showWords.value = true;
+        descending.value = false;
+      }
+      // 说话人标签只在本场内有效。声纹自动匹配的姓名仍只随句子显示。
+      const voices = reactive(new Map());
+      const hasWords = ref(false), hasEvents = ref(false), hasUnknown = ref(false);
+      function voiceLabel(line) {
+        const prefix = rounds.length > 1 ? tr('第 ' + line.sessionId + ' 场', 'Session ' + line.sessionId) + ' · ' : '';
+        return prefix + line.speaker;
+      }
+      const matches = computed(() => {
+        const term = query.value.trim().toLocaleLowerCase();
+        const who = filterSpeaker.value, events = showEvents.value;
+        if (!term && who == null && events) return finals;
+        return finals.filter(line => (who == null || who === line.voice) &&
+          (events || !line.sceneOnly) &&
+          (!term || [line.text, line.speaker, line.identity?.name].some(v => v?.toLocaleLowerCase().includes(term))));
+      });
+      const partials = computed(() => filterSpeaker.value == null && !query.value.trim() ? Array.from(session.value?.partials || []) : []);
       const pageSize = 200;
       const pageEnd = ref(null);
       const visible = computed(() => {
-        const end = pageEnd.value ?? finals.length;
-        return finals.slice(Math.max(0, end - pageSize), end);
+        const end = pageEnd.value ?? matches.value.length;
+        const page = matches.value.slice(Math.max(0, end - pageSize), end);
+        return descending.value ? page.reverse() : page;
       });
       const transcriptRef = ref(null);
+      let followedTop = 0;
       function holdPosition() {
-        if (pageEnd.value == null) pageEnd.value = finals.length;
+        if (pageEnd.value == null && matches.value.length) pageEnd.value = matches.value.length;
       }
       function onScroll({ target }) {
-        if (target.scrollHeight - target.scrollTop - target.clientHeight > 2) holdPosition();
+        // 自动滚动的事件可能晚于下一次换行或窗口缩放，不能把它当成手动翻阅。
+        if (target.scrollTop === followedTop) return;
+        const distance = descending.value ? target.scrollTop : target.scrollHeight - target.scrollTop - target.clientHeight;
+        if (distance > 2) holdPosition();
       }
       function changePage(step) {
-        const end = (pageEnd.value ?? finals.length) + step * pageSize;
-        pageEnd.value = end >= finals.length ? null : Math.max(Math.min(pageSize, finals.length), end);
+        const count = matches.value.length;
+        const end = (pageEnd.value ?? count) + step * pageSize;
+        pageEnd.value = end >= count ? null : Math.max(Math.min(pageSize, count), end);
         if (transcriptRef.value && pageEnd.value != null) transcriptRef.value.scrollTop = 0;
       }
       function followLatest() {
         const el = transcriptRef.value;
-        if (el && pageEnd.value == null) el.scrollTop = el.scrollHeight;
+        if (el && pageEnd.value == null) {
+          el.scrollTop = descending.value ? 0 : el.scrollHeight;
+          followedTop = el.scrollTop;
+        }
       }
-      watch([() => finals.length, partials, pageEnd], followLatest, { flush: 'post' });
+      watch([filterSpeaker, query, showEvents, showSpeakers, showWords, descending], () => { pageEnd.value = null; });
+      watch([visible, partials, pageEnd, descending, showWords, showSpeakers], followLatest, { flush: 'post' });
       // 旋转屏幕、切换视图或折叠导航也会改变正文换行和可见高度。
       watch(transcriptRef, (el, _, cleanup) => {
         if (!el) return;
@@ -274,6 +295,10 @@ import { newSession, streamControls } from './session.js'
       function clearResults() {
         if (busy.value || !window.confirm(tr('清空本页全部定稿与校对？此操作无法撤销。', 'Clear all transcripts and edits on this page? This cannot be undone.'))) return;
         finals.length = rounds.length = 0;
+        voices.clear();
+        hasWords.value = hasEvents.value = hasUnknown.value = false;
+        resetFilters();
+        latestScene.value = '';
         reviewJob.value = pageEnd.value = null;
       }
       function beforeLeave(event) {
@@ -551,6 +576,8 @@ import { newSession, streamControls } from './session.js'
         statusKey.value = mic ? 'recording' : 'pushing';
         pageEnd.value = null;
         latestScene.value = '';
+        query.value = '';
+        filterSpeaker.value = null;
         run.started = performance.now();
         startDiag();
         const send = pcm => {
@@ -630,7 +657,7 @@ import { newSession, streamControls } from './session.js'
             }
             const labels = { with_words: t('adv.words'), with_punc: t('adv.punc'), diarize: t('adv.diarize'),
               identify_speakers: tr('声纹匹配', 'Voice matching'), scene: tr('场景识别', 'Scene detection') };
-            warn.value = t(m.code === 'params_ignored' ? 'warn.ignored' : 'warn.failed',
+            auxiliary.value = t(m.code === 'params_ignored' ? 'warn.ignored' : 'warn.failed',
               fields.map(key => labels[key] || key).join(', ') || tr('请核对本场结果', 'Check the transcript'));
             return;
           }
@@ -651,7 +678,17 @@ import { newSession, streamControls } from './session.js'
           if (line) {
             run.job.data.finals.push(m);
             line.segmentWarnings = run.job.segmentWarnings;
-            finals.push(line);
+            line.voice = line.speaker ? line.sessionId + ':' + line.speaker : '';
+            line.sceneOnly = !line.text?.trim() && !!(line.scene || line.scene_scores);
+            if (!line.voice) hasUnknown.value = true;
+            else if (!voices.has(line.voice)) voices.set(line.voice, line);
+            if (line.scene || line.scene_scores) hasEvents.value = true;
+            if (line.words?.length) hasWords.value = true;
+            // 实时列表按场次、起点插入，导出仍使用上方按接收顺序保存的原稿。
+            let at = finals.length;
+            while (at && finals[at - 1].sessionId === line.sessionId && finals[at - 1].start > line.start) at--;
+            if (at === finals.length) finals.push(line);
+            else finals.splice(at, 0, line);
             run.processedMs = Math.max(run.processedMs, line.end || 0);
           }
         } else if (session.value && m.type === 'enroll.ack' && pendingLabel.value && m.label === pendingLabel.value) {
@@ -677,7 +714,7 @@ import { newSession, streamControls } from './session.js'
         const run = active = { input: new AbortController(), mic: kind === 'mic', processedMs: 0, audioMs: 0, stopSent: false,
           previous: caps.value, requested: controls.value.options };
         streamState.value = statusKey.value = 'connecting';
-        hint.value = warn.value = '';
+        hint.value = warn.value = auxiliary.value = '';
         handshakeFailed.value = false;
         fileProgress.value = fileDuration.value = sentMs.value = 0;
         const retry = retries[kind] ? '?retry=' + retries[kind] : '';
@@ -760,11 +797,13 @@ import { newSession, streamControls } from './session.js'
         streamState, statusText, busy, source, capWarning, hint, warn, handshakeFailed, capParts, capFlags, diag, vuRef,
         session, speakers, speaker, selectedLabel, drafts, pendingLabel, consent, enrollSpeaker, copyId,
         finals, pageEnd, pageSize, visible, changePage, partials, download, clearResults, transcriptRef,
-        sceneLabel, sceneCls, sceneTags, scenePct, fmtMs, spkIdx, logs, logOpen, logRef,
+        auxiliary, filters, popup, filterSpeaker, query, filtering, showEvents, showSpeakers, showWords,
+        descending, sortLabel, resetFilters, voices, voiceLabel, hasEvents, hasWords, hasUnknown, matches,
+        sceneLabel, sceneCls, scenePct, fmtMs, spkIdx, logs, logOpen, logRef,
         reviewing, setupOpen, showOptions, optionsPanel, workspace, fileDuration, sentMs,
         streamFile, streamFileList, fmtBytes, onStreamUploadChange, noThrottle, useFfmpeg, ffLoading, fileProgress,
         start, stop, forceClose, devices, deviceId, deviceNotice, listDevices, micIssue, inputName,
-        waitingForTail, elapsed, level, latestScene, rounds, reviewJob, readError, review, Reader, holdPosition, onScroll,
+        waitingForTail, elapsed, level, latestScene, rounds, reviewJob, readError, review, Reader, holdPosition, onScroll, followLatest,
       };
     },
     template: `
@@ -773,6 +812,7 @@ import { newSession, streamControls } from './session.js'
           <div class="actions live-title">
             <h1>{{ tr('实时转写', 'Live transcription') }}</h1>
             <span class="status-pill" role="status" :class="streamState"><span class="dot"></span>{{ statusText }}</span>
+            <span v-if="busy && auxiliary" class="live-warning" role="status">{{ auxiliary }}</span>
           </div>
           <div class="actions live-actions">
             <button v-if="!busy && (enabled || reviewing)" class="btn" :class="{ 'jump-settings': !reviewing }"
@@ -855,27 +895,80 @@ import { newSession, streamControls } from './session.js'
         </n-alert>
         <n-alert v-if="warn && !(reviewing && reviewJob.gaps.some(gap => gap.reason === warn))" type="warning" :show-icon="true" :bordered="false">{{ warn }}</n-alert>
         <p v-if="!busy && (!reviewing || setupOpen)" class="note privacy-note">{{ tr('开始后音频将发送给本服务，可能转交上游识别。', 'Audio is sent to this service and may be forwarded upstream.') }}</p>
+        <dialog v-if="!reviewing" ref="filters" class="reader-popup" aria-labelledby="live-filter-title" @click.self="filters.close()">
+          <div class="popup-body">
+            <div class="spread">
+              <div class="actions">
+                <h3 id="live-filter-title">{{ tr('列表筛选', 'List filters') }}</h3>
+                <field-help field="live-filter" :label="tr('列表筛选', 'List filters')"
+                  :text="tr('只改变实时列表。搜索或筛选说话人时只显示定稿。全部原稿 TXT 保留各场所有定稿及原序。', 'Search and speaker filters show confirmed lines only. The TXT export keeps all original lines in session order.')"></field-help>
+              </div>
+              <button class="iconbtn" autofocus :aria-label="tr('关闭', 'Close')" @click="filters.close()"><a-icon name="close"></a-icon></button>
+            </div>
+            <input class="field" v-model="query" type="search" :aria-label="tr('查找文字或说话人', 'Find text or speaker')"
+              :placeholder="tr('查找文字或说话人', 'Find text or speaker')" @keydown.enter.prevent="filters.close()">
+            <label v-if="voices.size" class="speaker-picker">{{ tr('说话人', 'Speaker') }}
+              <select v-model="filterSpeaker" id="live-speaker" class="field">
+                <option :value="null">{{ tr('全部说话人', 'All speakers') }}</option>
+                <option v-for="[key, line] in voices" :key="key" :value="key">{{ voiceLabel(line) }}</option>
+                <option v-if="hasUnknown" value="">{{ tr('未区分', 'Unattributed') }}</option>
+              </select>
+            </label>
+            <div class="events-toggle">
+              <label v-if="voices.size" class="actions"><input type="checkbox" v-model="showSpeakers">{{ tr('显示说话人', 'Show speakers') }}</label>
+              <label v-if="hasEvents || latestScene" class="actions"><input type="checkbox" v-model="showEvents">{{ tr('显示事件和场景', 'Show events and scenes') }}</label>
+              <label v-if="hasWords" class="actions"><input type="checkbox" v-model="showWords">{{ tr('显示词数', 'Show word counts') }}</label>
+            </div>
+            <div class="spread">
+              <button class="btn quiet" @click="resetFilters">{{ tr('重置', 'Reset') }}</button>
+              <button class="btn primary" @click="filters.close()">{{ tr('完成', 'Done') }}</button>
+            </div>
+          </div>
+        </dialog>
         <div class="workspace live-studio">
           <div class="main-col">
-            <div class="spread live-toolbar">
-              <div class="view-switch" role="group" :aria-label="tr('会话视图', 'Session view')">
-                <button :aria-pressed="!logOpen" @click="logOpen = false">
-                  {{ reviewing ? tr('分场校对', 'Review') : t('panel.result') }}
-                  <span v-if="finals.length" class="note">{{ finals.length }}</span>
-                </button>
-                <button :aria-pressed="logOpen" @click="logOpen = true">{{ t('log.title') }}</button>
+            <teleport defer to=".live-page .page-title" :disabled="!reviewing">
+              <div class="spread live-toolbar">
+                <div class="view-switch" role="group" :aria-label="tr('会话视图', 'Session view')">
+                  <button :aria-pressed="!logOpen" @click="logOpen = false">
+                    {{ reviewing ? tr('分场校对', 'Review') : t('panel.result') }}
+                    <span v-if="finals.length" class="note">{{ !reviewing && matches.length !== finals.length ? matches.length + ' / ' : '' }}{{ finals.length }}</span>
+                  </button>
+                  <button :aria-pressed="logOpen" @click="logOpen = true">{{ t('log.title') }}</button>
+                </div>
+                <label v-if="reviewing && !logOpen && (rounds.length > 1 || reviewJob.options.wav_name !== 'stream')" class="round-picker">
+                  <select id="review-session" :aria-label="tr('会话', 'Session')" class="field" :value="reviewJob.local" @change="review(rounds.find(r => r.local === +$event.target.value))">
+                    <option v-for="round in rounds" :key="round.local" :value="round.local">
+                      {{ tr('第 ' + round.local + ' 场', 'Session ' + round.local) }}
+                      {{ round.options.wav_name === 'stream' ? '' : ' · ' + round.options.wav_name }} · {{ round.data.finals.length }}
+                      {{ round.data.incomplete ? tr('（不完整）', '(incomplete)') : '' }}{{ round.dirty ? ' *' : '' }}
+                    </option>
+                  </select>
+                </label>
+                <button v-if="logOpen" class="btn quiet" @click="logs.length = 0">{{ t('log.clear') }}</button>
+                <div v-else-if="rounds.length" class="actions live-tools">
+                  <span v-if="busy && latestScene && showEvents" class="scene-badge" :class="sceneCls(latestScene)">{{ sceneLabel(latestScene) }}</span>
+                  <template v-if="!reviewing && finals.length">
+                    <button class="iconbtn sort-order" :class="{ descending }" @click="descending = !descending"
+                      :aria-label="sortLabel" :title="sortLabel" :aria-pressed="descending"><a-icon name="sort"></a-icon></button>
+                    <button class="btn filter-trigger" aria-haspopup="dialog" :aria-pressed="filtering" @click="popup(filters, $event.currentTarget)"
+                      :aria-label="tr('列表筛选', 'List filters')" :title="tr('列表筛选', 'List filters')">
+                      <a-icon name="filter"></a-icon><span>{{ filterSpeaker == null ? tr('筛选', 'Filter') :
+                        filterSpeaker ? voiceLabel(voices.get(filterSpeaker)) : tr('未区分', 'Unattributed') }}</span>
+                    </button>
+                  </template>
+                  <button v-if="finals.length" id="download-finals" class="btn quiet" @click="download"
+                    :title="tr('全部原稿 TXT', 'All originals TXT')" :aria-label="tr('全部原稿 TXT', 'All originals TXT')">
+                    <a-icon name="download" size="16"></a-icon><span>{{ tr('全部原稿 TXT', 'All originals TXT') }}</span>
+                  </button>
+                  <button v-if="!busy" id="clear-finals" class="btn quiet" @click="clearResults" :title="tr('清空', 'Clear')" :aria-label="tr('清空', 'Clear')">
+                    <a-icon name="trash" size="16"></a-icon><span>{{ tr('清空', 'Clear') }}</span>
+                  </button>
+                </div>
+                <span v-else-if="enabled && caps.partial_results != null" class="note">{{ caps.partial_results ?
+                  tr('边说边出字', 'Partial updates') : tr('停顿后出整句', 'Results after a pause') }}</span>
               </div>
-              <button v-if="logOpen" class="btn quiet" @click="logs.length = 0">{{ t('log.clear') }}</button>
-              <div v-else-if="rounds.length" class="actions">
-                <span v-if="busy && latestScene" class="scene-badge" :class="sceneCls(latestScene)">{{ sceneLabel(latestScene) }}</span>
-                <button v-if="finals.length" id="download-finals" class="btn quiet" @click="download">
-                  <a-icon name="download" size="15"></a-icon>{{ tr('全部原稿 TXT', 'All originals TXT') }}
-                </button>
-                <button v-if="!busy" id="clear-finals" class="btn quiet" @click="clearResults">{{ tr('清空', 'Clear') }}</button>
-              </div>
-              <span v-else-if="enabled && caps.partial_results != null" class="note">{{ caps.partial_results ?
-                tr('边说边出字', 'Partial updates') : tr('停顿后出整句', 'Results after a pause') }}</span>
-            </div>
+            </teleport>
             <section v-if="logOpen" class="protocol-view">
               <dl v-if="diag.on" class="diag-row">
                 <div v-for="[key, unit] in [['sent','frame'],['recv','msg'],['buf','kb'],['frame','sample'],['stall','ms']]" :key="key">
@@ -910,14 +1003,17 @@ import { newSession, streamControls } from './session.js'
               </n-card>
             </section>
             <div v-show="!logOpen" v-if="!reviewing || !Reader" class="live-feed">
-              <div v-if="finals.length > pageSize" class="actions">
-                <button class="btn" :disabled="pageEnd != null && pageEnd <= pageSize" @click="changePage(-1)">{{ tr('上一页', 'Earlier') }}</button>
-                <button class="btn" :disabled="pageEnd == null" @click="changePage(1)">{{ tr('下一页', 'Later') }}</button>
+              <div v-if="matches.length > pageSize || pageEnd != null" class="actions live-pager">
+                <template v-if="matches.length > pageSize">
+                  <button class="btn quiet" :disabled="pageEnd != null && pageEnd <= pageSize" @click="changePage(-1)">{{ tr('更早', 'Earlier') }}</button>
+                  <button class="btn quiet" :disabled="pageEnd == null" @click="changePage(1)">{{ tr('更晚', 'Later') }}</button>
+                </template>
+                <button v-if="pageEnd != null" id="latest" class="btn" @click="pageEnd = null">{{ tr('回到最新', 'Jump to latest') }}<span v-if="matches.length > pageEnd">· {{ matches.length - pageEnd }}</span></button>
               </div>
-              <button v-if="pageEnd != null" id="latest" class="btn" @click="pageEnd = null">{{ tr('回到最新', 'Jump to latest') }} · {{ finals.length - pageEnd }}</button>
               <div id="transcript" ref="transcriptRef" tabindex="0" :aria-label="t('panel.result')"
-                @scroll.passive="onScroll" @wheel.passive="$event.deltaY < 0 && holdPosition()" @touchmove.passive="holdPosition"
-                @keydown.up="holdPosition" @keydown.page-up="holdPosition" @keydown.home="holdPosition">
+                @scroll.passive="onScroll" @wheel.passive="(descending ? $event.deltaY > 0 : $event.deltaY < 0) && holdPosition()"
+                @keydown.up="!descending && holdPosition()" @keydown.page-up="!descending && holdPosition()" @keydown.home="!descending && holdPosition()"
+                @keydown.down="descending && holdPosition()" @keydown.page-down="descending && holdPosition()" @keydown.end="descending && holdPosition()">
                 <div v-if="!finals.length && !partials.length" class="empty-studio">
                   <a-icon name="logo" size="38"></a-icon>
                   <strong>{{ busy ? tr('等待转写结果', 'Listening for speech') :
@@ -925,30 +1021,60 @@ import { newSession, streamControls } from './session.js'
                   <span class="note">{{ busy ? tr('结束后可分场校对和导出。', 'Review and export when finished.') :
                     source === 'file' ? tr('开始模拟推流后，定稿会按时间排列。', 'Start streaming to see the transcript in order.') : micIssue ? tr('可切换至文件模拟', 'Switch to file simulation') : t('mic.hint') }}</span>
                 </div>
-                <template v-for="(line, i) in visible" :key="line.key">
-                  <div v-if="rounds.length > 1 && (!i || line.sessionId !== visible[i - 1].sessionId)" class="transcript-divider"><span>{{ tr('第 ' + line.sessionId + ' 场', 'Session ' + line.sessionId) }}</span></div>
-                  <div class="transcript-line" :data-line="line.key">
-                    <span class="t">{{ line.start != null ? fmtMs(line.start) : '' }}</span>
-                    <span class="tx"><span v-if="line.scene" class="scene-badge" :class="sceneCls(line.scene)" :title="sceneLabel(line.scene)">{{ sceneLabel(line.scene) }}{{ scenePct(line.scene_scores, line.scene) }}</span><span v-for="tag in sceneTags(line.scene_scores, line.scene)" :key="tag.label" class="scene-badge" :class="sceneCls(tag.label)" :title="sceneLabel(tag.label)">{{ sceneLabel(tag.label) }} {{ tag.pct }}%</span><span v-if="line.speaker" class="speaker-badge" :class="'spk-' + spkIdx(line.speaker)" :title="line.identity.speakerId ? line.identity.speakerId + ' · ' + t('spk.idTip') : ''" :style="line.identity.speakerId ? 'cursor:pointer' : ''" @click="line.identity.speakerId && copyId(line.identity.speakerId)">{{ line.identity.name || line.speaker }}</span>{{ line.text }}<span v-if="line.words?.length" class="note word-count">{{ t('result.words', line.words.length) }}</span>
-                      <small v-if="line.segmentWarnings.has(line.seg_id)" class="note">{{ tr('本句有附加结果缺失', 'Missing auxiliary data') }}</small>
+                <div v-else-if="!matches.length && !partials.length" class="empty-studio">
+                  <strong>{{ tr('没有符合条件的定稿', 'No matching results') }}</strong>
+                  <button class="btn" @click="resetFilters">{{ tr('重置筛选', 'Reset filters') }}</button>
+                </div>
+                <div v-else class="live-table" role="table" :aria-label="t('panel.result')"
+                  :class="{ descending, 'with-speakers': showSpeakers && voices.size, 'with-events': showEvents && hasEvents, 'with-words': showWords && hasWords }">
+                  <div v-if="matches.length" class="live-columns" role="row">
+                    <span role="columnheader" class="t" :aria-sort="descending ? 'descending' : 'ascending'">
+                      <button :title="sortLabel" @click="descending = !descending">{{ tr('时间', 'Time') }} {{ descending ? '↓' : '↑' }}</button>
                     </span>
+                    <span v-if="showSpeakers && voices.size" role="columnheader" class="live-speaker">{{ tr('说话人', 'Speaker') }}</span>
+                    <span class="tx" role="columnheader">{{ tr('转写内容', 'Transcript') }}</span>
+                    <span v-if="showEvents && hasEvents" class="live-scenes" role="columnheader">{{ tr('事件和场景', 'Events and scenes') }}</span>
+                    <span v-if="showWords && hasWords" class="word-count" role="columnheader">{{ tr('词数', 'Words') }}</span>
                   </div>
-                </template>
-                <template v-if="pageEnd == null">
-                  <div v-for="[segId, text] in partials" :key="segId" class="partial-line">{{ text }}<span class="cursor-blk"></span></div>
-                </template>
+                  <template v-for="(line, i) in visible" :key="line.key">
+                    <div v-if="rounds.length > 1 && (!i || line.sessionId !== visible[i - 1].sessionId)" class="transcript-divider" role="row">
+                      <span role="rowheader">{{ tr('第 ' + line.sessionId + ' 场', 'Session ' + line.sessionId) }}</span>
+                    </div>
+                    <div class="transcript-line" role="row" :data-line="line.key">
+                      <span class="t" role="cell">{{ line.start != null ? fmtMs(line.start) : '—' }}</span>
+                      <span v-if="showSpeakers && voices.size" class="live-speaker" role="cell">
+                        <span v-if="line.identity?.name && line.identity.name !== line.speaker" class="note">{{ line.speaker }} </span>
+                        <component v-if="line.speaker" :is="line.identity.speakerId ? 'button' : 'span'" class="speaker-badge"
+                          :class="'spk-' + spkIdx(line.speaker)" :title="line.identity.speakerId ? line.identity.speakerId + ' · ' + t('spk.idTip') : ''"
+                          @click="line.identity.speakerId && copyId(line.identity.speakerId)">{{ line.identity.name || line.speaker }}</component>
+                        <span v-else class="missing-cell">—</span>
+                      </span>
+                      <span class="tx" role="cell">
+                        <template v-if="line.text?.trim()">{{ line.text }}</template>
+                        <span v-else class="note">{{ tr('无对应字幕', 'No transcript') }}</span>
+                        <small v-if="line.segmentWarnings.has(line.seg_id)" class="notice">{{ tr('本句有附加结果缺失', 'Missing auxiliary data') }}</small>
+                      </span>
+                      <div v-if="showEvents && hasEvents" class="live-scenes" role="cell">
+                        <scene-entry v-if="line.scene || line.scene_scores" :scores="line.scene_scores" :label="line.scene || ''" :field="'live-' + line.key" @resize="followLatest">
+                          <span v-if="line.scene" class="scene-badge" :class="sceneCls(line.scene)">{{ sceneLabel(line.scene) }}{{ scenePct(line.scene_scores, line.scene) }}</span>
+                          <span v-else class="note">{{ tr('场景', 'Scene') }}</span>
+                        </scene-entry>
+                      </div>
+                      <span v-if="showWords && hasWords" class="word-count" role="cell">
+                        <template v-if="line.words?.length">{{ line.words.length }}<span>{{ tr(' 词', ' words') }}</span></template>
+                        <span v-else class="missing-cell">—</span>
+                      </span>
+                    </div>
+                  </template>
+                  <template v-if="pageEnd == null">
+                    <div v-for="[segId, text] in partials" :key="segId" class="partial-line" role="row">
+                      <span role="cell">{{ text }}<span class="cursor-blk"></span></span>
+                    </div>
+                  </template>
+                </div>
               </div>
             </div>
             <section v-if="reviewing" v-show="!logOpen" class="live-review">
-              <label class="actions">{{ tr('会话', 'Session') }}
-                <select id="review-session" class="field" :value="reviewJob.local" @change="review(rounds.find(r => r.local === +$event.target.value))">
-                  <option v-for="round in rounds" :key="round.local" :value="round.local">
-                    {{ tr('第 ' + round.local + ' 场', 'Session ' + round.local) }}
-                    {{ round.options.wav_name === 'stream' ? '' : ' · ' + round.options.wav_name }} · {{ round.data.finals.length }}
-                    {{ round.data.incomplete ? tr('（不完整）', '(incomplete)') : '' }}{{ round.dirty ? ' *' : '' }}
-                  </option>
-                </select>
-              </label>
               <div v-if="reviewJob.gaps.length" class="live-gaps" role="status">
                 <p v-for="(gap, i) in reviewJob.gaps" :key="i">{{ fmtMs(gap.at) }} · {{ gap.reason }}</p>
               </div>

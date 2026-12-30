@@ -39,6 +39,8 @@ Use **Session settings** to adjust noise filtering, segmentation and speaker opt
 
 On `/web-ui/stream`, `stream.partial_results=false` means the service returns whole utterances after a pause or another segment boundary. An incremental service can show tentative text first. Wait for the last result after stopping. Force closing can lose the last utterance. Exports include confirmed text only.
 
+During streaming, select **Time** to reverse the order. **Filter** lets you search, select a speaker within a session, or hide speakers, events and scenes, and word counts. Hiding events also hides scene-only rows. **All originals TXT** keeps every confirmed line in the original order across sessions. Review and recognition details use the same event colors. Select the arrow to see category scores. Sounds can overlap, so their scores need not total 100%. In review, the percentage on the badge is the event confidence reported by the service.
+
 Recording requires HTTPS or a loopback address and microphone permission. Alternatively, stream a short file with browser decoding. Enhanced decoding downloads ffmpeg-wasm from a public CDN only when selected and falls back to native decoding on failure. Use the file page for long recordings. If realtime is unavailable, ask the administrator to check `stream.enabled` and WebSocket upgrades.
 
 ## API integration

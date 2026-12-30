@@ -19,6 +19,28 @@ window.AsrCommon = (function () {
     return ms == null ? '--:--.--' : fmtTime(ms / 1000);
   }
 
+  function popup(dialog, trigger) {
+    const box = trigger.getBoundingClientRect();
+    dialog.showModal();
+    const left = Math.max(8, Math.min(box.right - dialog.offsetWidth, innerWidth - dialog.offsetWidth - 8));
+    const top = box.bottom + 6 + dialog.offsetHeight <= innerHeight ? box.bottom + 6 : Math.max(8, box.top - dialog.offsetHeight - 6);
+    dialog.style.setProperty('--left', left + 'px');
+    dialog.style.setProperty('--top', top + 'px');
+  }
+
+  const sceneNames = { silence: '静音', speech: '语音', singing: '歌唱', music: '音乐', other: '其他' };
+  function sceneLabel(label) {
+    return Object.hasOwn(sceneNames, label) ? tr(sceneNames[label], label[0].toUpperCase() + label.slice(1)) : label;
+  }
+  function sceneCls(label) {
+    const key = (label || '').toLowerCase();
+    if (Object.hasOwn(sceneNames, key)) return 'scene-' + key;
+    // 同一自定义事件在各页保持同色，不依赖出现顺序。
+    let hash = 0;
+    for (const char of key) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+    return 'scene-extra-' + hash % 4;
+  }
+
   /* ISO 时间 → "YYYY-MM-DD HH:MM:SS" */
   function fmtDate(iso) {
     return iso ? iso.replace('T', ' ').substring(0, 19) : '--';
@@ -467,6 +489,44 @@ window.AsrCommon = (function () {
       </span>`,
   };
 
+  // 回听按钮和分项开关互相独立。虚拟列表复用行时，不能把展开状态带给另一条事件。
+  const SceneEntry = {
+    props: { scores: Object, label: String, field: String },
+    emits: ['resize'],
+    setup(props, { emit }) {
+      const opened = Vue.shallowRef(null);
+      const expanded = computed(() => !!props.scores && opened.value === props.scores);
+      function toggle(event) {
+        opened.value = expanded.value ? null : props.scores;
+        const entry = event.currentTarget.parentElement;
+        Vue.nextTick(() => {
+          if (expanded.value) entry.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          emit('resize');
+        });
+      }
+      return { tr, sceneLabel, expanded, toggle };
+    },
+    template: `
+      <div class="scene-entry">
+        <slot></slot>
+        <button v-if="scores && Object.keys(scores).length" type="button" class="score-toggle"
+          :aria-label="sceneLabel(label) + tr('分项得分', ' category scores')" :title="tr('分项得分', 'Category scores')"
+          :aria-expanded="expanded" @click="toggle"><a-icon name="chev" size="15"></a-icon></button>
+        <div v-if="expanded" class="event-scores">
+          <div class="score-title">{{ tr('分项得分', 'Category scores') }}
+            <field-help :field="field" :label="tr('分项得分', 'Category scores')"
+              :text="tr('各类声音分别计分，可以同时出现，合计不一定是 100%。主标签由服务按场景规则判定。',
+                'Categories are scored independently and can overlap. They need not add up to 100%. The service applies scene rules to choose the main label.')"></field-help>
+          </div>
+          <div class="score-line" v-for="(score, key) in scores" :key="key">
+            <span>{{ sceneLabel(key) }}</span>
+            <span class="score-track" aria-hidden="true"><i :style="{ width: Math.min(100, score * 100) + '%' }"></i></span>
+            <span>{{ Math.round(score * 100) }}%</span>
+          </div>
+        </div>
+      </div>`,
+  };
+
   const AppBar = {
     setup() {
       const draft = ref(apiKey.value);
@@ -745,12 +805,13 @@ window.AsrCommon = (function () {
     app.use(naive);
     app.component('a-icon', AIcon);
     app.component('field-help', FieldHelp);
+    app.component('scene-entry', SceneEntry);
     app.component('app-bar', AppBar);
     app.component('tool-panel', ToolPanel);
     app.mount('#app');
     document.getElementById('web-boot')?.remove();
   }
 
-  return { taskPage, docLink, recordFailure, fmtTime, fmtMs, fmtDate, fmtBytes, spkIdx, apiKey, authHeaders, mountApp, tr,
+  return { taskPage, docLink, popup, sceneLabel, sceneCls, recordFailure, fmtTime, fmtMs, fmtDate, fmtBytes, spkIdx, apiKey, authHeaders, mountApp, tr,
     service, ready, refreshService, openKey, syncStoredKey, reportAuth, request, loadPolicy, locale, setLang, langChosen, makeT };
 })();

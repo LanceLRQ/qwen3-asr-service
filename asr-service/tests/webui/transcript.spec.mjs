@@ -585,3 +585,66 @@ for (const legacy of [true, false]) {
     await expect(page.locator('.export-trigger')).toBeInViewport()
   })
 }
+
+test('稿件事件、场景分数与详情统计共用颜色，折叠后仍保留原始事件', async ({ page, fixture }) => {
+  await page.setViewportSize({ width: 1540, height: 840 })
+  await visit(page, fixture, example, {
+    audio_events: [{ label: 'Music', start_ms: 20, end_ms: 650, confidence: .45 },
+      { label: 'Music', start_ms: 660, end_ms: 900, confidence: .81 }],
+    scene_timeline: [{ label: 'speech', start_ms: 5100, end_ms: 6120, confidence: .84,
+      scene_scores: { speech: .76, singing: 0, music: .15 } }],
+  })
+  const events = page.locator('.event-row')
+  await expect(events.locator('.scene-music .event-label')).toHaveText(['Music', 'Music'])
+  await expect(events.locator('.scene-speech .event-label')).toHaveText('语音')
+  const scores = page.locator('.event-scores')
+  await expect(scores).toHaveCount(0)
+  const toggle = page.locator('.events-cell .score-toggle')
+  await expect(toggle).toHaveCount(1)
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  await expect(scores.locator('.score-line > :first-child')).toHaveText(['语音', '歌唱', '音乐'])
+  await expect(scores.locator('.score-line > :last-child')).toHaveText(['76%', '0%', '15%'])
+  await expect(scores.locator('.scene-badge')).toHaveCount(0)
+  expect(await page.locator('audio').evaluate(el => el.currentTime)).toBe(0)
+  await toggle.click()
+  await expect(scores).toHaveCount(0)
+  await expect(events.locator('.event-conf')).toHaveText(['45%', '81%', '84%'])
+  const colors = await events.locator('.scene-badge').evaluateAll(nodes => nodes.map(el => getComputedStyle(el).backgroundColor))
+  expect(colors[0]).not.toBe(colors[2])
+  await expect(page.locator('.event-summary .scene-music')).toHaveCSS('background-color', colors[0])
+  await page.locator('.filter-trigger').click()
+  await page.getByLabel('显示事件和场景').uncheck()
+  await page.getByRole('button', { name: '完成', exact: true }).click()
+  await expect(events).toHaveCount(0)
+  await expect(page.locator('.event-summary .scene-music')).toHaveText('Music · 2')
+  await expect(page.locator('.event-summary .scene-speech')).toHaveText('语音 · 1')
+})
+
+test('窄屏选中行铺满列表，分项展开占满事件区且不触发回听', async ({ page, fixture }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await visit(page, fixture, example, { scene_timeline: [
+    { label: 'singing', start_ms: 500, confidence: .45, scene_scores: { speech: .03, singing: .79, music: .14 } },
+  ] })
+  const item = page.locator('.current .scene-entry')
+  await expect(item.locator('.scene-badge')).toHaveCount(1)
+  await expect(item.locator('.event-label')).toHaveText('歌唱')
+  await expect(item.locator('.event-conf')).toHaveText('45%')
+  await item.locator('.score-toggle').press('Enter')
+  await expect(item.locator('.score-line > :last-child')).toHaveText(['3%', '79%', '14%'])
+  for (const width of [320, 390, 430]) {
+    await page.setViewportSize({ width, height: 824 })
+    expect(await item.evaluate(el => {
+      const row = el.closest('.reader-row')
+      const list = row.closest('.timeline')
+      const cell = el.parentElement
+      const inner = cell.clientWidth - parseFloat(getComputedStyle(cell).paddingInline) * 2
+      return [Math.abs(list.clientWidth - row.offsetWidth), list.offsetWidth - list.clientWidth,
+        Math.abs(el.offsetWidth - inner), Math.abs(el.clientWidth - el.querySelector('.event-scores').offsetWidth),
+        list.scrollWidth - list.clientWidth]
+    })).toEqual([0, 0, 0, 0, 0])
+  }
+  expect(await page.locator('audio').evaluate(el => el.currentTime)).toBe(0)
+  await item.locator('.event-row').click()
+  expect(await page.locator('audio').evaluate(el => el.currentTime)).toBe(.5)
+})

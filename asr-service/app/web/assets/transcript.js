@@ -5,14 +5,8 @@ const [{ documentFor, timed, alignEvents, projectReader }, { useReaderWindow }, 
 ])
 
 const { computed, ref, reactive, watch, nextTick, onBeforeUnmount } = Vue
-const { tr, locale, fmtMs, fmtBytes, spkIdx } = window.AsrCommon
+const { tr, locale, fmtMs, fmtBytes, spkIdx, popup, sceneLabel, sceneCls } = window.AsrCommon
 
-function sceneLabel(label) {
-  return ({
-    silence: tr('静音', 'Silence'), speech: tr('语音', 'Speech'), singing: tr('歌唱', 'Singing'),
-    music: tr('音乐', 'Music'), other: tr('其他', 'Other'),
-  })[label] || label
-}
 function sceneDetails(scores) {
   return Object.entries(scores || {}).map(([label, n]) => sceneLabel(label) + ' ' + Math.round(n * 100) + '%').join(' · ')
 }
@@ -26,13 +20,17 @@ export default {
     const rows = computed(() => doc.read(true))
     const timedRows = doc.rows.filter(timed).sort((a, b) => a.start - b.start)
     const aligned = alignEvents(doc.rows, timedRows, doc.events)
+    const eventCounts = new Map()
+    for (const { label } of doc.events) eventCounts.set(label, (eventCounts.get(label) || 0) + 1)
+    const eventTypes = [...eventCounts].sort((a, b) => b[1] - a[1])
+    const eventLimit = ref(8)
     const speaker = ref(null)
     const showEvents = ref(true)
     const descending = ref(false)
     const filters = ref(null)
-    const projection = computed(() => projectReader(aligned, doc.rows, speaker.value, showEvents.value, descending.value))
+    const projection = computed(() => projectReader(aligned, doc, speaker.value, showEvents.value, descending.value))
     const slots = computed(() => projection.value.slots)
-    const canHideEvents = doc.rows.length && (doc.events.length || doc.rows.some(row => row.scene && row.scene !== 'speech'))
+    const canHideEvents = doc.rows.length && (doc.events.length || doc.rows.some(row => row.sceneOnly || row.scene && row.scene !== 'speech'))
     const filterHelp = computed(() => tr('筛选与排序只影响列表。复制和导出仍保留全部片段及原始顺序。',
       'Filters and sorting only affect the list. Copy and export keep all segments in their original order.'))
     const sortable = aligned.some(slot => slot.start != null) && aligned.length > 1
@@ -91,6 +89,9 @@ export default {
     watch([speaker, descending], () => {
       selected.value = projection.value.order[0] ?? -1
     }, { flush: 'sync' })
+    watch(projection, ({ order }) => {
+      if (rank.value < 0) selected.value = order[0] ?? -1
+    })
     watch(showEvents, () => nextTick(() => {
       if (rank.value >= 0) reveal(projection.value.positions[selected.value])
     }))
@@ -135,7 +136,7 @@ export default {
     const inspector = ref(null)
     const docked = ref(false)
     // 矮窗口没有双栏的可用高度，避免长 JSON 把底部操作挤出视口。
-    const resize = new ResizeObserver(() => {
+    function updateLayout() {
       const wide = reader.value.getBoundingClientRect().width >= 966 && innerHeight >= 540
       if (wide !== docked.value) {
         actions.value?.close()
@@ -143,9 +144,11 @@ export default {
         rawOpen.value = false
         docked.value = wide
       }
-    })
+    }
+    const resize = new ResizeObserver(updateLayout)
     watch(reader, el => {
       if (el) {
+        updateLayout()
         resize.observe(el)
         resize.observe(document.documentElement)
       }
@@ -160,14 +163,6 @@ export default {
     }
     const actions = ref(null)
     const menu = ref('')
-    function popup(dialog, trigger) {
-      const box = trigger.getBoundingClientRect()
-      dialog.showModal()
-      const left = Math.max(8, Math.min(box.right - dialog.offsetWidth, innerWidth - dialog.offsetWidth - 8))
-      const top = box.bottom + 6 + dialog.offsetHeight <= innerHeight ? box.bottom + 6 : Math.max(8, box.top - dialog.offsetHeight - 6)
-      dialog.style.setProperty('--left', left + 'px')
-      dialog.style.setProperty('--top', top + 'px')
-    }
     function openActions(mode, trigger) {
       menu.value = mode
       nextTick(() => popup(actions.value, trigger))
@@ -407,9 +402,9 @@ export default {
       }
     }
     watch(() => doc.state.version, () => { issues.value = []; info.value = copying.value = '' })
-    return { tr, fmtBytes, timed, clock, stamp, hover, paused, volume, muted, wordRuns, voices, speakerLimit, jump, foundIndices, sceneLabel, sceneDetails, spkIdx, doc, rows, view, modes, moveTab, rawOpen, warningTags,
+    return { tr, fmtBytes, timed, clock, stamp, hover, paused, volume, muted, wordRuns, voices, speakerLimit, jump, foundIndices, sceneLabel, sceneCls, sceneDetails, eventTypes, eventLimit, spkIdx, doc, rows, view, modes, moveTab, rawOpen, warningTags,
       formats, formatNames, reader, inspector, docked, filters, actions, menu, popup, openActions,
-      canHideEvents, filterHelp, speaker, hasUnknown, showEvents, sortable, descending, sortLabel, projection, rank,
+      slots, canHideEvents, filterHelp, speaker, hasUnknown, showEvents, sortable, descending, sortLabel, projection, rank,
       desktop, activePanel, panels, paired, visible, limits, changed, dirty, viewport, windowed, top, measure, selected, following, playing, player, hasTime, time,
       playbackMs, tracks, scrub, speed, playbackError, query, matches, select, search, seek, updateTime, follow, manualScroll,
       audioPicker, linkDialog, candidate, duration, durationUnknown, minimumDuration, mismatch, discardCandidate, propose, link,
@@ -473,7 +468,7 @@ export default {
         </div>
         <p v-if="playbackError" class="note" role="alert">{{ tr('浏览器未能播放，请检查文件或换一种格式。', 'Playback failed. Check the file or try another format.') }}</p>
       </div>
-      <p v-else class="note">{{ tr('本场未保存录音，无法回听。', 'This session has no saved audio to play back.') }}</p>
+
 
       <div class="review-body">
         <div class="reading-pane" ref="reading" tabindex="-1">
@@ -508,7 +503,7 @@ export default {
               <button v-if="voices.length || canHideEvents" class="btn filter-trigger" aria-haspopup="dialog"
                 :aria-pressed="speaker !== null || !showEvents" @click="popup(filters, $event.currentTarget)"
                 :aria-label="tr('列表筛选', 'List filters')" :title="tr('列表筛选', 'List filters')">
-                <a-icon name="filter"></a-icon><span>{{ speaker == null ? tr('筛选', 'Filter') : rows[projection.order[0]].label || tr('未区分', 'Unattributed') }}</span>
+                <a-icon name="filter"></a-icon><span>{{ speaker == null ? tr('筛选', 'Filter') : rows[projection.order[0]]?.label || speaker || tr('未区分', 'Unattributed') }}</span>
               </button>
             </div>
             <button v-if="!docked" class="btn quiet details-link" @click="inspector.showModal()">
@@ -526,6 +521,7 @@ export default {
             :aria-label="rows.length ? null : tr('事件和场景', 'Events and scenes')" tabindex="0"
             @scroll="top = $event.target.scrollTop" @wheel.passive="manualScroll" @touchmove.passive="manualScroll"
             @pointerdown.self="manualScroll" @keydown.page-up="manualScroll" @keydown.page-down="manualScroll">
+            <p v-if="!slots.length" class="note">{{ tr('没有符合条件的片段', 'No matching segments') }}</p>
             <div :style="windowed.style" :key="JSON.stringify([speaker, showEvents, descending])">
               <div v-for="{ slot, row, events, remaining, expanded } in visible" :key="slot" :ref="el => measure(el, slot)" :data-slot="slot"
                 class="reader-row" :class="{ current: row?.index === selected, 'event-only': !row }">
@@ -541,7 +537,7 @@ export default {
                         :title="tr('本稿改名', 'Rename here')" :aria-label="tr('本稿改名', 'Rename here') + ' ' + row.label"
                         @click="openEditor(row, 'alias')">{{ row.label }}</button>
                       <span v-else-if="row.label" class="note">{{ row.label }}</span>
-                      <span v-if="showEvents && !paired && row.scene && row.scene !== 'speech'" class="note" :title="sceneDetails(row.scores)">{{ sceneLabel(row.scene) }}</span>
+                      <span v-if="showEvents && !paired && row.scene && row.scene !== 'speech'" class="scene-badge" :class="sceneCls(row.scene)" :title="sceneDetails(row.scores)">{{ sceneLabel(row.scene) }}</span>
                       <span v-if="row.changed" class="note">{{ tr('已校对 · 按句定位', 'Edited · segment timing') }}</span>
                       <span v-if="row.warnings.length" class="note">{{ tr('本句有附加结果缺失', 'Missing auxiliary data') }}</span>
                     </div>
@@ -557,6 +553,7 @@ export default {
                           <template v-else>{{ part.text }}</template>
                         </template>
                       </template>
+                      <span v-else-if="row.sceneOnly && !row.changed" class="note">{{ tr('无对应字幕', 'No transcript') }}</span>
                       <template v-else>{{ row.text }}</template>
                     </div>
                     <div v-if="selected === row.index && !wordRuns && row.words.length && view !== 'text' && src && !row.failed" class="word-list">
@@ -574,14 +571,16 @@ export default {
                 </div>
                 <div v-if="events.length || (paired && row?.scene && row.scene !== 'speech')" class="events-cell"
                   :aria-label="tr('事件和场景', 'Events and scenes')" role="group">
-                  <span v-if="paired && row?.scene && row.scene !== 'speech'" class="scene-badge" :title="sceneDetails(row.scores)">{{ sceneLabel(row.scene) }}</span>
-                  <button v-for="(event, i) in events" :key="i" class="event-row"
-                    :disabled="!src || event.start == null || event.start < 0" @click="seek(event.start)">
-                    <span class="event-label">{{ sceneLabel(event.label) }}</span>
-                    <span v-if="event.confidence != null" class="event-conf">{{ Math.round(event.confidence * 100) }}%</span>
-                    <span class="event-span">{{ event.start == null ? '—' : stamp(event.start) }}<template v-if="event.end != null"> – {{ stamp(event.end) }}</template></span>
-                    <span v-if="event.scores" class="event-scores">{{ sceneDetails(event.scores) }}</span>
-                  </button>
+                  <span v-if="paired && row?.scene && row.scene !== 'speech' && !events.some(e => e.label === row.scene)" class="scene-badge" :class="sceneCls(row.scene)" :title="sceneDetails(row.scores)">{{ sceneLabel(row.scene) }}</span>
+                  <scene-entry v-for="(event, i) in events" :key="i" :label="event.label" :scores="event.scores" :field="'event-' + slot + '-' + i">
+                    <button class="event-row" :disabled="!src || event.start == null || event.start < 0" @click="seek(event.start)">
+                      <span class="scene-badge" :class="sceneCls(event.label)">
+                        <span class="event-label">{{ sceneLabel(event.label) }}</span>
+                        <span v-if="event.confidence != null" class="event-conf" :title="tr('置信度', 'Confidence')">{{ Math.round(event.confidence * 100) }}%</span>
+                      </span>
+                      <span class="event-span">{{ event.start == null ? '—' : stamp(event.start) }}<template v-if="event.end != null"> – {{ stamp(event.end) }}</template></span>
+                    </button>
+                  </scene-entry>
                   <button v-if="remaining || expanded" class="more-events" @click="limits.set(row.index, remaining ? events.length + 20 : 3)">
                     {{ remaining ? tr('显示更多', 'Show more') + ' · ' + remaining : tr('收起', 'Collapse') }}
                   </button>
@@ -656,6 +655,11 @@ export default {
                   <template v-if="doc.events.length || !rows.length"><dt>{{ tr('事件和场景', 'Events and scenes') }}</dt><dd>{{ doc.events.length }}</dd></template>
                   <template v-if="doc.duration != null"><dt>{{ tr('音频时长', 'Audio duration') }}</dt><dd>{{ doc.duration }} s</dd></template>
                 </dl>
+                <div v-if="eventTypes.length" class="event-summary" role="group" :aria-label="tr('事件分布', 'Event breakdown')">
+                  <span v-for="[label, count] in eventTypes.slice(0, eventLimit)" :key="label" class="scene-badge" :class="sceneCls(label)">
+                    {{ sceneLabel(label) }} · {{ count }}</span>
+                  <button v-if="eventLimit < eventTypes.length" class="btn quiet" @click="eventLimit += 8">{{ tr('显示更多', 'Show more') }}</button>
+                </div>
                 <section v-if="voices.length" class="voice-summary">
                   <h3>{{ tr('说话人', 'Speakers') }} <span class="note">{{ voices.length }}</span></h3>
                   <button v-for="voice in voices.slice(0, speakerLimit)" :key="voice.speaker" class="speaker-jump"
@@ -667,6 +671,7 @@ export default {
                   <button v-if="speakerLimit < voices.length" class="btn quiet" @click="speakerLimit += 8">{{ tr('显示更多', 'Show more') }}</button>
                 </section>
                 <div class="file-details stack">
+                  <p v-if="doc.source === 'live' && !src" class="note">{{ tr('本场未保存录音，无法回听。', 'This session has no saved audio to play back.') }}</p>
                   <p v-if="job.id" class="note">{{ tr('任务编号', 'Task ID') }}<br>{{ job.id }}</p>
                   <span v-if="job.playbackFile" class="note">{{ job.playbackFile.name }}</span>
                   <slot></slot>

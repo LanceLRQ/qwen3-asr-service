@@ -33,6 +33,7 @@ export function normalizeTranscript(raw, source = 'file', enrollments) {
     return {
       index, text: seg.text ?? '', failed: seg.text === '[识别失败]',
       start, end, words: validWords ? words.filter(timed) : [], speaker: seg.speaker, label, person,
+      sceneOnly: !!(seg.scene || seg.scene_scores) && !seg.text?.trim(),
       scene: seg.scene, scores: seg.scene_scores, segId: seg.seg_id, warnings: seg.warnings || [],
     }
   })
@@ -71,10 +72,10 @@ export function alignEvents(rows, timedRows, events) {
 }
 
 // 只改变显示顺序。行号仍指向原稿，搜索、跟随和虚拟滚动都使用同一份映射。
-export function projectReader(slots, rows, speaker, showEvents, descending) {
+export function projectReader(slots, { rows, edits }, speaker, showEvents, descending) {
   const view = slots.filter(({ index }) => index == null
     ? showEvents && speaker == null
-    : speaker == null || (rows[index].speaker || '') === speaker)
+    : (showEvents || !rows[index].sceneOnly || edits.has(index)) && (speaker == null || (rows[index].speaker || '') === speaker))
   const direction = descending ? -1 : 1
   view.sort((a, b) => {
     if (a.start == null || b.start == null) return (a.start == null) - (b.start == null)
@@ -136,7 +137,7 @@ export function documentFor(job) {
     return original.rows.map(row => {
       const name = edited && aliases.get(row.speaker)
       const textChanged = edited && edits.has(row.index)
-      const label = name || row.label || (original.hasSpeakers && !row.failed ? tr('未区分', 'Unattributed') : '')
+      const label = name || row.label || (original.hasSpeakers && !row.failed && !row.sceneOnly ? tr('未区分', 'Unattributed') : '')
       if (!textChanged && label === row.label) return row
       return { ...row, label, text: textChanged ? edits.get(row.index) : row.text,
         changed: textChanged, words: textChanged ? [] : row.words }
