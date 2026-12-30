@@ -224,11 +224,13 @@ class DocsSite:
         title = next((line[2:].strip() for line in text.splitlines() if line.startswith("# ")), path.name)
 
         rel_to_slug = {v["relpath"]: k for k, v in registry.items()}
+        is_readme = slug in ("readme", "readme_zh")
         md = markdown.Markdown(
             extensions=[
                 "tables",
                 "fenced_code",
                 "toc",
+                *(["md_in_html"] if is_readme else []),
                 _LinkRewriteExtension(posixpath.dirname(info["relpath"]), rel_to_slug),
             ],
             extension_configs={"toc": {"slugify": _github_slugify}},
@@ -236,7 +238,7 @@ class DocsSite:
         # 中英对侧 slug（仅当对侧存在时注入）：供前端语言切换/首访自动跳版本
         is_en, _, alt = _slug_lang(slug)
         skill = ""
-        if slug in ("readme", "readme_zh"):
+        if is_readme:
             source = self.repo_root / SKILL_FILE
             try:
                 if source.is_file() and source.resolve() == source:

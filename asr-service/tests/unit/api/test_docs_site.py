@@ -183,6 +183,20 @@ def test_skill_missing_or_symlink_does_not_expose_other_files(fake_repo):
     assert empty in page and "private skill" not in page
 
 
+@pytest.mark.parametrize("slug, other, anchor", [
+    ("readme", "readme_zh", "quick-start"),
+    ("readme_zh", "readme", "快速开始"),
+])
+def test_readme_intro_keeps_markdown_and_local_links(slug, other, anchor):
+    page = DocsSite(Path(__file__).resolve().parents[4]).render_doc_page(slug)
+    intro, body = page.split('<div align="center">', 1)[1].split("</div>", 1)
+    assert "<h1 " in intro and "Qwen3-ASR Service</h1>" in intro
+    assert intro.count("<img ") == 7
+    assert f'href="/web-ui/docs/{other}"' in intro
+    assert f'href="#{anchor}"' in intro and f'id="{anchor}"' in body
+    assert "start" in body and ".webp" in body
+
+
 def test_repository_readmes_offer_the_same_skill_url_and_prompt():
     site = DocsSite(Path(__file__).resolve().parents[4])
     url = "https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md"
