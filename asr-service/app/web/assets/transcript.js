@@ -301,7 +301,7 @@ export default {
       player.value?.pause()
       Object.assign(edit, {
         kind, key: kind === 'alias' ? row.speaker : row.index,
-        value: kind === 'alias' ? row.label : row.text,
+        value: kind === 'alias' ? row.label : doc.edits.get(row.index) ?? doc.rows[row.index].text,
       })
       nextTick(() => editor.value.showModal())
     }
@@ -345,6 +345,9 @@ export default {
         diarize: tr('说话人分离不完整', 'Incomplete diarization'),
         asr: tr('部分转写失败', 'Incomplete transcript'),
         language: tr('语种提示未生效', 'Language hint ignored'),
+        context: tr('场景提示未完全生效', 'Context not fully applied'),
+        hotwords: tr('热词未完全生效', 'Hotwords not fully applied'),
+        with_itn: tr('阅读稿未完整生成', 'ITN unavailable or incomplete'),
         identify_speakers: tr('声纹匹配受限', 'Limited voice matching'),
         return_speaker_id: tr('说话人编号缺失', 'Missing speaker IDs'),
         'speaker_id_threshold/margin': tr('匹配阈值未生效', 'Thresholds ignored'),
@@ -377,7 +380,8 @@ export default {
       issuePage.value = 0
       const edited = format !== 'json' && changed.value && variant.value === 'edited'
       const version = doc.state.version
-      const snapshot = { rows: doc.read(edited), raw: doc.raw, events: doc.events, partial: doc.partial, lang: locale.value }
+      const reading = changed.value && !edited ? 'original' : doc.state.reading
+      const snapshot = { rows: doc.read(edited, reading), raw: doc.raw, events: doc.events, partial: doc.partial, lang: locale.value }
       try {
         const { renderExport, downloadFile, exportName } = await (attempts ?
           import('./export.js?retry=' + attempts) : import('./export.js'))
@@ -387,7 +391,7 @@ export default {
           else await navigator.clipboard.writeText(text).catch(() => { copying.value = text })
           if (!copying.value) info.value = tr('已复制', 'Copied')
         } else {
-          downloadFile(exportName(props.job.name, props.job.id, edited, format), text, format)
+          downloadFile(exportName(props.job.name, props.job.id, edited, format, reading), text, format)
           if (edited) doc.state.saved = version
           if (format !== 'json') emit('saved', props.job)
         }
@@ -478,6 +482,11 @@ export default {
                 <button class="btn" v-for="[id, title] in modes" :key="id" :id="'mode-' + id" role="tab"
                   :aria-selected="id === view" :tabindex="id === view ? 0 : -1" aria-controls="reader-text" @click="view = id">{{ title }}</button>
               </div>
+              <select v-if="doc.hasDisplay" class="field" id="reading-version" v-model="doc.state.reading"
+                :aria-label="tr('阅读版本', 'Reading version')">
+                <option value="original">{{ tr('原稿', 'Original') }}</option>
+                <option value="display">{{ tr('阅读稿', 'Normalized') }}</option>
+              </select>
               <div class="actions sentence-nav">
                 <button class="iconbtn" :disabled="rank <= 0" :aria-label="tr('上一句', 'Previous segment')" @click="select(projection.order[rank - 1], true)">
                   <a-icon name="back"></a-icon></button>

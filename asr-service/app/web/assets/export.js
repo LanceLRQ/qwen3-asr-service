@@ -70,9 +70,9 @@ export function renderExport(format, { rows = [], events = [], raw, partial = fa
   return lines.join('\n')
 }
 
-export function exportName(originalFilename, id, edited, format) {
+export function exportName(originalFilename, id, edited, format, reading = 'original') {
   const base = (originalFilename || '').split(/[\\/]/).pop().replace(/\.[^.]+$/, '').replace(/^[.\s]+/, '')
-  const version = format === 'json' ? 'raw' : edited ? 'edited' : 'original'
+  const version = format === 'json' ? 'raw' : edited ? 'edited' : reading
   // 仅截短原文件名，保留完整任务号，便于区分同名上传。
   const name = [...(base || 'transcript')].slice(0, 48).join('')
   return [name, id, version].filter(Boolean).join('-').replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, '_') + '.' + format

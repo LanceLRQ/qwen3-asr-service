@@ -1,12 +1,13 @@
 import './common.js'
 import { LanguagePicker, ParamHelp } from './parameters.js'
-import { fileFeatures, fileOptions } from './capabilities.js'
+import { fileFeatures, fileOptions, isChinese } from './capabilities.js'
 import { useTasks, active, statusText, taskNote, explain } from './tasks.js'
 
 const { computed, ref, reactive, watch, shallowRef, onBeforeUnmount } = Vue
 const { tr, service, ready, refreshService, loadPolicy, openKey, syncStoredKey, fmtBytes, fmtDate, fmtTime, mountApp, locale } = window.AsrCommon
 
 const defaultSettings = () => ({
+  context: '', hotwords: '', withItn: false,
   language: '', tagOnly: false, tagScene: true, scenePreset: '', identifySpeakers: false, returnSpeakerId: false,
   adv: { withWords: null, diarize: null, withPunc: null, maxSegment: null, idThreshold: null, idMargin: null },
 })
@@ -32,6 +33,16 @@ mountApp({
     const settings = reactive(defaultSettings())
     const srv = computed(() => fileFeatures(service.caps))
     const options = computed(() => fileOptions(service.caps, settings))
+    const words = computed(() => options.value.hotwords || [])
+    const promptError = computed(() => {
+      const context = options.value.context || ''
+      if ([...context].length > 512) return tr('场景限 512 个字符', 'Context limit is 512 characters')
+      if (words.value.length > 64 || words.value.some(word => [...word].length > 64)) {
+        return tr('最多 64 个热词，每个词限 64 个字符', 'Up to 64 terms of 64 characters each')
+      }
+      const prompt = [context, words.value.join(' ')].filter(Boolean).join('\n')
+      return [...prompt].length > 1024 ? tr('场景与热词合计限 1024 个字符', 'Combined limit is 1024 characters') : ''
+    })
     const demoDialog = ref(null)
     const exampleBusy = ref(false)
     const exampleFailed = ref(false)
@@ -99,7 +110,10 @@ mountApp({
     const language = computed(() => service.caps?.languages_auto ?
       tr('自动检测', 'Detect automatically') : tr('服务默认', 'Service default'))
     const differences = computed(() => Object.entries(options.value).filter(([key]) => key !== 'language').map(([key, value]) => {
+      if (key === 'context') return tr('场景提示', 'Context')
+      if (key === 'hotwords') return tr('热词', 'Hotwords') + ' ' + value.length
       const label = {
+        with_itn: tr('中文阅读稿', 'Chinese ITN'),
         with_words: tr('词时间', 'Words'), with_punc: tr('额外标点恢复', 'Restore punctuation'),
         diarize: tr('分人', 'Diarization'), identify_speakers: tr('声纹匹配', 'Identify'),
         return_speaker_id: tr('声纹 ID', 'Speaker ID'), speaker_id_threshold: tr('识别阈值', 'Threshold'),
@@ -156,6 +170,8 @@ mountApp({
     const bundling = ref(false)
     const exportFormat = ref('txt')
     const selected = computed(() => tasks.batches.flatMap(batch => batch.rows.filter(job => job.selected)))
+    const hasReading = computed(() => selected.value.some(job => job.document ? job.document.state.reading === 'display' :
+      job.data?.result?.segments?.some(segment => segment.display_text)))
     const pending = computed(() => tasks.batches.some(batch =>
       batch.rows.some(job => ['draft', 'waiting', 'uploading', 'uncertain'].includes(job.status))))
     const draftCount = computed(() => current.value?.batch?.rows.filter(job => job.status === 'draft').length || 0)
@@ -183,7 +199,7 @@ mountApp({
       }
     }
     const reuseSource = ref(null)
-    function reuse(job) {
+    function reuse(job, sameDraft = false) {
       const tag = job.path === 'audio/tag'
       const purpose = tag ? 'events' : job.purpose || 'general'
       settings.language = ''
@@ -194,6 +210,11 @@ mountApp({
       if (tag) settings.tagScene = opts.with_scene ?? true
       if (!tag) {
         settings.language = opts.language ?? ''
+        settings.withItn = !!opts.with_itn
+        if (sameDraft) {
+          settings.context = opts.context || ''
+          settings.hotwords = opts.hotwords?.join('\n') || ''
+        }
         const adv = settings.adv
         // 有快照时，字段省略代表“服务默认”，不能沿用用途预设的开启值。
         adv.withWords = srv.value.align && (opts.with_words !== false || srv.value.omitWords) ? opts.with_words ?? null : null
@@ -222,7 +243,7 @@ mountApp({
       if (job?.batch === previous?.batch) return
       if (previous?.batch && previous.status === 'draft') previous.batch.draft = draftOptions()
       settings.identifySpeakers = false
-      if (job?.batch && job.status === 'draft') reuse(job.batch.draft || {})
+      if (job?.batch && job.status === 'draft') reuse(job.batch.draft || {}, true)
     }, { flush: 'sync' })
     function retry(job) {
       if (!canSwitch() || job.issue?.status === 401) return
@@ -250,7 +271,7 @@ mountApp({
       reuse({})
     }
     const configuring = computed(() => !current.value || current.value.status === 'draft')
-    const canSubmit = computed(() => !unavailable.value && tasks.canUpload.value && current.value?.status === 'draft' &&
+    const canSubmit = computed(() => !promptError.value && !unavailable.value && tasks.canUpload.value && current.value?.status === 'draft' &&
       (settings.tagOnly ? srv.value.tagging : !!service.caps?.offline_api))
     const toggles = computed(() => [
       ['withWords', tr('词时间', 'Word timestamps'), srv.value.align, srv.value.omitWords],
@@ -271,6 +292,7 @@ mountApp({
     function send() {
       if (!canSubmit.value) return
       tasks.enqueue(current.value, preset.value, settings.tagOnly ? 'audio/tag' : 'asr', options.value)
+      settings.context = settings.hotwords = ''
       settings.identifySpeakers = false
     }
     const picker = ref(null)
@@ -340,6 +362,7 @@ mountApp({
     }
     watch(() => service.credentialChange, () => {
       editedJobs.clear()
+      settings.context = settings.hotwords = ''
       batchReport.value = reuseSource.value = null
       if (current.value?.status !== 'draft') reuse({})
     })
@@ -392,10 +415,10 @@ mountApp({
     const statuses = ['pending', 'processing', 'completed', 'failed', 'cancelled']
     return { ...tasks, openJob, tr, service, ready, refreshService, active, statusText, taskNote, explain, statuses, openKey, syncStoredKey, uploading,
       configuring, sampleParts, sampleLength, sampleAudio, sampleTime, playingSample, listenFailed, listen,
-      picker, pick, settings, srv, canSubmit, toggles, identifyAllowed, send, fmtBytes, fmtDate,
+      picker, pick, settings, srv, canSubmit, toggles, identifyAllowed, send, fmtBytes, fmtDate, isChinese, words, promptError,
       demoDialog, example, cancelExample, retry, exampleBusy, exampleFailed, sampleAvailable, license, dragging, home, duration, fmtTime,
       preset, applyPreset, purposes, language, unavailable, differences, deleteJob, policyText, loadPolicy,
-      showQueue, pending, draftCount, reuseSource, useWithNewFile, batchReport, bundling, exportFormat, selected, selectCompleted, downloadBatch,
+      showQueue, pending, draftCount, reuseSource, useWithNewFile, batchReport, bundling, exportFormat, selected, hasReading, selectCompleted, downloadBatch,
       transfer, uploaded, processing, percent, size, peak, audioSrc, dirtyChange, Reader, loadReader, loadFailed }
   },
   template: `
@@ -662,13 +685,13 @@ mountApp({
               <h2>{{ tr('本页文件', 'Files on this page') }}</h2>
               <div v-if="batches.some(b => b.rows.some(j => j.status === 'completed'))" class="actions">
                 <button class="btn quiet" @click="selectCompleted">{{ tr('选中成功项', 'Select completed') }}</button>
-                <select class="field" v-model="exportFormat" :aria-label="tr('原稿格式', 'Original format')">
+                <select class="field" v-model="exportFormat" :aria-label="hasReading ? tr('打包格式', 'Batch format') : tr('原稿格式', 'Original format')">
                   <option v-for="format in ['txt','srt','vtt','json']" :key="format" :value="format">{{ format.toUpperCase() }}</option>
                 </select>
                 <field-help field="batch-format" :label="tr('批量导出', 'Batch export')"
-                  :text="tr('TXT 用于阅读，SRT、VTT 用于字幕，JSON 保留原始数据。批量打包仅包含已选的成功任务，不含本地校对。', 'TXT is plain text, SRT and VTT are subtitles, JSON preserves raw data. Batch export includes selected successful jobs without local edits.')"></field-help>
+                  :text="tr('TXT、SRT、VTT 跟随各任务的阅读版本，不含本地校对。JSON 保留原始数据。', 'TXT, SRT and VTT follow the reading version of each task without local edits. JSON preserves the raw data.')"></field-help>
                 <button id="batch-export" class="btn" :disabled="bundling || !selected.length" @click="downloadBatch">
-                  {{ tr('打包原稿', 'Export originals') }} · {{ selected.length }}
+                  {{ hasReading ? tr('打包所选', 'Export selected') : tr('打包原稿', 'Export originals') }} · {{ selected.length }}
                 </button>
               </div>
             </div>
@@ -752,6 +775,22 @@ mountApp({
                 {{ tr('服务默认', 'Service default') }}{{ srv.defaults.max_segment != null ? ' · ' + srv.defaults.max_segment + ' s' : '' }}
               </button><span>30 s</span></div>
             </div>
+            <details id="enhancements" v-if="!settings.tagOnly && (srv.context || srv.hotwords || srv.itn)">
+              <summary>{{ tr('转写增强（实验性）', 'Transcription enhancements (experimental)') }}</summary>
+              <template v-if="srv.context">
+                <label for="context">{{ tr('场景提示', 'Context') }}</label>
+                <textarea class="field" id="context" name="context" rows="2" v-model="settings.context" autocomplete="off"
+                  :placeholder="tr('例如，这是一段电力调度通话。', 'For example, a power dispatch call.')"></textarea>
+              </template>
+              <template v-if="srv.hotwords">
+                <label for="hotwords">{{ tr('热词，每行一个', 'Hotwords, one per line') }} · {{ words.length }} / 64</label>
+                <textarea class="field" id="hotwords" name="hotwords" rows="3" v-model="settings.hotwords" autocomplete="off" spellcheck="false"></textarea>
+              </template>
+              <label v-if="srv.itn"><input name="with_itn" type="checkbox" v-model="settings.withItn" :disabled="!isChinese(settings.language)">
+                {{ tr('逆文本规范化（ITN）', 'Chinese ITN') }}</label>
+              <p class="note" v-if="srv.itn && !isChinese(settings.language)">{{ tr('选定中文后可生成阅读稿。', 'Select Chinese to enable ITN.') }}</p>
+            </details>
+            <p v-if="promptError" class="notice" role="alert">{{ promptError }}</p>
             <details id="advanced" v-if="!settings.tagOnly || (settings.tagScene && service.caps?.scene_presets?.length)">
               <summary>{{ tr('高级设置', 'Advanced settings') }}</summary>
               <template v-if="!settings.tagOnly">

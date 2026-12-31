@@ -1185,6 +1185,7 @@ body.dark .scene-other   { color: #ffcb68; }
 .file-options > .adv-field :is(select, input) { width: 100%; font-weight: 400; }
 .file-options details { border-block: 1px solid var(--line); }
 .file-options details label { margin: 8px 0; }
+.file-options details textarea { width: 100%; height: auto; resize: vertical; }
 .file-options details :is(select, input[type=number]) { width: 50%; }
 .file-options details p { margin-block: 8px; }
 .segment-control input[type=number] { width: 88px; text-align: right; font-variant-numeric: tabular-nums; }
