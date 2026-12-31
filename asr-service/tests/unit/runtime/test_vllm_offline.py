@@ -651,17 +651,20 @@ def test_failed_echo_retry_preserves_other_chunks_without_words(monkeypatch, tmp
     assert [s["text"] for s in result["segments"]] == ["保留。", "[识别失败]"]
 
 
-def test_failed_echo_between_timed_chunks_only_marks_the_failed_segment(monkeypatch, tmp_path):
+@pytest.mark.parametrize(("left", "right", "expected"), [
+    ("前句。", "后句。", "前句。后句。"), ("110", "220", "110 220"), ("call", "dispatch", "call dispatch"),
+])
+def test_failed_echo_between_timed_chunks_only_marks_the_failed_segment(monkeypatch, tmp_path, left, right, expected):
     _prog_patch(monkeypatch, tmp_path, 400.0)
     engine = _Engine(chunk_results=[None, None, None])
 
     def predict(audio, *, language, with_words, chunk_id, context=""):
-        text = ["前句。", "芦汀线 白沙线", "后句。"][int(chunk_id)]
+        text = [left, "芦汀线 白沙线", right][int(chunk_id)]
         return _trans(text, [(text, 0, 0.6)])
 
     engine.transcribe = predict
     result = vo.run_vllm_offline(engine, "/x.wav", options={"hotwords": ["芦汀线", "白沙线"]})
-    assert result["full_text"] == "前句。后句。"
+    assert result["full_text"] == expected
     assert result["warnings"] == ["hotwords", "asr"]
     first, failed, last = result["segments"]
     assert failed == {"text": "[识别失败]", "start": 2.0, "end": 4.0}

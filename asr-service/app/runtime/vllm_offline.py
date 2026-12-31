@@ -99,28 +99,28 @@ def run_vllm_offline(engine, audio_path, *, language=None, options=None, identif
         if transcribed is None:                       # 转写途中取消
             return _result([], "", language, engine, warnings)
         transcribed = [c for c in transcribed if c["text"].strip()]
-        failures = sum(c["text"] == "[识别失败]" for c in transcribed)
-        if failures:
-            if failures == len(transcribed):
+        successful = [c for c in transcribed if c["text"] != "[识别失败]"]
+        has_failures = len(successful) != len(transcribed)
+        if has_failures:
+            if not successful:
                 raise TranscriptionError("本地识别失败，未获得有效转写")
             warnings.append("asr")
         if not language:
             language = next((c["language"] for c in transcribed if c["language"]), None)
         if transcribed and opts.get("with_punc") is False:
             warnings.append("with_punc")  # 原生标点不可关闭
-        if opts.get("with_punc") is True and any(
-                c["text"] != "[识别失败]" and not has_sentence_punctuation(c["text"]) for c in transcribed):
+        if opts.get("with_punc") is True and any(not has_sentence_punctuation(c["text"]) for c in successful):
             warnings.append("with_punc")
-        if transcribed:
-            transcribed[0]["text"] = transcribed[0]["text"].lstrip()
-            transcribed[-1]["text"] = transcribed[-1]["text"].rstrip()
-        for left, right in zip(transcribed, transcribed[1:]):
+        if successful:
+            successful[0]["text"] = successful[0]["text"].lstrip()
+            successful[-1]["text"] = successful[-1]["text"].rstrip()
+        for left, right in zip(successful, successful[1:]):
             separator = chunk_separator(left["text"], right["text"])
             if cuts and left["text"].endswith((".", "?", "!")) and re.match(r"[A-Za-z0-9]", right["text"]):
                 separator = " "
             right["text"] = separator + right["text"]
-        full_text = "".join(chunk["text"] for chunk in transcribed if chunk["text"] != "[识别失败]")
-        if failures or ((want_words or diar is not None) and any(not c["words"] for c in transcribed)):
+        full_text = "".join(chunk["text"] for chunk in successful)
+        if has_failures or ((want_words or diar is not None) and any(not c["words"] for c in successful)):
             segments = []
             for c in transcribed:
                 if c["words"]:
