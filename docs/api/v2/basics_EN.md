@@ -201,7 +201,7 @@ The following excerpt shows a standard deployment with both compatibility APIs a
 | Native vLLM streaming | Energy endpoint and Silero speech detection | Native | No | No | Yes |
 | Remote streaming | Energy endpoint and FSMN speech detection | Separate streaming server | No | No | Yes, one session |
 
-`features` and `stream.features` describe `vad`, `punctuation`, `word_timestamps`, `speaker_labels` and `partial_results`. A remote deployment with a local aligner can report the following for `features.word_timestamps`.
+Both offline `features` and real-time `stream.features` describe `vad`, `punctuation`, `word_timestamps`, `speaker_labels` and `partial_results`. The `context`, `hotwords` and `itn` entries appear only in offline `features`. Each entry has three fields. A remote deployment with a local aligner can report the following for `features.word_timestamps`.
 
 ```json
 {"native": null, "auxiliary": "aligner", "can_disable": true}
@@ -209,6 +209,7 @@ The following excerpt shows a standard deployment with both compatibility APIs a
 
 - `native` describes what the transcription backend can return. `null` means unconfirmed. The upstream `/models` list confirms only a model alias. Remote offline `languages_auto=false` means the gateway cannot guarantee language detection. It still accepts valid detected languages.
 - `auxiliary` names an active component such as `fsmn`, `energy`, `punc`, `aligner` or `speaker`. Disabled or failed components report `null`. The local Qwen backend and fallback path can share one aligner.
+- For [offline transcription enhancements](transcription_EN.md), check for `features.context.native` set to `true` for scene hints, `features.hotwords.auxiliary` set to `context` for terms passed through the prompt, and `features.itn.auxiliary` set to `wetext` for normalized Chinese text. Treat missing entries on older servers as unavailable.
 - vLLM reports `vad.auxiliary` as `silero` for offline deployments without speaker support and `silero+energy` for offline deployments with speaker support and for native streaming.
 - Incremental remote streaming now reports `fsmn+energy` in `stream.features.vad.auxiliary` (previously `energy`). It reuses the gateway's existing FSMN weights. Offline and whole-utterance remote modes still report `fsmn`.
 - `can_disable` indicates whether the caller can guarantee that an output or step is off. Use `with_words=false` and `diarize=false` to omit word times and speaker labels. The latter skips vLLM offline speaker VAD while keeping speech detection active. `with_punc=false` skips restoration and preserves native punctuation. Deployment selects streaming endpoints and partial results.

@@ -97,13 +97,18 @@ curl http://127.0.0.1:8765/v2/asr/sync -F "file=@call.wav" -F "language=zh" \
 
 Start with a short scene description and add a few relevant names if needed. Both standard Qwen Transformers and offline vLLM pass the description to the model followed by a newline and space-separated terms. The server trims whitespace, skips empty entries and deduplicates terms in order. Commas within a term are preserved. The combined limit is 1,024 characters including separators. OpenVINO and remote ignore prompts. The gateway never forwards them upstream.
 
-Terms can cause false matches. Both offline backends check for full prompt echoes and long runs of consecutive terms copied in order from most of the list in a short audio chunk. The server retries only that chunk once without hints. Other chunks keep the original prompt.
+Both offline backends check for prompt echoes. The server retries only the affected chunk once without hints. Other chunks keep the original prompt.
+
+- **Scene and combined prompt.** The server checks for a full echo of the scene description when it has at least 8 characters. If you also supply hotwords, the server checks for an echo of the entire prompt when the two parts total at least 8 characters. The count excludes whitespace and trailing periods, question marks and exclamation marks from each part.
+- **Hotwords.** For lists of two or more terms, the server checks for an echo of the entire list regardless of character count. For short audio chunks, it also checks for long runs of consecutive terms copied in order from most of the list.
 
 **For short commands, start with the term the model is likely to mishear.** For “差动保护动作”, try just `hotwords=差动保护`. Supplying both “差动保护” and “动作” can trigger an unprompted retry that substitutes a similar-sounding word.
 
-When two or three terms form a short command, the server keeps the retry text and its word timings if both passes agree and the unprompted retry has no spaces between the terms. A repeated scene description or space-separated list still counts as an echo. If the retry fails, returns no text or still echoes the prompt, the server marks that chunk as `[识别失败]` and preserves successful chunks. If all speech chunks fail, transcription fails.
+When two or three terms form a short command, the server keeps the retry text and its word timings if both passes agree and the unprompted retry has no spaces between the terms. A repeated scene or combined prompt that meets the length threshold still counts as an echo, as does a full space-separated list of two or more terms. If the retry fails, returns no text or still echoes the prompt, the server marks that chunk as `[识别失败]` and preserves successful chunks. If all speech chunks fail, transcription fails.
 
-[Enable ITN](../../deployment_EN.md) to add `segments[].display_text` to changed segments. The rules cover complete dates, percentages and certain codes and per-person amounts. Original text and word timings stay intact. Unsupported or dropped options appear in `warnings`. With speech present, ITN requests also warn on missing or non-Chinese language hints, disabled ITN or processing errors. Silence and unchanged text need no ITN warning. WebSocket, OpenAI and DashScope protocols are unchanged.
+[Enable ITN](../../deployment_EN.md) to add `segments[].display_text` to changed segments. The rules cover complete dates, percentages and certain codes and per-person amounts. Original text and word timings stay intact. If a number or identifier appears to continue in the next segment, ITN preserves the original wording and keeps the segments separate. For example, “百分之九十” stays unchanged when the next segment starts with “五请记录”.
+
+Unsupported or dropped options appear in `warnings`. With speech present, ITN requests also warn on missing or non-Chinese language hints, disabled ITN or processing errors. Silence and unchanged text need no ITN warning. WebSocket, OpenAI and DashScope protocols are unchanged.
 
 #### Per-chunk completion and warnings
 

@@ -156,7 +156,7 @@ Response (completed):
 
 A word can have `start == end`. Keep its text, but use the segment for playback because the word has no independent audio interval. Use `segments[].text` for the original spacing and punctuation. Joining the words can lose both.
 
-For partial recognition failures in standard mode, `warnings` includes `asr`. Failed segments retain their time range and `[识别失败]` marker. Only recognized speech appears in `full_text`. An error with no usable transcript fails the task or returns HTTP 500 on the synchronous endpoint. Silence still succeeds with an empty result.
+For partial recognition failures in standard mode, `warnings` includes `asr`. Failed segments retain their time range and `[识别失败]` marker. Only recognized speech appears in `full_text`. Offline vLLM returns the same partial result when some chunks still fail after a prompt echo triggers a retry without hints. In both modes, an error with no usable transcript fails the task or returns HTTP 500 on the synchronous endpoint. Silence still succeeds with an empty result.
 
 With speaker diarization enabled (`enable_speaker`), `result` gains the following fields (absent when disabled; semantics in [Speaker Management](speakers_EN.md#speaker-diarization--voiceprint-identification)):
 
