@@ -263,7 +263,7 @@ class ClientTests(unittest.TestCase):
         rows = self.cli("tasks", "list", "--filename", "A%", "--until", "2026-03-11", "--limit", "1")
         self.assertEqual([r["task_id"] for r in rows], ["old"])
         self.assertEqual(self.api.calls[-1][2]["cursor"], "old|1+%")
-        self.cli("tasks", "delete", "old", "new", "--confirm", code=1)
+        self.cli("tasks", "delete", "new", "--confirm", code=1)
         self.assertFalse(any(r[0] == "DELETE" for r in self.api.calls))
         self.cli("tasks", "delete", "old", "--confirm")
         self.assertEqual(self.api.calls[-1][2], {"intent": "delete"})
@@ -271,6 +271,12 @@ class ClientTests(unittest.TestCase):
         self.cli("tasks", "cancel", "new", "--confirm")
         self.assertEqual(self.api.calls[-2][2], {"intent": "cancel"})
         self.assertEqual(self.api.calls[-1][:2], ("GET", "tasks/new"))
+
+    def test_only_export_accepts_multiple_task_ids(self):
+        for action in ("cancel", "delete"):
+            self.cli("tasks", action, "old", "new", "--confirm", code=2)
+        self.assertFalse(self.api.calls)
+        self.assertEqual(set(self.cli("tasks", "export", "old", "new")), {"old", "new"})
 
     def test_legacy_is_read_only(self):
         self.api.caps = {}

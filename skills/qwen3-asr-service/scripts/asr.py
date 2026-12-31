@@ -407,32 +407,25 @@ def tasks(api, args):
         return rows
     if args.action == "get":
         return api.call("tasks/" + args.id)
-    if args.action in ("cancel", "delete") and api.history.get("intent") is not True:
-        raise ValueError("Service lacks safe cancel/delete intents")
-    if args.action == "delete":
-        ids = set(args.ids)
-        for row in api.tasks():
-            if row.get("can_delete") is True:
-                ids.discard(row["task_id"])
-            if not ids:
-                break
-        if ids:
-            raise ValueError(f"Not deletable: {sorted(ids)}")
-    results = {}
-    for task_id in dict.fromkeys(args.ids):
-        path = "tasks/" + task_id
-        if args.action == "export":
-            task = api.call(path)
+    if args.action == "export":
+        results = {}
+        for task_id in dict.fromkeys(args.ids):
+            task = api.call("tasks/" + task_id)
             if task["status"] != "completed":
                 raise ValueError(f'{task_id}: {task["status"]}')
             folder = args.output / task_id
             warnings = export_result(task["result"], folder, args)
             results[task_id] = {"folder": str(folder), "warnings": warnings}
-        else:
-            results[task_id] = api.call(path, "DELETE", query={"intent": args.action})
-            if args.action == "cancel":
-                results[task_id]["status"] = api.wait(task_id, args.wait)["status"]
-    return results
+        return results
+    if api.history.get("intent") is not True:
+        raise ValueError("Service lacks safe cancel/delete intents")
+    if args.action == "delete" and not any(
+            row["task_id"] == args.id and row.get("can_delete") is True for row in api.tasks()):
+        raise ValueError(f"Not deletable: {args.id}")
+    result = api.call("tasks/" + args.id, "DELETE", query={"intent": args.action})
+    if args.action == "cancel":
+        result["status"] = api.wait(args.id, args.wait)["status"]
+    return {args.id: result}
 
 
 def scan(args):
@@ -637,10 +630,10 @@ def arguments():
     exp = ops.add_parser("export")
     cancel = ops.add_parser("cancel")
     delete = ops.add_parser("delete")
-    for cmd in (exp, cancel, delete):
-        cmd.add_argument("ids", nargs="+", type=identifier)
-        if cmd != exp:
-            cmd.add_argument("--confirm", required=True, action="store_true")
+    exp.add_argument("ids", nargs="+", type=identifier)
+    for cmd in (cancel, delete):
+        cmd.add_argument("id", type=identifier)
+        cmd.add_argument("--confirm", required=True, action="store_true")
     for cmd in (run, cancel):
         cmd.add_argument("--wait", type=int, default=3600 if cmd == run else 30, help="Polling budget in seconds per task")
     for cmd in (run, exp):

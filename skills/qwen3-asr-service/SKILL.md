@@ -71,7 +71,9 @@ python3 scripts/asr.py tasks list --status completed --filename meeting
 python3 scripts/asr.py tasks export TASK_ID --format txt,srt -o ./history
 ```
 
-`GET /v2/tasks?history=true` 可传 `status`。仅 `task_history.paged=true` 时使用 `paged=true`、`filename` 和逐页编码的 `next_cursor`（请求名 `cursor`），按创建日期在客户端过滤。旧服务只在可见窗口内筛选，并说明范围。`GET /v2/tasks/{task_id}` 获取进度和结果，优先导出已有结果。服务端不保证保存原音频。核实目标编号和授权后，只有 `task_history.intent=true` 才能对该路径发带 `intent=cancel` 或 `intent=delete` 的 DELETE。取消后续查终态。永久删除共享记录还要确认 `can_delete=true`。旧服务只读，禁止省略意图试探。
+`GET /v2/tasks?history=true` 可传 `status`。仅 `task_history.paged=true` 时使用 `paged=true`、`filename` 和逐页编码的 `next_cursor`（请求名 `cursor`），按创建日期在客户端过滤。旧服务只在可见窗口内筛选，并说明范围。`GET /v2/tasks/{task_id}` 获取进度和结果，优先导出已有结果。服务端不保证保存原音频。
+
+取消和删除每次只处理一个任务号，逐项核对授权并报告结果。只有 `task_history.intent=true` 才能对任务路径发带 `intent=cancel` 或 `intent=delete` 的 DELETE。取消后续查终态，永久删除还要确认 `can_delete=true`。旧服务只读。
 
 ## 使用已有服务
 

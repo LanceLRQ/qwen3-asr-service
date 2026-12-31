@@ -86,4 +86,4 @@ python3 scripts/asr.py tasks export TASK_ID OTHER_ID --format txt,srt,vtt -o ./h
 
 默认最多返回 50 条匹配记录，按服务记录的创建日期筛选，包含起止两天。`--limit 0` 遍历所有可用页。旧服务只能搜索可见窗口。历史可能过期，同步转写没有任务号，服务端也不保证留存源文件。
 
-先核对确切编号。`tasks cancel TASK_ID --confirm` 请求取消，仍在处理时继续查询。仅获得永久删除授权且已归档记录的 `can_delete=true` 时使用 `tasks delete TASK_ID --confirm`。支持多个编号。旧服务不能明确区分取消与删除时，两项操作都拒绝执行。
+`tasks export` 可传多个编号。取消和删除每次只接受一个任务号，逐项核对授权和执行结果。`tasks cancel TASK_ID --confirm` 请求取消，仍在处理时继续查询。仅获得永久删除授权且已归档记录的 `can_delete=true` 时使用 `tasks delete TASK_ID --confirm`。旧服务不能明确区分取消与删除时，两项操作都拒绝执行。
