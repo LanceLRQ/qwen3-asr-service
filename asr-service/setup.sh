@@ -58,10 +58,27 @@ detect_python() {
     fi
 }
 
+with_itn=false
+with_vllm=false
+for option in "$@"; do
+    case "$option" in
+        --with-itn) with_itn=true ;;
+        --vllm) with_vllm=true ;;
+        *) echo "Usage: bash setup.sh [--vllm] [--with-itn]" >&2; exit 2 ;;
+    esac
+done
+
+install_optional_itn() {
+    if "$with_itn"; then
+        python -m pip install -r requirements-itn.txt ||
+            echo "[WARN] ITN 安装失败，仍可正常转写。请检查当前平台的 wheel 支持。" >&2
+    fi
+}
+
 # vLLM 独立环境安装（--vllm）：建 venv-vllm + 装 requirements-vllm.txt。
 # qwen-asr[vllm] 自带 vllm/torch（cu128），故不另装 cu121 torch；vLLM 必 CUDA GPU。
 # 与 standard 的 venv 完全隔离、互不影响，可并存。
-if [ "${1:-}" = "--vllm" ]; then
+if "$with_vllm"; then
     echo ""
     echo "[INFO] vLLM 模式：安装独立环境 venv-vllm（GPU 专用）"
     if ! command -v nvidia-smi &> /dev/null; then
@@ -90,6 +107,7 @@ if [ "${1:-}" = "--vllm" ]; then
     pip install --upgrade pip
     echo "[INFO] 安装 vLLM 依赖（requirements-vllm.txt；qwen-asr[vllm] 将拉取 vllm/torch，体积较大）..."
     pip install -r requirements-vllm.txt
+    install_optional_itn
     # vLLM 用 HF 全精度 ASR + 对齐器 + CAM++ 声纹（与 standard 共用 models/）；data 供任务持久化/声纹库
     mkdir -p models/asr/0.6b models/asr/1.7b models/asr/aligner models/speaker/campplus logs data
     echo ""
@@ -179,6 +197,7 @@ fi
 # 5. Install other dependencies
 echo "[INFO] Installing project dependencies..."
 pip install -r requirements.txt
+install_optional_itn
 
 # 6. Create necessary directories
 mkdir -p models/asr/0.6b models/asr/1.7b models/align/0.6b models/vad/fsmn models/vad/fsmn-onnx models/punc/ct-transformer models/punc/ct-transformer-onnx logs

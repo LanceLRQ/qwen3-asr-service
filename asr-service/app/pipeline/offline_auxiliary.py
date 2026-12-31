@@ -1,12 +1,63 @@
 """两种离线流程共用的辅助步骤。VAD 输入为毫秒，滑窗、分段与词时间为秒。"""
 import logging
+import re
 
 import soundfile as sf
 
+from app.engines.asr_result import ASRResult
 from app.engines.forced_alignment import valid_words
 from app.pipeline.sentence_segmenter import has_sentence_punctuation
+from app.utils.validation import recognition_context
 
 logger = logging.getLogger(__name__)
+
+
+def _prompt_echo(text, duration, opts):
+    def compact(value):
+        # 短清单保留词间标点，避免把真实朗读的「甲、乙」判为复述。
+        return "".join(value.split()).rstrip("。！？.!?").casefold()
+
+    body = compact(text)
+    scene = compact(opts.get("context", ""))
+    words = opts.get("hotwords", [])
+    vocabulary = compact("".join(words))
+    if len(scene) >= 8 and body == scene:
+        return True
+    if len(words) >= 2 and vocabulary and body == vocabulary:
+        return True
+    if scene and vocabulary and len(scene + vocabulary) >= 8 and body == compact(recognition_context(opts)):
+        return True
+
+    # 短音频可能漏掉词表首尾、夹带标点。只拦截按原顺序连续复制过半清单，
+    # 且至少 8 个词、每秒超过 3 个词的情况，避免影响正常术语密集的长句。
+    count = max(8, len(words) // 2 + 1, int(duration * 3) + 1)
+    if count > len(words):
+        return False
+    punctuation = re.compile(r"[，,。、！？!?；;：:.]")
+    body = punctuation.sub("", body)
+    terms = [punctuation.sub("", compact(w)) for w in words]
+    for i in range(len(terms) - count + 1):
+        run = terms[i:i + count]
+        if all(run) and "".join(run) in body:
+            return True
+    return False
+
+
+def retry_prompt_echo(text, duration, opts, warnings, retry, cancelled=None):
+    """两种离线流程在对齐、分句前只撤去提示重试一次。未复述则保留原结果。"""
+    if not _prompt_echo(text, duration, opts):
+        return None
+    if cancelled and cancelled():
+        # 已完成的批次仍可能作为取消任务的部分结果返回。
+        return ASRResult("[识别失败]")
+    warnings.extend(key for key in ("context", "hotwords") if opts.get(key))
+    try:
+        result = retry()
+        if result.text.strip() and not _prompt_echo(result.text, duration, opts):
+            return result
+    except Exception:
+        logger.warning("移除识别提示后重试失败，保留失败段")
+    return ASRResult("[识别失败]")
 
 
 def diarize_audio(engine, wav_path, vad_segments, settings, cancelled):

@@ -69,6 +69,7 @@ class QwenASREngine:
         audio_path: str,
         language: str | None = None,
         with_words: bool = True,
+        *, context: str = "", retry_without_words: bool = True,
     ) -> ASRResult:
         """
         对单个音频执行 ASR 识别。
@@ -81,15 +82,16 @@ class QwenASREngine:
 
         with self._infer_lock:
             want_words = self._enable_align and with_words
+            prompt = {"context": context} if context else {}
             try:
                 results = self._model.transcribe(
-                    audio=audio_path, language=language, return_time_stamps=want_words)
+                    audio=audio_path, language=language, return_time_stamps=want_words, **prompt)
             except Exception:
-                if not want_words:
+                if not want_words or not retry_without_words:
                     raise
                 logger.warning("含时间戳的转写失败，尝试仅转写")
                 results = self._model.transcribe(
-                    audio=audio_path, language=language, return_time_stamps=False)
+                    audio=audio_path, language=language, return_time_stamps=False, **prompt)
         return from_qwen(results, audio_path)
 
     def batch_transcribe(
@@ -97,6 +99,7 @@ class QwenASREngine:
         audio_paths: list[str],
         language: str | None = None,
         with_words: bool = True,
+        *, context: str = "",
     ) -> list[ASRResult]:
         """
         批量音频 ASR 识别，利用 Qwen3ASRModel 内部按 max_inference_batch_size 分批并行推理。
@@ -119,6 +122,7 @@ class QwenASREngine:
                 audio=audio_paths,
                 language=language,
                 return_time_stamps=self._enable_align and with_words,
+                **({"context": context} if context else {}),
             )
         return [from_qwen([item], path) for item, path in zip(results, audio_paths, strict=True)]
 

@@ -11,11 +11,11 @@ RUN if [ -n "$APT_MIRROR" ]; then \
 WORKDIR /app
 
 # 仅从 CPU 索引安装 torch 系列，避免解析到 PyPI 的 CUDA 依赖。其余依赖使用默认索引。
-COPY asr-service/requirements-api-cpu.txt /app/
+COPY asr-service/requirements-api-cpu.txt asr-service/requirements-itn.txt /app/
 RUN --mount=type=cache,target=/root/.cache/pip \
     grep -E '^(torch|torchaudio)==' requirements-api-cpu.txt > /tmp/torch-cpu.txt && \
     python -m pip install --no-deps --index-url https://download.pytorch.org/whl/cpu -r /tmp/torch-cpu.txt && \
-    python -m pip install -r requirements-api-cpu.txt && \
+    python -m pip install -r requirements-api-cpu.txt -r requirements-itn.txt && \
     python -m pip check && \
     python -c "import torch, httpx, openvino, torchaudio, sklearn; from qwen_asr import Qwen3ForcedAligner; from torchlibrosa.stft import Spectrogram, LogmelFilterBank; assert torch.version.cuda is None"
 

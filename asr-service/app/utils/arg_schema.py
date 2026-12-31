@@ -92,6 +92,13 @@ ARG_SPECS = (
         negative_help_en="Do not load the alignment model",
     ),
     ArgSpec(
+        key="enable_itn", flags=("--enable-itn",), default=False, type=bool, group="模型",
+        help="加载实验性中文 ITN，离线请求仍需指定 with_itn",
+        help_en="Load experimental Chinese ITN for offline requests with with_itn",
+        negative_flags=("--no-itn",), negative_help="关闭中文 ITN",
+        negative_help_en="Disable Chinese ITN",
+    ),
+    ArgSpec(
         key="use_punc", flags=("--use-punc",), default=False, type=bool,
         dest="enable_punc", group="模型",
         help="启用标点恢复",

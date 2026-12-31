@@ -7,6 +7,7 @@ from functools import partial
 
 from app import config as cfg
 from app.offline import OfflineASR
+from app.pipeline.itn import apply_itn, load_itn
 from app.runtime.capabilities import feature_sources
 from app.runtime.device import detect_device, resolve_device, auto_select_model_size, should_disable_align
 
@@ -236,4 +237,25 @@ def load_offline(args):
             "audio_tagging": models.tagger is not None,
             "scene": models.tagger is not None and cfg.SCENE_ENABLE,
         }
-        return OfflineASR(run, capabilities, args=args, resources=resources.pop_all()), models
+        normalizer = load_itn() if getattr(args, "enable_itn", False) else None
+        prompts = models.backend in ("qwen_asr", "vllm")
+        capabilities["features"].update({
+            "context": dict(native=prompts, auxiliary=None, can_disable=True),
+            "hotwords": dict(native=False, auxiliary="context" if prompts else None, can_disable=True),
+            "itn": dict(native=False, auxiliary="wetext" if normalizer else None, can_disable=True),
+        })
+
+        def transcribe(path, *, language=None, options=None, cancelled=None, **kwargs):
+            # 仅在本次请求内使用提示，未验证的后端（尤其 remote）不接收业务词。
+            opts = options or {}
+            ignored = [] if prompts else [k for k in ("context", "hotwords") if k in opts]
+            if ignored:
+                opts = {k: v for k, v in opts.items() if k not in ignored}
+            result = run(path, language=language, options=opts, cancelled=cancelled, **kwargs)
+            if ignored:
+                result.setdefault("warnings", []).extend(ignored)
+            if opts.get("with_itn"):
+                apply_itn(result, normalizer, language, cancelled)
+            return result
+
+        return OfflineASR(transcribe, capabilities, args=args, resources=resources.pop_all()), models

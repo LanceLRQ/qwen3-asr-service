@@ -610,6 +610,47 @@ def test_partial_alignment_keeps_text_and_other_chunks(monkeypatch, tmp_path):
     assert second["words"] == [{"text": "第二", "start": 3.0, "end": 3.4}]
 
 
+def test_hints_survive_word_fallback_and_only_echoed_chunk_loses_them(monkeypatch, tmp_path):
+    _prog_patch(monkeypatch, tmp_path, 400.0)
+    engine = _Engine(chunk_results=[None, None, None])
+    calls = []
+    def predict(audio, *, language, with_words, chunk_id, context=""):
+        calls.append((chunk_id, context, with_words))
+        if chunk_id == "0" and with_words:
+            raise RuntimeError("alignment unavailable")
+        if chunk_id == "1":
+            return _trans("芦汀线 白沙线" if context else "第二句。", [("第二句", 0, 0.6)])
+        return _trans("有提示。" if context else "无提示。")
+
+    engine.transcribe = predict
+    opts = {"context": "调度", "hotwords": ["芦汀线", "白沙线"]}
+    result = vo.run_vllm_offline(engine, "/x.wav", options=opts)
+    assert result["full_text"] == "有提示。第二句。有提示。"
+    assert result["segments"][1]["words"] == [{"text": "第二句", "start": 2.0, "end": 2.6}]
+    assert result["warnings"] == ["context", "hotwords", "with_words"]
+    hint = "调度\n芦汀线 白沙线"
+    assert calls == [("0", hint, True), ("0", hint, False), ("1", hint, True),
+                     ("1", "", True), ("2", hint, True)]
+
+
+@pytest.mark.parametrize("failure", ["echo", "empty", "error"])
+def test_failed_echo_retry_preserves_other_chunks_without_words(monkeypatch, tmp_path, failure):
+    _prog_patch(monkeypatch, tmp_path, 400.0)
+    engine = _Engine(align=False, chunk_results=[None, None])
+    def predict(audio, *, language, with_words, chunk_id, context=""):
+        if chunk_id == "0":
+            return _trans("保留。")
+        if not context and failure == "error":
+            raise RuntimeError("retry failed")
+        return _trans("芦汀线 白沙线" if context or failure == "echo" else "")
+
+    engine.transcribe = predict
+    result = vo.run_vllm_offline(engine, "/x.wav", options={"hotwords": ["芦汀线", "白沙线"]})
+    assert result["warnings"] == ["hotwords", "asr"]
+    assert result["full_text"] == "保留。[识别失败]"
+    assert [s["text"] for s in result["segments"]] == ["保留。", "[识别失败]"]
+
+
 def test_timestamp_inference_failure_retries_text_only(patched):
     from unittest.mock import Mock
 

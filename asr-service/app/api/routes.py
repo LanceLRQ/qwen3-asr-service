@@ -118,13 +118,17 @@ async def _asr_form(
     speaker_id_threshold: float | None = Form(None),
     speaker_id_margin: float | None = Form(None),
     scene_preset: str | None = Form(None),
+    context: str | None = Form(None),
+    hotwords: list[str] | None = Form(None),
+    with_itn: bool = Form(False),
 ) -> dict:
     try:
         return normalize_request(
             language=language, identify_speakers=identify_speakers,
             return_speaker_id=return_speaker_id, with_punc=with_punc, with_words=with_words,
             diarize=diarize, max_segment=max_segment, speaker_id_threshold=speaker_id_threshold,
-            speaker_id_margin=speaker_id_margin, scene_preset=scene_preset)
+            speaker_id_margin=speaker_id_margin, scene_preset=scene_preset,
+            context=context, hotwords=hotwords, with_itn=with_itn)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

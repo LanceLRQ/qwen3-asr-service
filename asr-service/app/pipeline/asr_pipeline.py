@@ -6,13 +6,14 @@ import soundfile as sf
 
 from app.engines.asr_result import TranscriptionError
 from app.engines.forced_alignment import resolve_words
-from app.pipeline.offline_auxiliary import diarize_audio, finish_result, label_speakers
+from app.pipeline.offline_auxiliary import diarize_audio, finish_result, label_speakers, retry_prompt_echo
 from app.pipeline.audio_preprocessor import convert_to_wav, get_audio_duration
 from app.pipeline.sentence_segmenter import (
     has_recognized_punctuation, restore_punctuation, segment_sentences, split_speaker_turns,
 )
 from app.utils.language import to_iso_language
 from app.utils.result_parser import extract_words
+from app.utils.validation import recognition_context
 import app.config as cfg
 
 logger = logging.getLogger(__name__)
@@ -130,16 +131,20 @@ class ASRPipeline:
 
             # 3. 批量 ASR 识别（按 batch 分批推理，每批之间更新进度）
             segments = []
+            context = recognition_context(opts)
             if cancelled and cancelled():
                 logger.info("[Pipeline] 任务已取消，跳过 ASR 识别")
             elif self.asr.capabilities.batch:
                 segments = self._transcribe_batched(
-                    chunks, total_chunks, language, cancelled, progress_callback, with_words,
+                    chunks, total_chunks, language, cancelled, progress_callback, with_words, context,
                 )
             else:
                 segments = self._transcribe_sequential(
-                    chunks, total_chunks, language, cancelled, progress_callback, with_words,
+                    chunks, total_chunks, language, cancelled, progress_callback, with_words, context,
                 )
+
+            if context:
+                self._recover_echoes(segments, chunks, opts, language, with_words, warnings, cancelled)
 
             # 批量回退后再统一判断，保留此前成功的批次。静音不会产生失败段。
             failures = sum(seg.get("failed", False) for seg in segments)
@@ -250,6 +255,24 @@ class ASRPipeline:
             return finish_result(result, opts, warnings, speaker_enabled=self.speaker is not None,
                                  identify_speakers=identify_speakers, id_enabled=spk_id_ready)
 
+    def _recover_echoes(self, segments, chunks, opts, language, with_words, warnings, cancelled):
+        paths = {chunk["offset_sec"]: chunk["path"] for chunk in chunks}
+        for seg in segments:
+            if seg.get("failed"):
+                continue
+            result = retry_prompt_echo(
+                seg["text"], seg["end"] - seg["start"], opts, warnings,
+                lambda: self.asr.transcribe(audio_path=paths[seg["start"]], language=language,
+                                            with_words=with_words, retry_without_words=False), cancelled)
+            if result is None:
+                continue
+            seg.pop("words", None)
+            seg.update(text=result.text, language=result.language)
+            if result.text == "[识别失败]":
+                seg["failed"] = True
+            elif with_words and result.words:
+                seg["words"] = extract_words(result, seg["start"])
+
     def _transcribe_batched(
         self,
         chunks: list[dict],
@@ -258,6 +281,7 @@ class ASRPipeline:
         cancelled,
         progress_callback,
         with_words=True,
+        context="",
     ) -> list[dict]:
         """按 batch 分批调用 ASR 推理，每批之间更新进度和检查取消"""
         batch_size = getattr(self.asr, "batch_size", None) or self.settings.ASR_BATCH_SIZE
@@ -269,6 +293,8 @@ class ASRPipeline:
         )
 
         word_options = {"with_words": with_words} if self.asr.capabilities.word_timestamps else {}
+        if context:
+            word_options["context"] = context
         for batch_start in range(0, total_chunks, batch_size):
             if cancelled and cancelled():
                 logger.info(
@@ -292,10 +318,10 @@ class ASRPipeline:
                     **word_options,
                 )
             except Exception as e:
-                logger.error(f"批次推理失败，回退到逐条处理: {e}")
+                logger.error("批次推理失败，回退到逐条处理: %s", type(e).__name__ if context else e)
                 fallback = self._transcribe_sequential(
                     chunks[batch_start:], total_chunks, language,
-                    cancelled, progress_callback, with_words,
+                    cancelled, progress_callback, with_words, context,
                 )
                 segments.extend(fallback)
                 break
@@ -307,7 +333,7 @@ class ASRPipeline:
                 )
                 fallback = self._transcribe_sequential(
                     chunks[batch_start:], total_chunks, language,
-                    cancelled, progress_callback, with_words,
+                    cancelled, progress_callback, with_words, context,
                 )
                 segments.extend(fallback)
                 break
@@ -346,10 +372,13 @@ class ASRPipeline:
         cancelled,
         progress_callback,
         with_words=True,
+        context="",
     ) -> list[dict]:
         """逐 chunk 串行 ASR 识别（fallback 路径）"""
         segments = []
         word_options = {"with_words": with_words} if self._remote or self.asr.capabilities.word_timestamps else {}
+        if context:
+            word_options["context"] = context
         for i, chunk_info in enumerate(chunks):
             if cancelled and cancelled():
                 logger.info(f"[Pipeline] 任务已取消，已完成 {i}/{total_chunks} 个 chunk")
@@ -387,7 +416,7 @@ class ASRPipeline:
             except Exception as e:
                 if self._remote:
                     raise
-                logger.error(f"chunk {i} 识别失败: {e}")
+                logger.error("chunk %s 识别失败: %s", i, type(e).__name__ if context else e)
                 segments.append({
                     "start": chunk_info["offset_sec"],
                     "end": chunk_info["offset_sec"] + chunk_info["duration_sec"],

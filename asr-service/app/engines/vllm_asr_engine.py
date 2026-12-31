@@ -17,7 +17,7 @@ import threading
 
 import numpy as np
 
-from app.engines.asr_result import ASRResult, BackendCapabilities, from_qwen
+from app.engines.asr_result import ASRResult, BackendCapabilities, TranscriptionError, from_qwen
 from app.engines.forced_alignment import ForcedAlignment
 from app.utils.model_manager import ensure_model
 from app.utils.validation import CHUNK_SIZE_SEC_RANGE
@@ -176,7 +176,8 @@ class VLLMASREngine:
         return state.text, state.language
 
     # ── 离线一次性转写（同步；与流式共用同一 vllm.LLM 与 _infer_lock，故串行）──
-    def transcribe(self, audio, language=None, with_words: bool = False, *, chunk_id: str | None = None) -> ASRResult:
+    def transcribe(self, audio, language=None, with_words: bool = False, *, chunk_id: str | None = None,
+                   context: str = "") -> ASRResult:
         """对一段音频做离线转写，返回 单个 ASRResult。
 
         audio 可为文件路径或 (np.ndarray, sr) / np.ndarray（qwen_asr 内部归一化），便于离线
@@ -186,9 +187,16 @@ class VLLMASREngine:
         if self._model is None:
             raise RuntimeError("vLLM ASR 引擎未加载，请先调用 load()")
         want_ts = bool(with_words) and self._enable_align
+        prompt = {"context": context} if context else {}
         with self._infer_lock:
-            results = self._model.transcribe(
-                audio=audio, language=language, return_time_stamps=want_ts)
+            try:
+                results = self._model.transcribe(
+                    audio=audio, language=language, return_time_stamps=want_ts, **prompt)
+            except Exception as exc:
+                if not context:
+                    raise
+                # 上游异常可能包含完整提示，不能让任务日志记录原始错误。
+                raise TranscriptionError(f"vLLM 离线识别失败（{type(exc).__name__}）") from None
         return from_qwen(results, audio if isinstance(audio, str) and chunk_id is None else chunk_id)
 
     @property

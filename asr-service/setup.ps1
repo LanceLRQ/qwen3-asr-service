@@ -6,6 +6,7 @@
     Sets up the Python environment for the ASR service.
     Supports portable Python and system Python + venv modes.
 #>
+param([switch]$WithITN)
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -355,6 +356,13 @@ else {
 Install-PipIfNeeded
 # 先按 requirements.txt 装入 CPU 版 torch，再由 Install-PyTorch 在 GPU 环境下替换为 CUDA 版
 Install-Dependencies
+if ($WithITN) {
+    $itnArgs = @('-m', 'pip', 'install') + $script:PipTarget + @('-r', (Join-Path $PSScriptRoot 'requirements-itn.txt'))
+    & $script:PythonBin @itnArgs
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning 'Optional ITN installation failed. Check wheel availability. ASR remains available.'
+    }
+}
 Install-PyTorch
 New-Directories
 Select-ModelSource
