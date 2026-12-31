@@ -106,6 +106,26 @@ def test_retry_only_echoed_chunk_and_use_its_own_words(offline, make_wav, fallba
         assert ("芦汀线 白沙线", False) in calls
 
 
+def test_echo_retry_keeps_word_fallback_local_to_the_failed_chunk(offline, make_wav):
+    def predict(*, audio, language, return_time_stamps, context=""):
+        if isinstance(audio, list):
+            raise RuntimeError("batch unavailable")
+        first = audio.endswith("chunk_0000.wav")
+        if first and return_time_stamps:
+            raise RuntimeError("alignment unavailable")
+        if context:
+            return [output(context)]
+        return [output("第一句。" if first else "第二句。", return_time_stamps)]
+
+    with offline(predict, spans=((0, 1000), (1600, 2600)), align=True) as service:
+        result = service.transcribe(make_wav(3), hotwords=["芦汀线", "白沙线"], max_segment=1)
+    assert result["full_text"] == "第一句。第二句。"
+    assert result["warnings"] == ["hotwords", "with_words"]
+    first, second = result["segments"]
+    assert "words" not in first
+    assert second["words"] == [{"text": "第二句。", "start": 1.7, "end": 2.4}]
+
+
 @pytest.mark.parametrize(("words", "spoken"), [
     (["母线"], "母线。"),
     (["芦汀线", "白沙线"], "芦汀线，白沙线。"),

@@ -260,10 +260,11 @@ class ASRPipeline:
         for seg in segments:
             if seg.get("failed"):
                 continue
+            timed = with_words and not seg.pop("retried_without_words", False)
             result = retry_prompt_echo(
                 seg["text"], seg["end"] - seg["start"], opts, warnings,
                 lambda: self.asr.transcribe(audio_path=paths[seg["start"]], language=language,
-                                            with_words=with_words, retry_without_words=False), cancelled)
+                                            with_words=timed, retry_without_words=False), cancelled)
             if result is None:
                 continue
             seg.pop("words", None)
@@ -406,6 +407,8 @@ class ASRPipeline:
                     "text": text,
                     "language": results.language,
                 }
+                if context and results.retried_without_words:
+                    segment["retried_without_words"] = True
                 if words:
                     segment["words"] = words
                 if chunk_info.get("split_after"):

@@ -1,6 +1,8 @@
 import logging
 import threading
 import warnings
+from dataclasses import replace
+
 import torch
 from app.engines.asr_result import ASRResult, BackendCapabilities, from_qwen
 from app.engines.forced_alignment import ForcedAlignment
@@ -92,6 +94,7 @@ class QwenASREngine:
                 logger.warning("含时间戳的转写失败，尝试仅转写")
                 results = self._model.transcribe(
                     audio=audio_path, language=language, return_time_stamps=False, **prompt)
+                return replace(from_qwen(results, audio_path), retried_without_words=True)
         return from_qwen(results, audio_path)
 
     def batch_transcribe(
