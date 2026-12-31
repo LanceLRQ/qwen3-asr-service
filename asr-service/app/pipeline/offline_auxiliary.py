@@ -54,7 +54,7 @@ def retry_prompt_echo(text, duration, opts, warnings, retry, cancelled=None):
     if cancelled and cancelled():
         # 已完成的批次仍可能作为取消任务的部分结果返回。
         return ASRResult("[识别失败]")
-    warnings.extend(key for key in ("context", "hotwords") if opts.get(key))
+    warnings.extend(key for key in ("context", "hotwords") if opts.get(key) and key not in warnings)
     try:
         result = retry()
         has_content = any(not ch.isspace() and not unicodedata.category(ch).startswith("P") for ch in result.text)

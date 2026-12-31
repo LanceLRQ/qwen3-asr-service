@@ -633,6 +633,27 @@ def test_hints_survive_word_fallback_and_only_echoed_chunk_loses_them(monkeypatc
                      ("1", "", True), ("2", hint, True)]
 
 
+def test_cancel_during_second_echo_retry_deduplicates_warnings(monkeypatch, tmp_path):
+    from threading import Event
+
+    _prog_patch(monkeypatch, tmp_path, 400.0)
+    engine = _Engine(align=False, chunk_results=[None, None])
+    cancelled = Event()
+
+    def predict(audio, *, language, with_words, chunk_id, context=""):
+        if context:
+            return _trans("芦汀线 白沙线")
+        if chunk_id == "1":
+            cancelled.set()
+        return _trans("收到。")
+
+    engine.transcribe = predict
+    opts = {"context": "调度", "hotwords": ["芦汀线", "白沙线"]}
+    result = vo.run_vllm_offline(engine, "/x.wav", options=opts, cancelled=cancelled.is_set)
+    assert result["segments"] == [] and result["full_text"] == ""
+    assert result["warnings"] == ["context", "hotwords"]
+
+
 @pytest.mark.parametrize("failure", ["echo", "empty", "error", "punctuation"])
 def test_failed_echo_retry_preserves_other_chunks_without_words(monkeypatch, tmp_path, failure):
     _prog_patch(monkeypatch, tmp_path, 400.0)
