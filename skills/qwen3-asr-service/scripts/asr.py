@@ -201,7 +201,7 @@ def captions(cues, fmt):
 
 
 def event_rows(data, labels, offset=0, limit=None):
-    wanted = {name.strip().casefold() for name in labels.split(",") if name.strip()}
+    wanted = {name.strip().casefold() for name in labels}
     rows = []
     for event in data["audio_events"]:
         if wanted and event["label"].casefold() not in wanted:
@@ -373,7 +373,7 @@ def events(api, args):
         rows = event_rows(data, args.labels, offset, media["duration_ms"])
         result = {"audio_events": rows, "stats": event_stats(rows)}
         if data.get("scene_timeline") is not None:
-            result["scene_timeline"] = event_rows({"audio_events": data["scene_timeline"]}, "", offset, media["duration_ms"])
+            result["scene_timeline"] = event_rows({"audio_events": data["scene_timeline"]}, [], offset, media["duration_ms"])
         folder.mkdir(parents=True, exist_ok=True)
         if "json" in args.format:
             write_text(folder / "events.json", dump(result))
@@ -519,6 +519,11 @@ def batch(api, args, paths, summary):
         state = json.loads(journal.read_text(encoding="utf-8"))
         if state.get("service") != api.url or state.get("version") != 1:
             raise ValueError("Batch belongs to another service or version")
+        # Earlier v1 manifests stored the event filter as a comma-separated string.
+        for item in state["files"].values():
+            export = item.get("export")
+            if export and isinstance(export[2], str):
+                export[2] = [label.strip() for label in export[2].split(",") if label.strip()]
     else:
         if report.exists():
             raise FileExistsError(report)
@@ -639,7 +644,8 @@ def arguments():
                          help="Use valid word boundaries for subtitle timing")
         cmd.add_argument("--events", action="store_true", help="Include sound events in timed subtitles")
     for cmd in (run, exp, tag):
-        cmd.add_argument("--labels", default="", help="Comma-separated sound event names, implies --events for ASR")
+        cmd.add_argument("--label", dest="labels", action="append", default=[],
+                         help="One complete sound event name. Repeat for more labels. Implies --events for ASR")
         cmd.add_argument("-o", "--output", type=Path, default=Path("asr-output"))
     args = cli.parse_args()
     if args.command == "transcribe":

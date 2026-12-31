@@ -53,19 +53,19 @@ python3 scripts/asr.py speakers update PERSON_ID --name Guest --note "Interview"
 ## 声音事件
 
 ```bash
-python3 scripts/asr.py events talk.wav --labels Applause,Laughter --format csv,json,srt --clips -o ./sounds
+python3 scripts/asr.py events talk.wav --label Applause --label Laughter --format csv,json,srt --clips -o ./sounds
 python3 scripts/asr.py transcribe talk.wav --events --scene-preset live --format srt,json -o ./talk
 ```
 
-`events` 只做声音标注，不转写、不生成历史任务。不传 `--labels` 时保留全部检出事件。多个标签用英文逗号分开，忽略大小写，按完整名称匹配。JSON 包含筛选出的事件、可用的场景时间线、出现次数及合并重叠区间后的持续毫秒数。CSV 含置信度，SRT 可作事件字幕。`--clips` 需要 FFmpeg，每个匹配区间截取一份 WAV。空事件列表表示未检出，未启用标注会单独报错。
+`events` 只做声音标注，不转写、不生成历史任务。不传 `--label` 时保留全部事件。每个标签用一次 `--label`，忽略大小写，按完整名称匹配。标签内的逗号要保留，例如 `--label "Narration, monologue"`。JSON 包含筛选出的事件、可用的场景时间线、出现次数及合并重叠区间后的持续毫秒数。CSV 含置信度，SRT 可作事件字幕。`--clips` 需要 FFmpeg，每个匹配区间截取一份 WAV。空事件列表表示未检出，未启用标注会单独报错。
 
-需要同时转写时，`transcribe --events` 使用转写结果自带的事件。`--labels` 可限定事件并同时启用事件字幕。场景预设可选 `balanced`、`live` 或 `music`。多个声音可同时出现。
+需要同时转写时，`transcribe --events` 使用转写结果自带的事件。`--label` 可限定事件并同时启用事件字幕。场景预设可选 `balanced`、`live` 或 `music`。多个声音可同时出现。
 
 ## 视频字幕
 
 ```bash
 python3 scripts/asr.py transcribe interview.mkv --preview
-python3 scripts/asr.py transcribe interview.mkv --track 1 --words --diarize --labels Applause,Laughter --format srt,vtt --video soft -o ./captions
+python3 scripts/asr.py transcribe interview.mkv --track 1 --words --diarize --label Applause --label Laughter --format srt,vtt --video soft -o ./captions
 ```
 
 音轨从 0 编号。示例使用第二条音轨。先预览，多音轨必须明确指定。工具在本地提取单声道 FLAC，只上传音频。字幕按音轨相对容器起点的偏移校准，保留原视频。

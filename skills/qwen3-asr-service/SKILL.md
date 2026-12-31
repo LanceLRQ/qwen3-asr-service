@@ -48,10 +48,10 @@ python3 scripts/asr.py speakers identify ./single.wav
 ### 声音事件
 
 ```bash
-python3 scripts/asr.py events ./recording.wav --labels Applause,Laughter --format csv,json,srt -o ./sounds
+python3 scripts/asr.py events ./recording.wav --label Applause --label Laughter --format csv,json,srt -o ./sounds
 ```
 
-先核对 `audio_tagging`。只分析声音就用 `POST /v2/audio/tag`，表单传 `file` 和 `with_scene=true`，按需传 `scene_preset`。联合转写用 `transcribe --events` 或 `--labels`，读取已有 `audio_events` 和分段场景。事件及 `scene_timeline` 单位为毫秒。保留标签、置信度与重叠区间，汇总持续时长先求区间并集。空数组表示未检出，缺失字段表示结果不可用。只有用户需要片段时才用 `--clips`。
+先核对 `audio_tagging`。只分析声音就用 `POST /v2/audio/tag`，表单传 `file` 和 `with_scene=true`，按需传 `scene_preset`。联合转写用 `transcribe --events` 或重复传入 `--label`，每次传一个完整标签，例如 `--label "Narration, monologue"`。事件及 `scene_timeline` 单位为毫秒。保留标签、置信度与重叠区间，汇总持续时长先求区间并集。空数组表示未检出，缺失字段表示结果不可用。只有用户需要片段时才用 `--clips`。
 
 ### 视频字幕
 

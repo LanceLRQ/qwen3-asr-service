@@ -261,7 +261,7 @@ class ClientTests(unittest.TestCase):
         segs = self.api.result["segments"]
         segs[1]["words"] = [{"start": 1.2, "end": 0.9}]
         segs.append({"text": "end", "start": 1.1, "end": 1.1})
-        self.cli("tasks", "export", "old", "--words", "--format", "srt,vtt,txt", "--labels", "Music")
+        self.cli("tasks", "export", "old", "--words", "--format", "srt,vtt,txt", "--label", "Music")
         target = self.out / "old"
         srt = (target / "subtitle.srt").read_text()
         self.assertIn("00:00:00,120 --> 00:00:00,750\nA: C++ & tea.", srt)
@@ -280,7 +280,7 @@ class ClientTests(unittest.TestCase):
         self.assertIn("00:00:00,000 --> 00:00:00,800", (self.out / "old/subtitle.srt").read_text())
 
     def test_events_overlap_scene_and_silence(self):
-        result = self.cli("events", self.sample, "--format", "json,csv,srt", "--labels", "laugh")
+        result = self.cli("events", self.sample, "--format", "json,csv,srt", "--label", "laugh")
         self.assertEqual(result["stats"]["Laugh"], {"count": 2, "duration_ms": 300})
         with (self.out / "events.csv").open() as f:
             self.assertEqual(len(list(csv.DictReader(f))), 2)
@@ -293,6 +293,18 @@ class ClientTests(unittest.TestCase):
         self.cli("events", self.sample, code=1)
         self.assertEqual(self.api.calls[-1][1], "capabilities")
 
+    def test_repeated_labels_preserve_commas_in_all_exports(self):
+        self.api.result["audio_events"][0]["label"] = "Narration, monologue"
+        labels = ("--label", "narration, monologue", "--label", "Music")
+        self.cli("events", self.sample, *labels, "-o", "sounds")
+        self.cli("transcribe", self.sample, *labels)
+        self.cli("tasks", "export", "id-1", *labels, "-o", "history")
+        files = list(self.root.rglob("events.json"))
+        self.assertEqual(len(files), 3)
+        for path in files:
+            events = json.loads(path.read_text())["audio_events"]
+            self.assertEqual([e["label"] for e in events], ["Narration, monologue", "Music"])
+
     @unittest.skipUnless(FFMPEG, "video requires FFmpeg and FFprobe")
     def test_video_track_offset_mux_and_clips(self):
         video = self.root / "双语 's.mkv"
@@ -303,7 +315,7 @@ class ClientTests(unittest.TestCase):
         original = video.read_bytes()
         self.cli("transcribe", video, code=1)
         self.assertEqual(self.api.posts, 0)
-        result = self.cli("transcribe", video, "--track", "1", "--video", "soft", "--labels", "Music", "--no-words", "--resume")
+        result = self.cli("transcribe", video, "--track", "1", "--video", "soft", "--label", "Music", "--no-words", "--resume")
         folder = self.out / result["items"][0]["folder"]
         srt = (folder / "subtitle.srt").read_text()
         self.assertIn("00:00:00,500 --> 00:00:01,300", srt)
@@ -316,7 +328,7 @@ class ClientTests(unittest.TestCase):
                                           "-of", "csv=p=0", folder / "soft.mkv"], text=True)
         self.assertIn("subtitle", codecs)
         self.assertEqual(codecs.count("audio"), 2)
-        self.cli("events", video, "--track", "1", "--labels", "Music", "--clips", "-o", "clips")
+        self.cli("events", video, "--track", "1", "--label", "Music", "--clips", "-o", "clips")
         with wave.open(str(self.root / "clips/event-0001.wav")) as f:
             self.assertAlmostEqual(f.getnframes() / f.getframerate(), 0.1, places=2)
         self.assertEqual(video.read_bytes(), original)

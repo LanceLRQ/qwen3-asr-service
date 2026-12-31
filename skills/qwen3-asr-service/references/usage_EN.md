@@ -53,19 +53,19 @@ Use the returned ID for subsequent operations. Renaming a person affects future 
 ## Sound events
 
 ```bash
-python3 scripts/asr.py events talk.wav --labels Applause,Laughter --format csv,json,srt --clips -o ./sounds
+python3 scripts/asr.py events talk.wav --label Applause --label Laughter --format csv,json,srt --clips -o ./sounds
 python3 scripts/asr.py transcribe talk.wav --events --scene-preset live --format srt,json -o ./talk
 ```
 
-`events` runs tagging without transcription or task history. Omit `--labels` for all detected events. The comma-separated filter matches complete labels ignoring case. JSON includes selected events, the available scene timeline and counts with union durations in milliseconds. CSV includes confidence. SRT provides timed labels. `--clips` requires FFmpeg and makes one WAV per match. Empty events and unavailable tagging have different meanings.
+`events` runs tagging without transcription or task history. Omit `--label` for all events. Repeat `--label` for each complete name, ignoring case. Keep commas within a name, for example `--label "Narration, monologue"`. JSON includes selected events, the available scene timeline and counts with union durations in milliseconds. CSV includes confidence. SRT provides timed labels. `--clips` requires FFmpeg and makes one WAV per match. Empty events and unavailable tagging have different meanings.
 
-For speech with events, `transcribe --events` uses events already returned by ASR. `--labels` selects specific events and also enables timed event captions. Choose `balanced`, `live` or `music` for the scene preset. Overlapping sounds can coexist.
+For speech with events, `transcribe --events` uses events already returned by ASR. `--label` selects specific events and also enables timed event captions. Choose `balanced`, `live` or `music` for the scene preset. Overlapping sounds can coexist.
 
 ## Video subtitles
 
 ```bash
 python3 scripts/asr.py transcribe interview.mkv --preview
-python3 scripts/asr.py transcribe interview.mkv --track 1 --words --diarize --labels Applause,Laughter --format srt,vtt --video soft -o ./captions
+python3 scripts/asr.py transcribe interview.mkv --track 1 --words --diarize --label Applause --label Laughter --format srt,vtt --video soft -o ./captions
 ```
 
 Audio tracks start at 0. The example selects the second track. Inspect the preview first. When multiple tracks exist the client requires an explicit selection. It extracts mono FLAC locally, uploads only the audio, and applies the audio start offset relative to the container. The source remains unchanged.
