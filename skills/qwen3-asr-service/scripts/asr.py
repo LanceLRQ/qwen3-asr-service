@@ -19,7 +19,8 @@ from urllib import error, parse, request
 from uuid import uuid4
 import wave
 
-AUDIO = {".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".wma", ".amr", ".opus"}
+SINGLE_TRACK = {".wav", ".mp3", ".flac", ".aac", ".amr"}
+AUDIO = SINGLE_TRACK | {".m4a", ".ogg", ".wma", ".opus"}
 VIDEO = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".ts", ".flv"}
 PRESETS = ("balanced", "live", "music")
 ACTIVE = ("pending", "processing")
@@ -301,10 +302,10 @@ def run_media(command, *args, cwd=None):
     return proc.stdout
 
 
-def probe(path):
+def probe(path, track):
     if not path.is_file() or path.suffix.lower() not in AUDIO | VIDEO:
         raise ValueError(f"Unsupported or missing input: {path.name}")
-    if not shutil.which("ffprobe") and path.suffix.lower() in AUDIO:
+    if track is None and path.suffix.lower() in SINGLE_TRACK and not shutil.which("ffprobe"):
         if path.suffix.lower() == ".wav":
             try:
                 with wave.open(str(path)) as stream:
@@ -317,11 +318,12 @@ def probe(path):
                                 "-of", "json", path))
     info = data["format"]
     media = {"duration_ms": round(float(info["duration"]) * 1000) if "duration" in info else None}
-    if path.suffix.lower() in VIDEO:
+    streams = [s for s in data["streams"] if s["codec_type"] == "audio"]
+    if path.suffix.lower() in VIDEO or track is not None or len(streams) != 1:
         base = float(info.get("start_time", 0))
         media["tracks"] = [{"track": i, **stream.get("tags", {}),
                             "offset_ms": round(1000 * (float(stream.get("start_time", base)) - base))}
-                           for i, stream in enumerate(s for s in data["streams"] if s["codec_type"] == "audio")]
+                           for i, stream in enumerate(streams)]
     return media
 
 
@@ -362,7 +364,7 @@ def events(api, args):
         raise ValueError("Audio tagging unavailable")
     folder = args.output.resolve()
     path = args.file.resolve()
-    media = probe(path)
+    media = probe(path, args.track)
     with TemporaryDirectory() as temp:
         audio, offset = extract(path, media, args.track, Path(temp))
         api.check_upload([audio])
@@ -449,7 +451,7 @@ def scan(args):
         raise ValueError("No supported files")
     for path in paths:
         try:
-            paths[path] = {**probe(path), "bytes": path.stat().st_size}
+            paths[path] = {**probe(path, args.track), "bytes": path.stat().st_size}
         except (ValueError, OSError) as exc:
             paths[path] = {"error": str(exc)}
     durations = [item.get("duration_ms") for item in paths.values()]

@@ -60,7 +60,9 @@ python3 scripts/asr.py transcribe ./video.mp4 --preview
 python3 scripts/asr.py transcribe ./video.mp4 --track 0 --words --format srt,vtt -o ./subtitles
 ```
 
-使用本机 FFprobe 读取音轨、语种、起点和容器时长，多音轨时由用户指定，从 0 开始。只上传所选音轨。单文件流程可用 `ffmpeg -n -i INPUT -map 0:a:0 -ac 1 -ar 16000 AUDIO.flac` 在临时目录提取。结束后清理临时音频。按音轨起点减容器起点修正字幕偏移，限制在媒体时长内，检查倒置和重叠。用 `segments[].text` 保留标点与空格，词时间不可用时用句时间，零时长文字保留在稿件中，不编造字幕时间。SRT 用 `HH:MM:SS,mmm`，VTT 用 `HH:MM:SS.mmm` 并加 WEBVTT 头。默认外挂字幕。仅明确要求时加 `--video soft` 封装或 `--video burn` 重编码新 MKV，永不改写原视频。
+视频和 M4A 等多音轨容器先用本机 FFprobe 检查音轨、语种、起点和时长。多音轨由用户指定，编号从 0 开始。只上传所选音轨，无法选轨就停止。单文件流程可用 `ffmpeg -n -i INPUT -map 0:a:N -ac 1 -ar 16000 AUDIO.flac` 在临时目录提取，将 N 换成选定编号，结束后清理临时音频。
+
+按音轨起点减容器起点修正字幕偏移，限制在媒体时长内，检查倒置和重叠。用 `segments[].text` 保留标点与空格，词时间不可用时用句时间，零时长文字保留在稿件中，不编造字幕时间。SRT 用 `HH:MM:SS,mmm`，VTT 用 `HH:MM:SS.mmm` 并加 WEBVTT 头。默认外挂字幕。仅明确要求时加 `--video soft` 封装或 `--video burn` 重编码新 MKV，永不改写原视频。
 
 ### 历史任务
 

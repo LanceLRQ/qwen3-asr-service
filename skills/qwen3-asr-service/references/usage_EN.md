@@ -19,7 +19,7 @@ python3 scripts/asr.py transcribe ./meetings --recursive --preview
 python3 scripts/asr.py transcribe ./meetings --recursive --diarize --words --format txt,md,srt,vtt --resume -o ./asr-output
 ```
 
-Preview runs locally, reports file counts, sizes, known durations and tracks, and creates no tasks. Pass multiple files or directories. Add `--recursive` for subdirectories. Normal audio uploads need no FFmpeg. Without FFprobe, durations of non-WAV inputs may be unknown. Video requires FFprobe and FFmpeg.
+Preview runs locally, reports file counts, sizes, known durations and tracks, and creates no tasks. Pass multiple files or directories. Add `--recursive` for subdirectories. WAV, MP3, FLAC, AAC and AMR can be uploaded directly. Some durations may be unknown without FFprobe. M4A, OGG, WMA and Opus require FFprobe to check tracks. Video and explicit track selection require FFprobe and FFmpeg. For multiple tracks, choose one with `--track`. If the track cannot be selected, the upload stops.
 
 The client queues one file at a time. Omit `--language` to detect the language, or use, for example, `--language zh`. `--max-segment` accepts 1–30 seconds. Omitted alignment and speaker options use the server defaults. `--no-words` and `--no-diarize` turn off the corresponding options. The default formats are TXT and SRT. Markdown includes timestamps. Optional JSON retains the original server response, potentially including identities.
 

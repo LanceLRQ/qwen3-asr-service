@@ -122,6 +122,34 @@ class ClientTests(unittest.TestCase):
         self.cli("transcribe", self.sample, env=env)
         self.assertEqual(self.api.posts, 1)
 
+    def test_track_requires_probe_before_upload(self):
+        for command in ("transcribe", "events"):
+            self.cli(command, self.sample, "--track", "0", env={"PATH": ""}, code=1)
+        self.assertFalse(any(r[0] == "POST" for r in self.api.calls))
+
+    @unittest.skipUnless(FFMPEG, "selecting audio tracks requires FFmpeg and FFprobe")
+    def test_multitrack_audio_uploads_only_the_selected_tone(self):
+        audio = self.root / "two.m4a"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", self.sample, "-f", "lavfi", "-i", "sine=d=1",
+                        "-map", "0:a", "-map", "1:a", "-c:a", "aac", audio], check=True)
+        self.cli("events", audio, env={"PATH": ""}, code=1)
+        preview = self.cli("transcribe", audio, "--preview")
+        info = preview["inputs"][str(audio.resolve())]
+        self.assertEqual([s["track"] for s in info.get("tracks", [])], [0, 1])
+        self.cli("transcribe", audio, code=1)
+        self.cli("events", audio, "--track", "2", code=1)
+        self.assertFalse(any(r[0] == "POST" for r in self.api.calls))
+        self.cli("transcribe", audio, "--track", "1", "--resume")
+        self.cli("events", audio, "--track", "1", "-o", "sounds")
+        uploads = [r[3] for r in self.api.calls if r[0] == "POST"]
+        self.assertEqual(len(uploads), 2)
+        for body in uploads:
+            self.assertNotIn(audio.read_bytes(), body)
+            payload = body.split(b"application/octet-stream\r\n\r\n")[1].rsplit(b"\r\n--", 1)[0]
+            self.assertTrue(payload.startswith(b"fLaC"))
+            pcm = subprocess.check_output(["ffmpeg", "-v", "error", "-i", "-", "-f", "s16le", "-"], input=payload)
+            self.assertTrue(any(pcm), "the first track is silent")
+
     def test_batch_deduplicates_paths_not_names_and_records_independent_failures(self):
         sub = self.root / "sub"
         sub.mkdir()

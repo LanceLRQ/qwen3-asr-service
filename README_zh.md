@@ -39,7 +39,7 @@ https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-a
 
 **日常使用**　可以说「用 `$qwen3-asr-service` 连接已有服务，继续转写访谈目录，区分说话人，标注掌声，导出字幕和任务清单」。还可管理已授权的声纹、选择视频音轨、查找历史任务并重新导出。
 
-**离线安装**　打开**快速帮助 → Agent Skill**，复制全文可保留原来的单文件用法。下载完整 ZIP 可获得批量续跑与导出工具，只需 Python 3.10+ 标准库，处理视频或截取声音片段另需 FFmpeg 和 FFprobe。解压到技能目录，或在仓库根目录执行以下 Codex 示例。已有目录会保留。
+**离线安装**　打开**快速帮助 → Agent Skill**，复制全文可保留原来的单文件用法。下载完整 ZIP 可获得批量续跑与导出工具，客户端使用 Python 3.10+ 标准库。M4A 等容器需要 FFprobe 检查音轨，视频和选轨需要 FFprobe 和 FFmpeg，截取片段需要 FFmpeg。解压到技能目录，或在仓库根目录执行以下 Codex 示例。已有目录会保留。
 
 ```bash
 dest="${CODEX_HOME:-$HOME/.codex}/skills/qwen3-asr-service"

@@ -39,7 +39,7 @@ Test with the bundled review.wav. Report the URL, working features and start/sto
 
 **Daily use** · Try “Use `$qwen3-asr-service` with my existing server. Resume the interview folder, label speakers and applause, and export subtitles and a task report.” You can also manage authorized voiceprints, choose a video audio track or search and export past tasks.
 
-**Offline installation** · Under **Quick help → Agent Skill**, copy **Full text** for single-file use or download the ZIP for resumable batches and exports. The helper uses the Python 3.10+ standard library. Video and sound clips also need FFmpeg and FFprobe. Extract into your skills directory or run the Codex example below from the repository root. It preserves an existing installation.
+**Offline installation** · Under **Quick help → Agent Skill**, copy **Full text** for single-file use or download the ZIP for resumable batches and exports. The helper uses the Python 3.10+ standard library. Use FFprobe for containers such as M4A. Video and track selection need FFprobe and FFmpeg. Extracting clips needs FFmpeg. Extract into your skills directory or run the Codex example below from the repository root. It preserves an existing installation.
 
 ```bash
 dest="${CODEX_HOME:-$HOME/.codex}/skills/qwen3-asr-service"

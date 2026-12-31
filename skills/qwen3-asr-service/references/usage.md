@@ -19,7 +19,7 @@ python3 scripts/asr.py transcribe ./meetings --recursive --preview
 python3 scripts/asr.py transcribe ./meetings --recursive --diarize --words --format txt,md,srt,vtt --resume -o ./asr-output
 ```
 
-预览只在本地统计数量、大小、已知时长和音轨，不产生任务。可传入多个文件和目录，`--recursive` 包含子目录。普通录音上传无需 FFmpeg。没有 FFprobe 时，非 WAV 文件的时长可能未知。视频处理需要 FFprobe 和 FFmpeg。
+预览只在本地统计数量、大小、已知时长和音轨，不产生任务。可传入多个文件和目录，`--recursive` 包含子目录。WAV、MP3、FLAC、AAC 和 AMR 可直接上传，没有 FFprobe 时部分时长未知。M4A、OGG、WMA 和 Opus 需要 FFprobe 检查音轨。视频和显式选轨需要 FFprobe 和 FFmpeg。多音轨必须用 `--track` 选定一条，无法选轨时停止上传。
 
 客户端逐个提交文件。省略 `--language` 由服务识别语言，或用 `--language zh` 提示中文。`--max-segment` 可设为 1 到 30 秒。未指定词时间和分人时沿用服务设置，`--no-words` 和 `--no-diarize` 可显式关闭。默认输出 TXT 和 SRT。Markdown 含时间，选用 JSON 会保存服务原始结果，可能包含身份信息。
 
