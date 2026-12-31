@@ -241,7 +241,10 @@ mountApp({
     watch(current, (job, previous) => {
       sampleAudio.value?.pause()
       if (job?.batch === previous?.batch) return
-      if (previous?.batch && previous.status === 'draft') previous.batch.draft = draftOptions()
+      if (previous?.batch && previous.status === 'draft') {
+        if (previous.batch.rows.length) previous.batch.draft = draftOptions()
+        else settings.context = settings.hotwords = ''
+      }
       settings.identifySpeakers = false
       if (job?.batch && job.status === 'draft') reuse(job.batch.draft || {}, true)
     }, { flush: 'sync' })
@@ -784,7 +787,10 @@ mountApp({
               </template>
               <template v-if="srv.hotwords">
                 <label for="hotwords">{{ tr('热词，每行一个', 'Hotwords, one per line') }} · {{ words.length }} / 64</label>
-                <textarea class="field" id="hotwords" name="hotwords" rows="3" v-model="settings.hotwords" autocomplete="off" spellcheck="false"></textarea>
+                <textarea class="field" id="hotwords" name="hotwords" rows="3" v-model="settings.hotwords" autocomplete="off" spellcheck="false"
+                  aria-describedby="hotwords-hint"></textarea>
+                <p id="hotwords-hint" class="note">{{ tr('只填容易听错的术语，如「差动保护」，避免把整句拆成热词。',
+                  'Enter terms the model may mishear, such as “busbar”. Avoid splitting a whole sentence into hotwords.') }}</p>
               </template>
               <label v-if="srv.itn"><input name="with_itn" type="checkbox" v-model="settings.withItn" :disabled="!isChinese(settings.language)">
                 {{ tr('逆文本规范化（ITN）', 'Chinese ITN') }}</label>

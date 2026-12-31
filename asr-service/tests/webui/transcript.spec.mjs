@@ -83,6 +83,7 @@ test('增强仅向支持的服务提交去重后的独立热词，空白项省�
   await page.goto(url)
   await page.locator('#audio-input').setInputFiles(audio)
   await page.locator('#enhancements summary').click({ timeout: 3000 })
+  await expect(page.locator('#hotwords')).toHaveAccessibleDescription(/术语.*整句/)
   await expect(page.locator('[name=with_itn]')).toBeDisabled()
   await page.locator('[name=language]').fill('zh')
   await page.locator('[name=with_itn]').check()

@@ -296,6 +296,32 @@ test('无持久化的运行中任务刷新后只重查，过期编号移除，�
   expect(fixture.calls.filter(path => path === '/v2/asr')).toHaveLength(1)
 })
 
+test('预填的场景和热词随本批草稿保留，移除最后一项后不随新文件提交', async ({ page, fixture }) => {
+  Object.assign(fixture.caps.features, { context: { native: true }, hotwords: { auxiliary: 'context' } })
+  let payload
+  fixture.respond = (path, req) => {
+    if (path === '/v2/asr') {
+      payload = req.postDataBuffer().toString()
+      return { json: { task_id: 'next' } }
+    }
+    if (path === '/v2/tasks/next') return { json: result('next') }
+  }
+  await page.goto(url)
+  await page.locator('#enhancements summary').click()
+  await page.locator('#context').fill('电力调度')
+  await page.locator('#hotwords').fill('芦汀线\n差动保护')
+  await page.locator('#audio-input').setInputFiles(files.slice(0, 2))
+  await page.locator('[data-local="1"] .remove').click()
+  await expect(page.locator('#context')).toHaveValue('电力调度')
+  await expect(page.locator('#hotwords')).toHaveValue('芦汀线\n差动保护')
+  await page.locator('[data-local="2"] .remove').click()
+  await page.locator('#audio-input').setInputFiles({ ...audio, name: 'next.wav' })
+  await page.locator('#submit-file').click()
+  await expect(page.locator('.reader')).toBeVisible()
+  expect(payload).toContain('filename="next.wav"')
+  expect(payload).not.toMatch(/name="(context|hotwords)"/)
+})
+
 test('跨批次切换保留各自设置，声纹匹配意愿不能带入另一批', async ({ page, fixture }) => {
   fixture.caps.speaker_identification = true
   let payload
