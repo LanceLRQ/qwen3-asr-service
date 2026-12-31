@@ -12,11 +12,13 @@ _CODE = re.compile(r"(验证码|订单编号|订单号)(?:是|为|：)([零〇�
                    r"(?=$|[。！？；]$|，(?:订单编号|订单号|验证码|每人))")
 _MONEY = re.compile(r"每人([零一二两三四五六七八九十百]{1,5})(元|块钱)"
                     r"(?=$|[。！？；]$|，(?!\s*[零〇一幺二两三四五六七八九十百千万0-9]))")
-_CONTINUATION = re.compile(r"[\s，,。！？；、]*[零〇一幺二两三四五六七八九十百千万亿点0-9A-Za-z.+\-]")
-# 长停顿后只按当前字段判断续读，避免把下一句年份当成小数或编号。
-_DECIMAL_TAIL = re.compile(r"点[零〇一二三四五六七八九0-9]")
-_CODE_TAIL = re.compile(r"[零〇幺一二两三四五六七八九0-9]+(?=$|[\s，,。！？；、])")
-_MONEY_TAIL = re.compile(r"[零〇一二两三四五六七八九0-9]+(?:[角毛](?:[一二三四五六七八九0-9]分)?|分)钱?(?=$|[\s，,。！？；、])")
+_SEPARATORS = re.compile(r"^[\s，,。！？；、]+")
+_CONTINUATION = re.compile(r"[零〇一幺二两三四五六七八九十百千万亿点0-9A-Za-z.+\-]")
+# 长停顿后按字段判断续读。「九六请核对」可接续编号，「三分钟内有效」「一会儿」是独立说明。
+_DIGIT = r"[零〇幺一二两三四五六七八九0-9]"
+_PERCENT_TAIL = re.compile(rf"[几多]|{_DIGIT}*点\s*{_DIGIT}|{_DIGIT}+(?:$|[\s，,。！？；、])")
+_CODE_TAIL = re.compile(rf"(?!{_DIGIT}+\s*(?:年|小时|分钟|秒)){_DIGIT}(?:{_DIGIT}|$|[\s，,。！？；、])")
+_MONEY_TAIL = re.compile(rf"{_DIGIT}+\s*(?:[角毛]|分(?!钟))")
 
 
 def load_itn():
@@ -66,12 +68,13 @@ def _approved(mapping):
 def _display(text, following, normalizer, *, long_pause=False):
     # 相邻段只用于否决疑似续读，不合并区间，也不跨说话人补数字。
     def continues(end, tail=None):
-        suffix = text[end:]
-        if not suffix.strip(" \t\n，,。！？；、"):
-            if long_pause:
-                return tail is not None and tail.match(following.lstrip(" \t\n，,。！？；、"))
-            suffix += following
-        if suffix.lstrip(" \t\n，,。！？；、").startswith("百分之"):
+        suffix = _SEPARATORS.sub("", text[end:])
+        adjacent = not suffix
+        if adjacent:
+            suffix = _SEPARATORS.sub("", following)
+        if tail is not None and tail.match(suffix):
+            return True
+        if (adjacent and long_pause) or suffix.startswith("百分之"):
             return False
         return _CONTINUATION.match(suffix)
 
@@ -81,9 +84,7 @@ def _display(text, following, normalizer, *, long_pause=False):
             start, end = m.input_start, m.input_end
             if not 0 <= start < end <= len(text) or text[start:end] != m.input_text:
                 raise ValueError("ITN 原文区间不匹配")
-            if m.token_type == "measure" and text[end:].lstrip().startswith(("几", "多")):
-                continue
-            if _approved(m) and not continues(end, _DECIMAL_TAIL if m.token_type == "measure" else None):
+            if _approved(m) and not continues(end, _PERCENT_TAIL if m.token_type == "measure" else None):
                 edits.append((start, end, m.output_text))
     for match in _CODE.finditer(text):
         sizes = (4, 6) if match[1] == "验证码" else (8,)

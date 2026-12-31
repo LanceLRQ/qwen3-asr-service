@@ -291,10 +291,18 @@ def test_itn_approved_spans_only():
 
 @pytest.mark.parametrize(("first", "continuation", "gap"), [
     ("折扣是百分之十二。", "点五。", 0.8),
+    ("折扣是百分之十二。", "点 五。", 0.8),
+    ("增长百分之十。", "二点五。", 1.2),
+    ("增长百分之三点一。", "五九。", 1.2),
+    ("涨了百分之十", "几左右。", 0.1),
+    ("涨了百分之二十。", "多一点。", 1.2),
     ("验证码是零零七二。", "九六。", 1.2),
+    ("验证码是零零七二。", "九六请勿泄露。", 1.2),
     ("订单号是一二三四五六七八。", "九零，请核对。", 1.2),
+    ("订单号是一二三四五六七八。", "九零请核对。", 1.2),
     ("每人两百元。", "五角。", 1.2),
     ("每人两百元。", "五角六分。", 1.2),
+    ("每人两百元。", "五角六分就够了。", 1.2),
 ])
 def test_itn_preserves_numbers_continued_after_a_pause(first, continuation, gap):
     pytest.importorskip("wetext")
@@ -336,6 +344,11 @@ def test_bad_mapping_does_not_lose_other_segments():
 @pytest.mark.parametrize(("first", "second", "expected"), [
     ("百分之二十。", "一九四零年八月十五日。", ["20%。", "1940/08/15。"]),
     ("一九四零年八月十五日。", "二零二六。", ["1940/08/15。", None]),
+    ("验证码是零零七二。", "二零二六年开始。", ["验证码是0072。", None]),
+    ("验证码是零零七二。", "三分钟内有效。", ["验证码是0072。", None]),
+    ("验证码是零零七二。", "15分钟内有效。", ["验证码是0072。", None]),
+    ("验证码是零零七二。", "一会儿失效。", ["验证码是0072。", None]),
+    ("每人两百元。", "五分钟后集合。", ["每人200元。", None]),
 ])
 def test_independent_numbers_after_long_pause(first, second, expected):
     pytest.importorskip("wetext")
