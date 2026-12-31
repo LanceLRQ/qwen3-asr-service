@@ -4,6 +4,8 @@
 - 真实仓库验证：docs/plan 绝不进入注册表。
 """
 from html import escape
+from io import BytesIO
+from zipfile import ZipFile
 from pathlib import Path
 
 import pytest
@@ -167,6 +169,45 @@ def test_skill_is_bundled_as_text_only_on_home(fake_repo):
         assert f'<template id="project-skill">{escape(text)}</template>' in page
     assert escape(text) not in client.get("/web-ui/docs/deployment").text
     assert client.get("/web-ui/docs/skills/qwen3-asr-service/SKILL.md").status_code == 404
+
+
+def test_skill_package_only_includes_approved_files(fake_repo):
+    base = fake_repo / "skills/qwen3-asr-service"
+    files = ("SKILL.md", "scripts/asr.py", "references/usage.md", "references/usage_EN.md")
+    for name in (*files, ".env", "scripts/private.py", "references/notes.md", "asr-output/manifest.json"):
+        path = base / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name, encoding="utf-8")
+    client = _client(fake_repo)
+    assert 'data-skill-package="1"' in client.get("/web-ui/docs").text
+    assert client.get("/web-ui/docs/skill").status_code == 200
+    assert client.get("/web-ui/docs/skill_en").status_code == 200
+    assert client.get("/web-ui/docs/notes").status_code == 404
+    response = client.get("/web-ui/skill.zip")
+    assert response.headers["content-type"] == "application/zip"
+    assert "attachment" in response.headers["content-disposition"]
+    with ZipFile(BytesIO(response.content)) as archive:
+        assert sorted(archive.namelist()) == sorted("qwen3-asr-service/" + name for name in files)
+        for name in files:
+            assert archive.read("qwen3-asr-service/" + name) == name.encode()
+
+
+def test_skill_package_requires_all_files_and_rejects_symlinks(fake_repo):
+    base = fake_repo / "skills/qwen3-asr-service"
+    base.mkdir(parents=True)
+    (base / "SKILL.md").write_text("offline", encoding="utf-8")
+    client = _client(fake_repo)
+    assert 'data-skill-package="0"' in client.get("/web-ui/docs").text
+    assert client.get("/web-ui/skill.zip").status_code == 404
+    (base / "references").mkdir()
+    for lang in ("", "_EN"):
+        (base / f"references/usage{lang}.md").write_text("guide", encoding="utf-8")
+    (base / "scripts").mkdir()
+    try:
+        (base / "scripts/asr.py").symlink_to(fake_repo / "docs/plan/secret.md")
+    except OSError:
+        pytest.skip("当前环境不支持创建符号链接")
+    assert _client(fake_repo).get("/web-ui/skill.zip").status_code == 404
 
 
 def test_skill_missing_or_symlink_does_not_expose_other_files(fake_repo):

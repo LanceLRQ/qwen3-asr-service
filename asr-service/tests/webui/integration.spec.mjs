@@ -244,7 +244,8 @@ test('项目主页可离线复制地址、指令、完整 Skill，拒绝写剪�
   await page.goto(url + '/docs/readme_zh')
   const box = page.locator('.help-skill')
   const input = box.locator('textarea')
-  const address = await box.locator('a').getAttribute('href')
+  const address = await box.locator('h2 a').getAttribute('href')
+  await expect(box.locator('[download]')).toHaveCount(0)
   await expect(input).toHaveValue(address)
   await box.getByRole('button', { name: '复制地址' }).click()
   await expect.poll(() => page.evaluate(() => window.copied)).toBe(address)
@@ -266,6 +267,32 @@ test('项目主页可离线复制地址、指令、完整 Skill，拒绝写剪�
   await expect(page.locator('.markdown-body')).toBeVisible()
   await expect(box).toHaveCount(0)
 })
+
+for (const lang of ['zh', 'en']) {
+  test('完整 Skill 可选择日常指令并下载，' + lang, async ({ page, fixture }) => {
+    fixture.skillPackage = true
+    await page.addInitScript(value => {
+      localStorage.setItem('asr_lang', value)
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copied = text } } })
+    }, lang)
+    await page.setViewportSize({ width: 320, height: 700 })
+    const zh = lang === 'zh'
+    await page.goto(url + (zh ? '/docs/readme_zh' : '/docs/readme'))
+    const box = page.locator('.help-skill')
+    await expect(box.locator('[download]')).toHaveAttribute('href', '/web-ui/skill.zip')
+    await expect(box.locator('.actions a').first()).toHaveAttribute('href', '/web-ui/docs/skill' + (zh ? '' : '_en'))
+    await box.getByRole('button', { name: zh ? '指令' : 'Prompt', exact: true }).click()
+    for (const id of ['batch', 'video', 'speakers', 'events', 'history']) {
+      await box.getByRole('combobox').selectOption(id)
+      const prompt = await box.locator('textarea').inputValue()
+      expect(prompt).toContain('$qwen3-asr-service')
+      expect(prompt).not.toContain('review.wav')
+      await box.getByRole('button', { name: zh ? '复制指令' : 'Copy Prompt' }).click()
+      await expect.poll(() => page.evaluate(() => window.copied)).toBe(prompt)
+    }
+    expect(await box.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+  })
+}
 
 test('页面入口不可用时显示重载入口，恢复后正常加载', async ({ page, fixture }) => {
   await page.route('**/offline.js', route => route.abort(), { times: 1 })

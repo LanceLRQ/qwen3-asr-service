@@ -1,7 +1,7 @@
 """文档中心：服务端渲染仓库 Markdown 文档（GET /web-ui/docs）。
 
 - 文档注册表为白名单：仅扫描仓库根 README*.md + docs/*.md + docs/api/*.md
-  + docs/api/v2/*.md + docs/api/compat/*.md 固定目录，不递归（docs/plan/** 为
+  + docs/api/v2/*.md + docs/api/compat/*.md 和两个随包 Skill 指南，不递归（docs/plan/** 为
   内部资料，绝不暴露）；请求 slug 只在
   注册表内查找，不做任何文件系统路径拼接，天然防穿越。
 - 标题锚点使用 GitHub 风格 slugify（中文标题可用），与文档内既有 #锚点 链接对齐。
@@ -10,10 +10,12 @@
 """
 
 import html
+from io import BytesIO
 import logging
 from pathlib import Path
 import posixpath
 import re
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import markdown
 from markdown.extensions import Extension
@@ -29,17 +31,20 @@ DOCS_ROUTE_PREFIX = "/web-ui/docs"
 # 文档内图片 docs/images/* 重写到此前缀（由网页宿主挂载 docs/images），离线可用
 DOCS_MEDIA_PREFIX = "/web-ui/docs-media"
 DOCS_MEDIA_RELROOT = "docs/images/"
-SKILL_FILE = "skills/qwen3-asr-service/SKILL.md"
+SKILL_ROOT = Path("skills/qwen3-asr-service")
+SKILL_GUIDES = {"skill": "references/usage.md", "skill_en": "references/usage_EN.md"}
+SKILL_FILES = ("SKILL.md", "scripts/asr.py", *SKILL_GUIDES.values())
 
 # 侧边导航顺序与短标题（slug 去 _en 后缀为键；不在表中的文档排在末尾、用文件名兜底）
 # api/v2/* 为 API v2 概览下的子文档，导航中缩进显示（见 _build_nav 的 sub 类）
 _NAV_ORDER = [
-    "readme", "webui", "deployment", "configuration", "troubleshooting", "development",
+    "readme", "skill", "webui", "deployment", "configuration", "troubleshooting", "development",
     "api/v2", "api/v2/basics", "api/v2/transcription", "api/v2/tasks", "api/v2/speakers",
     "api/v1", "api/compat", "api/compat/openai", "api/compat/dashscope", "architecture",
 ]
 _NAV_TITLES = {
     "readme": ("项目主页", "Home"),
+    "skill": ("Agent 日常使用", "Using the agent skill"),
     "webui": ("WebUI 使用指南", "WebUI guide"),
     "deployment": ("部署指南", "Deployment"),
     "configuration": ("配置文档", "Configuration"),
@@ -102,6 +107,10 @@ def _scan_registry(repo_root: Path) -> dict:
             "relpath": rel,
             "title": path.stem,
         }
+    for slug, name in SKILL_GUIDES.items():
+        path = repo_root / SKILL_ROOT / name
+        if path.is_file() and path.resolve() == path:
+            registry[slug] = {"relpath": path.relative_to(repo_root).as_posix(), "title": path.stem}
     if not registry:
         logger.warning("文档中心未发现任何文档（扫描根：%s），/web-ui/docs 将返回 404", repo_root)
     return registry
@@ -203,6 +212,21 @@ class DocsSite:
         self.registry = _scan_registry(repo_root)
         self._page_cache: dict[str, str] = {}
 
+    def skill_files(self) -> list[Path]:
+        paths = [self.repo_root / SKILL_ROOT / name for name in SKILL_FILES]
+        return paths if all(p.is_file() and p.resolve() == p for p in paths) else []
+
+    def skill_package(self) -> bytes | None:
+        """仅打包固定的公开文件，绝不递归收集本地录音、任务清单或配置。"""
+        paths = self.skill_files()
+        if not paths:
+            return None
+        output = BytesIO()
+        with ZipFile(output, "w", ZIP_DEFLATED) as archive:
+            for path in paths:
+                archive.write(path, path.relative_to(self.repo_root / "skills"))
+        return output.getvalue()
+
     def render_doc_page(self, slug: str) -> str | None:
         """渲染整页 HTML；slug 不在注册表或文档不可读时返回 None（路由层转 404）。"""
         registry = self.registry
@@ -239,7 +263,7 @@ class DocsSite:
         is_en, _, alt = _slug_lang(slug)
         skill = ""
         if is_readme:
-            source = self.repo_root / SKILL_FILE
+            source = self.repo_root / SKILL_ROOT / "SKILL.md"
             try:
                 if source.is_file() and source.resolve() == source:
                     skill = source.read_text(encoding="utf-8")
@@ -252,6 +276,7 @@ class DocsSite:
             .replace("__DOC_LANG__", "en" if is_en else "zh")
             .replace("__DOC_ALT_SLUG__", alt if alt in registry else "")
             .replace("__DOC_BODY__", md.convert(text))
+            .replace("__SKILL_PACKAGE__", "1" if skill and self.skill_files() else "0")
             .replace("__DOC_SKILL__", html.escape(skill))
         )
         self._page_cache[slug] = page

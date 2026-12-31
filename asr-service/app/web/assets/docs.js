@@ -53,8 +53,33 @@ if (docLang !== locale.value && docAlt && (location.pathname === '/web-ui/docs' 
         ['prompt', tr('指令', 'Prompt'), skillPrompt],
         ['text', tr('全文', 'Full text'), skillText],
       ].filter(([, , value]) => value)
+      const packaged = document.body.dataset.skillPackage === '1'
       const skillMode = ref('url')
+      const purpose = ref('install')
+      const requests = [
+        ['install', tr('安装与验收', 'Install and verify'), skillPrompt],
+        ['batch', tr('批量转写', 'Batch transcription'), tr(
+          '预览指定目录的录音，再逐个转写，区分说话人。续查已有任务，导出 TXT、SRT 和批次报告。',
+          'Preview my recording folder, then transcribe with speaker labels. Resume existing tasks and export TXT, SRT and a batch report.')],
+        ['speakers', tr('声纹管理', 'Voiceprints'), tr(
+          '列出自动登记且还未命名的声纹和样本数量。只读，不登记、不改名、不删除。',
+          'List unnamed auto-enrolled voiceprints and their sample counts. Do not enroll, rename or delete anyone.')],
+        ['events', tr('声音事件', 'Sound events'), tr(
+          '找出录音里的掌声和笑声，导出时间、置信度和总时长。无需转写。',
+          'Locate applause and laughter. Export timestamps, confidence and total duration. Skip speech transcription.')],
+        ['video', tr('视频字幕', 'Video subtitles'), tr(
+          '检查视频音轨，多音轨时先让我选择。仅上传提取的音频，保留时间偏移，生成 SRT 和 VTT，保留原视频。',
+          'Inspect the video and let me choose if it has multiple audio tracks. Upload only the extracted audio. Preserve its offset and the original video. Export SRT and VTT.')],
+        ['history', tr('历史任务', 'Task history'), tr(
+          '查找昨天失败的任务，按原因汇总并列出可以重试的文件。先不要重新提交或删除。',
+          'Find yesterday’s failed tasks, summarize causes and list files available to retry. Do not resubmit or delete them.')],
+      ]
       const skill = computed(() => skillFields.find(([id]) => id === skillMode.value))
+      const skillContent = computed(() => {
+        if (skill.value?.[0] !== 'prompt' || purpose.value === 'install') return skill.value?.[2]
+        const instruction = requests.find(([id]) => id === purpose.value)[2]
+        return tr('用 $qwen3-asr-service 连接我指定的已有服务。', 'Use $qwen3-asr-service with my existing server. ') + instruction
+      })
       const skillInput = ref(null)
       const copied = ref('')
       let copyTimer
@@ -116,7 +141,7 @@ if (docLang !== locale.value && docAlt && (location.pathname === '/web-ui/docs' 
         window.removeEventListener('hashchange', locate)
       })
       return { tr, topics, docLink, home, panel, pages, endpoints, source, content, directory, mobile, jump, query, empty, search, chapters, hash,
-        skillUrl, skillFields, skillMode, skill, skillInput, copySkill, copied }
+        skillUrl, skillFields, skillMode, skill, skillInput, copySkill, copied, packaged, requests, purpose, skillContent }
     },
     template: `
       <div class="docs-layout">
@@ -149,8 +174,16 @@ if (docLang !== locale.value && docAlt && (location.pathname === '/web-ui/docs' 
                   <a-icon name="copy"></a-icon>{{ tr('复制', 'Copy') }}
                 </button>
               </div>
+              <select v-if="skillMode === 'prompt'" class="field" v-model="purpose" @change="copied = ''"
+                :aria-label="tr('指令用途', 'Prompt for')">
+                <option v-for="[id, label] in requests" :key="id" :value="id">{{ label }}</option>
+              </select>
               <textarea readonly class="field" ref="skillInput" :key="skillMode" :aria-label="'Agent Skill · ' + skill[1]"
-                :rows="skillMode === 'url' ? (mobile ? 4 : 2) : skillMode === 'prompt' ? 5 : 10" :value="skill[2]"></textarea>
+                :rows="skillMode === 'url' ? (mobile ? 4 : 2) : skillMode === 'prompt' ? 5 : 10" :value="skillContent"></textarea>
+              <div v-if="packaged" class="actions">
+                <a :href="docLink('skill')">{{ tr('日常使用指南', 'Usage guide') }}</a>
+                <a href="/web-ui/skill.zip" download="qwen3-asr-service.zip">{{ tr('下载完整 Skill（ZIP）', 'Download skill (ZIP)') }}</a>
+              </div>
               <span role="status" class="note">{{ copied }}</span>
             </section>
             <div v-if="panel === 'start'" class="help-start">
