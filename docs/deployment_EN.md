@@ -42,6 +42,12 @@ apt install ffmpeg
 nvidia-smi
 ```
 
+### Optional Chinese ITN (experimental)
+
+The standard GPU and CPU service Dockerfiles install the rules. For source installations, run `bash setup.sh --with-itn` (add `--vllm` for its separate environment) or `.\setup.ps1 -WithITN` on Windows. The PowerShell script handles portable installations too. For an existing virtual environment, use its Python in `asr-service/` to run `python -m pip install -r requirements-itn.txt`, then `python -m pip check`. The vLLM and standalone WebUI images do not preinstall ITN.
+
+Check wheel availability for the target OS, architecture and Python. For offline hosts, prepare all dependencies in advance. Rules ship with wetext. Set `enable_itn: true` or pass `--enable-itn` and restart. Check `features.itn.auxiliary` for `wetext` before [requesting a normalized transcript](api/v2/transcription_EN.md). A missing dependency or failed self-test leaves original transcripts available. Context and hotwords work independently of ITN.
+
 ### GPU Mode PyTorch Version Requirements
 
 For standard mode, follow [requirements-api.txt](../asr-service/requirements-api.txt). It pins torch and torchaudio to 2.6.0 and torchvision to 0.21.0. Check the selected interpreter and installed versions with `python -m pip check`. Use a separate vLLM environment with its own dependency set.

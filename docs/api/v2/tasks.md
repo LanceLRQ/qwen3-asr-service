@@ -148,6 +148,7 @@ GET /v2/tasks/{task_id}
 |------|------|
 | `segments[]` | 句级结果数组，每段含 `start` / `end`（秒）、`text` |
 | `segments[].words` | 可选词数组，每项含 `text` 和相对音频起点的 `start`、`end`（秒）。关闭词时间或该段无法对齐时省略 |
+| `segments[].display_text` | 实验性中文 ITN 生成的阅读稿，仅改写段返回。阅读时缺省回退到 `text`。`words` 始终对应原稿 `text` |
 | `full_text` | 全文拼接 |
 | `language` | 归一化的语种提示或后端回填的语种，未提供时可为 `null` |
 | `align_enabled` | 当前配置具备词时间能力。各段实际输出以 `words` 为准 |

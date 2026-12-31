@@ -42,6 +42,12 @@ apt install ffmpeg
 nvidia-smi
 ```
 
+### 选装中文 ITN（实验性）
+
+标准 GPU 和 CPU 服务的 Dockerfile 预装规则。源码新装用 `bash setup.sh --with-itn`，vLLM 独立环境再加 `--vllm`。Windows 运行 `.\setup.ps1 -WithITN`，便携版沿用脚本选定的安装目录。已有虚拟环境可在 `asr-service/` 下用服务解释器执行 `python -m pip install -r requirements-itn.txt`，再运行 `python -m pip check`。vLLM 和独立 WebUI 镜像不预装。
+
+请按目标系统、架构和 Python 版本确认 wheel 可用。内网部署预先备齐所有依赖，规则随 wetext 安装。设置 `enable_itn: true` 或加 `--enable-itn` 重启，在能力查询中确认 `features.itn.auxiliary` 为 `wetext` 后再[请求阅读稿](api/v2/transcription.md)。缺依赖或自检失败时仍可获得原稿。上下文和热词无需安装 ITN。
+
 ### GPU 模式 PyTorch 版本要求
 
 standard 模式以 [requirements-api.txt](../asr-service/requirements-api.txt) 为准，当前锁定 torch 和 torchaudio 2.6.0、torchvision 0.21.0。安装后在目标环境执行 `python -m pip check` 核对依赖。vLLM 请使用独立环境和它自己的依赖清单。

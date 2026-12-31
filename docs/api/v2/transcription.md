@@ -71,6 +71,9 @@ curl -X POST http://127.0.0.1:8765/v2/asr \
 |------|------|--------|------|
 | file | 文件 | 必填 | 音频文件，支持 WAV/MP3/FLAC/M4A/AAC/OGG/WMA/AMR/OPUS |
 | language | string | null | 识别语言提示，`null`/省略=自动检测；取值与归一化规则见[下方说明](#语言代码取值与归一化) |
+| context | string | 无 | 实验性场景提示，最多 512 个字符 |
+| hotwords | 重复的 string 字段 | 无 | 实验性热词，每个字段一个词。去重后最多 64 个词，每词最多 64 个字符 |
+| with_itn | bool | false | 实验性中文逆文本规范化（ITN），需明确指定中文，如 `language=zh` |
 | identify_speakers | bool | false | 对分离出的说话人做声纹识别（需说话人分离与[声纹库](speakers.md#说话人分离与声纹识别)均已启用） |
 | return_speaker_id | bool | false | 命中/登记的说话人在 `segments[].speaker_id` 回传声纹库 uuid（供客户端记忆声纹；`result.speakers[]` 映射恒含 `speaker_id`，本开关仅控制是否落到段级） |
 | with_punc | bool | 服务端默认 | 仅给缺少句末标点的块补齐。关闭时跳过恢复，保留识别文本中已有的标点 |
@@ -82,6 +85,21 @@ curl -X POST http://127.0.0.1:8765/v2/asr \
 | scene_preset | string | 服务端默认 | 场景预设 `balanced`、`live` 或 `music`，未知名称回退到 `balanced`。需启用音频标注和场景识别 |
 
 省略 `with_punc`、`with_words` 或 `diarize` 时沿用服务端默认值。显式传 `true` 或 `false` 请求开启或关闭。声纹识别依赖说话人分离，`return_speaker_id` 和两个声纹阈值依赖 `identify_speakers=true`。数值越界返回 400。未生效的选项见同步响应的 `warnings` 或任务的 `result.warnings`。
+
+#### 离线转写增强（实验性）
+
+先查[能力声明](basics.md)中的 `features.context.native`、`features.hotwords.auxiliary`、`features.itn.auxiliary`。缺项视为不可用。三项可独立使用，原生离线同步、异步及 v1 异步共用。Python 的 `transcribe()` 和 `submit()` 用同名参数，`hotwords` 传字符串列表。
+
+```bash
+curl http://127.0.0.1:8765/v2/asr/sync -F "file=@call.wav" -F "language=zh" \
+  -F "context=这是一段电力调度通话。" -F "hotwords=芦汀线" -F "hotwords=差动保护" -F "with_itn=true"
+```
+
+建议先试一句场景提示，必要时再加少量相关专名。standard 的 Qwen Transformers 后端和 vLLM 离线模式都将场景和热词合成一个模型提示。热词去首尾空白、去空项、按顺序去重，保留词内逗号，以空格相连。场景与词表间换行，含分隔符共限 1024 个字符。OpenVINO 和 remote 不使用提示，remote 不向上游转发业务词。
+
+热词可能引起误识别。两种离线模式都会检查整段提示复述，以及短音频中按原顺序连续输出大半份热词表的情况。命中后只撤去该块的提示重试一次，其余块继续使用原提示。重试仍复述、没有正文或失败时，该块标为 `[识别失败]`，其他成功块保留。所有有声块均失败时，整次转写失败。
+
+[启用 ITN](../../deployment.md) 后，改写段会多出 `segments[].display_text`。规则覆盖完整日期、百分比及限定格式的验证码、订单号和按人计价金额，原稿和词时间保持不变。未支持或重试时移除的参数名见 `warnings`。请求 ITN 且有正文时，未指定中文、未启用 ITN 或处理异常会提示 `with_itn`。静音和规则未命中不产生 ITN 提示。WebSocket、OpenAI、DashScope 协议保持原样。
 
 #### 逐块补齐与降级
 

@@ -71,6 +71,9 @@ curl -X POST http://127.0.0.1:8765/v2/asr \
 |-----------|------|---------|-------------|
 | file | File | Required | Audio file: WAV/MP3/FLAC/M4A/AAC/OGG/WMA/AMR/OPUS |
 | language | string | null | Language hint; `null`/omitted = auto-detect. Accepted forms and normalization: see [below](#language-codes-and-normalization) |
+| context | string | null | Experimental scene description, up to 512 characters |
+| hotwords | repeated string | empty | Experimental terms, one per field. Up to 64 distinct terms of 64 characters each |
+| with_itn | bool | false | Experimental Chinese inverse text normalization (ITN). Select Chinese explicitly, e.g. `language=zh` |
 | identify_speakers | bool | false | Run voiceprint identification on the diarized speakers (requires both speaker diarization and the [voiceprint database](speakers_EN.md#speaker-diarization--voiceprint-identification) to be enabled) |
 | return_speaker_id | bool | false | Return the voiceprint-DB uuid in `segments[].speaker_id` for matched/enrolled speakers (so clients can remember voiceprints; `result.speakers[]` always carries `speaker_id` — this flag only controls per-segment attachment) |
 | with_punc | bool | server default | Restore missing sentence punctuation per chunk. Disabling restoration preserves punctuation already in the transcript. |
@@ -82,6 +85,21 @@ curl -X POST http://127.0.0.1:8765/v2/asr \
 | scene_preset | string | server default | Scene preset `balanced`, `live` or `music`. Unknown names fall back to `balanced`. Requires audio tagging and scene detection. |
 
 Omit `with_punc`, `with_words` or `diarize` to inherit the server default, or send `true` or `false` to request a specific setting. Voiceprint identification requires diarization. `return_speaker_id` and both voiceprint thresholds require `identify_speakers=true`. Out-of-range numbers return 400. Look for ignored options in `warnings` on direct responses or `result.warnings` on tasks.
+
+#### Experimental offline options
+
+Check `features.context.native`, `features.hotwords.auxiliary` and `features.itn.auxiliary` in [capabilities](basics_EN.md). Missing keys mean unavailable. All three options work independently on both native offline endpoints and legacy asynchronous uploads. Python `transcribe()` and `submit()` use the same keywords and take a list of strings for `hotwords`.
+
+```bash
+curl http://127.0.0.1:8765/v2/asr/sync -F "file=@call.wav" -F "language=zh" \
+  -F "context=这是一段电力调度通话。" -F "hotwords=芦汀线" -F "hotwords=差动保护" -F "with_itn=true"
+```
+
+Start with a short scene description and add a few relevant names if needed. Both standard Qwen Transformers and offline vLLM pass the description to the model followed by a newline and space-separated terms. The server trims whitespace, skips empty entries and deduplicates terms in order. Commas within a term are preserved. The combined limit is 1,024 characters including separators. OpenVINO and remote ignore prompts. The gateway never forwards them upstream.
+
+Terms can cause false matches. Both offline backends check for full prompt echoes and long runs of consecutive terms copied in order from most of the list in a short audio chunk. The server retries only that chunk once without hints. Other chunks keep the original prompt. If the retry fails, returns no text or still echoes the prompt, the server marks that chunk as `[识别失败]` and preserves successful chunks. If all speech chunks fail, transcription fails.
+
+[Enable ITN](../../deployment_EN.md) to add `segments[].display_text` to changed segments. The rules cover complete dates, percentages and certain codes and per-person amounts. Original text and word timings stay intact. Unsupported or dropped options appear in `warnings`. With speech present, ITN requests also warn on missing or non-Chinese language hints, disabled ITN or processing errors. Silence and unchanged text need no ITN warning. WebSocket, OpenAI and DashScope protocols are unchanged.
 
 #### Per-chunk completion and warnings
 

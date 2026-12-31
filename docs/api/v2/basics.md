@@ -131,6 +131,9 @@ GET /v2/capabilities
     "vad": {"native": false, "auxiliary": "fsmn", "can_disable": false},
     "punctuation": {"native": true, "auxiliary": null, "can_disable": false},
     "word_timestamps": {"native": true, "auxiliary": "aligner", "can_disable": true},
+    "context": {"native": true, "auxiliary": null, "can_disable": true},
+    "hotwords": {"native": false, "auxiliary": "context", "can_disable": true},
+    "itn": {"native": false, "auxiliary": null, "can_disable": true},
     "speaker_labels": {"native": false, "auxiliary": "speaker", "can_disable": true},
     "partial_results": {"native": false, "auxiliary": null, "can_disable": false}
   },
