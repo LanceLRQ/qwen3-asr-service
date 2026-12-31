@@ -12,7 +12,7 @@ from app.utils.validation import recognition_context
 logger = logging.getLogger(__name__)
 
 
-def _prompt_echo(text, duration, opts):
+def _prompt_echo(text, duration, opts, *, first_text=None):
     def compact(value):
         # 短清单保留词间标点，避免把真实朗读的「甲、乙」判为复述。
         return "".join(value.split()).rstrip("。！？.!?").casefold()
@@ -23,10 +23,13 @@ def _prompt_echo(text, duration, opts):
     vocabulary = compact("".join(words))
     if len(scene) >= 8 and body == scene:
         return True
-    if len(words) >= 2 and vocabulary and body == vocabulary:
-        return True
     if scene and vocabulary and len(scene + vocabulary) >= 8 and body == compact(recognition_context(opts)):
         return True
+    if len(words) >= 2 and vocabulary and body == vocabulary:
+        # 「主变跳闸」可能是完整口令。仅在撤提示后仍读出同一短句时放行，空格分隔的清单仍拦截。
+        confirmed = (first_text is not None and len(words) <= 3
+                     and len(text.split()) == 1 and body == compact(first_text))
+        return not confirmed
 
     # 短音频可能漏掉词表首尾、夹带标点。只拦截按原顺序连续复制过半清单，
     # 且至少 8 个词、每秒超过 3 个词的情况，避免影响正常术语密集的长句。
@@ -53,7 +56,7 @@ def retry_prompt_echo(text, duration, opts, warnings, retry, cancelled=None):
     warnings.extend(key for key in ("context", "hotwords") if opts.get(key))
     try:
         result = retry()
-        if result.text.strip() and not _prompt_echo(result.text, duration, opts):
+        if result.text.strip() and not _prompt_echo(result.text, duration, opts, first_text=text):
             return result
     except Exception:
         logger.warning("移除识别提示后重试失败，保留失败段")

@@ -97,7 +97,11 @@ curl http://127.0.0.1:8765/v2/asr/sync -F "file=@call.wav" -F "language=zh" \
 
 Start with a short scene description and add a few relevant names if needed. Both standard Qwen Transformers and offline vLLM pass the description to the model followed by a newline and space-separated terms. The server trims whitespace, skips empty entries and deduplicates terms in order. Commas within a term are preserved. The combined limit is 1,024 characters including separators. OpenVINO and remote ignore prompts. The gateway never forwards them upstream.
 
-Terms can cause false matches. Both offline backends check for full prompt echoes and long runs of consecutive terms copied in order from most of the list in a short audio chunk. The server retries only that chunk once without hints. Other chunks keep the original prompt. If the retry fails, returns no text or still echoes the prompt, the server marks that chunk as `[识别失败]` and preserves successful chunks. If all speech chunks fail, transcription fails.
+Terms can cause false matches. Both offline backends check for full prompt echoes and long runs of consecutive terms copied in order from most of the list in a short audio chunk. The server retries only that chunk once without hints. Other chunks keep the original prompt.
+
+**For short commands, start with the term the model is likely to mishear.** For “差动保护动作”, try just `hotwords=差动保护`. Supplying both “差动保护” and “动作” can trigger an unprompted retry that substitutes a similar-sounding word.
+
+When two or three terms form a short command, the server keeps the retry text and its word timings if both passes agree and the unprompted retry has no spaces between the terms. A repeated scene description or space-separated list still counts as an echo. If the retry fails, returns no text or still echoes the prompt, the server marks that chunk as `[识别失败]` and preserves successful chunks. If all speech chunks fail, transcription fails.
 
 [Enable ITN](../../deployment_EN.md) to add `segments[].display_text` to changed segments. The rules cover complete dates, percentages and certain codes and per-person amounts. Original text and word timings stay intact. Unsupported or dropped options appear in `warnings`. With speech present, ITN requests also warn on missing or non-Chinese language hints, disabled ITN or processing errors. Silence and unchanged text need no ITN warning. WebSocket, OpenAI and DashScope protocols are unchanged.
 

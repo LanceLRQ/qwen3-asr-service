@@ -142,6 +142,26 @@ def test_spoken_list_with_its_own_punctuation_keeps_hints(offline, make_wav, wor
 
 
 @pytest.mark.parametrize("backend", ["qwen_asr", "vllm"])
+@pytest.mark.parametrize(("words", "spoken"), [
+    (["主变", "跳闸"], "主变跳闸"),
+    (["差动保护", "动作"], "差动保护动作"),
+    (["一号主变", "差动保护", "动作"], "一号主变差动保护动作"),
+])
+def test_unprompted_retry_confirms_short_command(offline, make_wav, backend, words, spoken):
+    calls = []
+    def predict(*, audio, language, return_time_stamps, context=""):
+        calls.append(context)
+        return [output(spoken if context else spoken + "。", timed=not context)]
+
+    with offline(predict, backend=backend, align=True) as service:
+        result = service.transcribe(make_wav(), context="调度", hotwords=words)
+    assert calls == ["调度\n" + " ".join(words), ""]
+    assert result["full_text"] == spoken + "。"
+    assert result["segments"][0]["words"][0]["text"] == spoken + "。"
+    assert result["warnings"] == ["context", "hotwords"]
+
+
+@pytest.mark.parametrize("backend", ["qwen_asr", "vllm"])
 def test_short_audio_copying_a_run_of_hotwords_retries_once(offline, make_wav, backend):
     # 13EN 的输出跳过清单首词，前面多出「调度员」，中间插入了标点。
     words = "并联电抗器 芦汀线 母差保护 带电 母线 无功补偿 主变 母联 压板 白沙线 零序电流 差动保护".split()
@@ -171,16 +191,22 @@ def test_long_spoken_list_and_unordered_terms_are_not_echoes(offline, make_wav):
 
 
 @pytest.mark.parametrize("backend", ["qwen_asr", "vllm"])
-def test_persistent_echo_stops_after_one_retry(offline, make_wav, backend):
+@pytest.mark.parametrize(("options", "echo"), [
+    ({"context": "这是一段电力调度的对话"}, "这是一段电力调度的对话。"),
+    ({"hotwords": ["芦汀线", "白沙线"]}, "芦汀线 白沙线"),
+    ({"hotwords": ["主变", "母线", "压板", "开关"]}, "主变母线压板开关。"),
+    ({"context": "一号主变差动保护动作", "hotwords": ["一号主变", "差动保护动作"]}, "一号主变差动保护动作。"),
+])
+def test_persistent_echo_stops_after_one_retry(offline, make_wav, backend, options, echo):
     from app.engines.asr_result import TranscriptionError
 
     calls = []
     def predict(**kwargs):
         calls.append(kwargs.get("context"))
-        return [output("这是一段电力调度的对话。")]
+        return [output(echo)]
 
     with offline(predict, backend=backend) as service, pytest.raises(TranscriptionError):
-        service.transcribe(make_wav(), context="这是一段电力调度的对话")
+        service.transcribe(make_wav(), **options)
     assert len(calls) == 2 and not calls[-1]
 
 
