@@ -40,7 +40,7 @@ All parameters are passed through `bash start.sh <args>`. Config-file key = long
 | `--model-size` | `0.6b` / `1.7b` | Auto by VRAM | ASR model size |
 | `--enable-align` / `--no-align` | - | Enabled | Disabled for local CPU inference in standard mode. For a remote CPU gateway use `remote_enable_align`. Standard and vLLM load ASR first. Missing or unusable aligner weights leave transcription available with `word_timestamps=false`. Explicit word requests on speech return a `with_words` warning |
 | `--use-punc` / `--no-punc` | - | Disabled | Load CT-Transformer for missing punctuation in standard or remote whole-utterance processing. Disabling restoration preserves model punctuation. |
-| `--enable-itn` / `--no-itn` | Boolean | Disabled | YAML `enable_itn`. Load and check optional Chinese ITN. Requires `with_itn=true` and an explicit Chinese language hint. See [installation](deployment_EN.md). |
+| `--enable-itn` / `--no-itn` | Boolean | Disabled | YAML `enable_itn`. With `--no-config`, pass `--enable-itn` to load [Chinese ITN](deployment_EN.md#optional-chinese-itn-experimental). Once the startup check passes, request it with `with_itn=true` and an explicit Chinese language hint. |
 | `--model-source` | `modelscope` / `huggingface` | `modelscope` | Model download source |
 
 ### Service

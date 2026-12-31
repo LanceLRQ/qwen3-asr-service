@@ -120,7 +120,7 @@ GET /v2/health
 GET /v2/capabilities
 ```
 
-以下节选展示 standard 同时开启两种兼容协议和整句实时的情况。
+以下示例使用 standard 的 Qwen Transformers 后端，开启两种兼容协议和整句实时，未启用 ITN。同为 standard 的 OpenVINO 后端不支持场景提示和热词，详见[离线增强支持范围](../../deployment.md#离线转写增强实验性)。
 
 ```json
 {
@@ -209,7 +209,7 @@ GET /v2/capabilities
 
 - `native` 表示转写后端本身能否返回该能力。`null` 表示上游能力未确认。`/models` 只能确认模型别名。远端离线的 `languages_auto=false` 表示网关无法承诺自动识别语种，仍会接收有效的语种结果。
 - `auxiliary` 列出已装配的补充来源，可能是 `fsmn`、`energy`、`punc`、`aligner` 或 `speaker`。关闭或加载失败时为 `null`。本地 Qwen 后端与补齐路径可以共用同一个对齐器。
-- 使用[离线转写增强](transcription.md)前，检查 `features.context.native` 是否为 `true`（场景提示）、`features.hotwords.auxiliary` 是否为 `context`（通过提示传入热词）、`features.itn.auxiliary` 是否为 `wetext`（中文阅读稿）。旧服务缺少某项时，按该项不可用处理。
+- 使用[离线转写增强](transcription.md#离线转写增强实验性)前，检查 `features.context.native` 是否为 `true`（场景提示）、`features.hotwords.auxiliary` 是否为 `context`（通过提示传入热词）、`features.itn.auxiliary` 是否为 `wetext`（中文阅读稿）。旧服务缺少某项时，按该项不可用处理。
 - vLLM 的 `vad.auxiliary` 在离线未装配说话人时为 `silero`，装配说话人或使用增量实时模式时为 `silero+energy`。
 - 远端增量的 `stream.features.vad.auxiliary` 由 `energy` 变为 `fsmn+energy`。复用网关现有的 FSMN 权重，离线和远端整句仍为 `fsmn`。
 - `can_disable` 表示调用方能否保证关闭该项。词时间和说话人可通过 `with_words=false`、`diarize=false` 省略。后者跳过 vLLM 离线的说话人 VAD，仍检查是否有人声。`with_punc=false` 只停用本地恢复，保留模型原有标点。实时端点检测与增量模式由部署决定。

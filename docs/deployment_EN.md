@@ -17,6 +17,8 @@ Choose a mode before choosing a web layout. All three can run with the UI or wit
 ## Table of Contents
 
 - [System Requirements](#system-requirements)
+  - [Experimental offline options](#experimental-offline-options)
+  - [Optional Chinese ITN](#optional-chinese-itn-experimental)
 - [Linux Deployment](#linux-deployment)
 - [Windows Deployment (Python Embeddable)](#windows-deployment-python-embeddable)
 - [Enable API Authentication](#enable-api-authentication)
@@ -42,11 +44,27 @@ apt install ffmpeg
 nvidia-smi
 ```
 
+### Experimental offline options
+
+Context and hotwords guide recognition and work without ITN. Chinese inverse text normalization (ITN) runs after recognition and is off by default. Use any option independently. The table describes images built from this source. Check [`GET /v2/capabilities`](api/v2/basics_EN.md#choosing-capabilities-by-mode) for the options available on your server.
+
+| Mode | Context (`context`) | Hotwords (`hotwords`) | Chinese ITN | ITN included in image |
+| --- | --- | --- | --- | --- |
+| Standard GPU (Qwen Transformers) | Yes | Yes | Optional | Yes |
+| Standard CPU (OpenVINO) | No | No | Optional | Yes |
+| Offline vLLM | Yes | Yes | Optional | No |
+| Offline remote | No | No | Optional on the gateway | Depends on the gateway image |
+| Real-time transcription | No | No | No | — |
+
 ### Optional Chinese ITN (experimental)
 
-The standard GPU and CPU service Dockerfiles install the rules. For source installations, run `bash setup.sh --with-itn` (add `--vllm` for its separate environment) or `.\setup.ps1 -WithITN` on Windows. The PowerShell script handles portable installations too. For an existing virtual environment, use its Python in `asr-service/` to run `python -m pip install -r requirements-itn.txt`, then `python -m pip check`. The vLLM and standalone WebUI images do not preinstall ITN.
+Standard transcription, context and hotwords work without the ITN dependencies. The service leaves wetext unloaded by default. If your image includes the dependencies, start at step 2.
 
-Check wheel availability for the target OS, architecture and Python. For offline hosts, prepare all dependencies in advance. Rules ship with wetext. Set `enable_itn: true` or pass `--enable-itn` and restart. Check `features.itn.auxiliary` for `wetext` before [requesting a normalized transcript](api/v2/transcription_EN.md). A missing dependency or failed self-test leaves original transcripts available. Context and hotwords work independently of ITN.
+1. **Install the dependencies.** From `asr-service/`, run `bash setup.sh --with-itn` for a new source installation, `bash setup.sh --vllm --with-itn` for the separate vLLM environment, or `.\setup.ps1 -WithITN` on Windows. For an existing environment, use the service interpreter to run `python -m pip install -r requirements-itn.txt` followed by `python -m pip check`. The PowerShell script uses the selected portable installation directory.
+2. **Enable ITN on the server.** Set `enable_itn: true` in the active `config.yaml` and restart, or pass `--enable-itn` at startup. Check that `GET /v2/capabilities` reports `wetext` for `features.itn.auxiliary`. Transcription still works if dependencies are missing or the self-test fails.
+3. **Request normalized text.** Select Chinese and check ITN in the WebUI, or send both `language=zh` and `with_itn=true` in the [offline request](api/v2/transcription_EN.md#chinese-itn-rules). Installing the dependencies or enabling ITN on the server leaves existing requests unchanged.
+
+For offline installations, prepare wheels for your OS, architecture and Python version. The rules ship with wetext. To add ITN to a vLLM image, use the service interpreter in a derived image to install the dependencies in `/app/requirements-itn.txt`. The standalone WebUI needs no extra packages. ITN runs on the ASR server.
 
 ### GPU Mode PyTorch Version Requirements
 
@@ -147,6 +165,8 @@ docker run -d --gpus all --name qwen-asr -p 127.0.0.1:8765:8765 \
   lancelrq/qwen3-asr-service:latest \
   --no-config --model-size 0.6b --web --enable-stream --enable-task-store
 ```
+
+The example uses `--no-config`, so it skips `config.yaml`. To enable Chinese ITN, choose an image that includes the feature and its dependencies and append `--enable-itn` after `--enable-task-store`. Recreate an existing container with the new arguments and the same volumes. With the Compose files below, set `enable_itn: true` in the mounted `asr-service/config.yaml` and restart the service.
 
 For a local build substitute `qwen-asr:gpu` for the image name. For a CPU host, omit `--gpus all` and use `qwen-asr:cpu` or `lancelrq/qwen3-asr-service:latest-cpu`. Both CPU architectures use the same tag. `/app/models` keeps weights and `/app/data` keeps task and voiceprint databases across container replacement. Mount `/app/logs` for file logs. Named volumes do not back up your data. See the [UI-only and API-only recipes](webui_EN.md#deployment).
 

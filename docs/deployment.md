@@ -17,6 +17,8 @@
 ## 目录
 
 - [系统要求](#系统要求)
+  - [离线转写增强（实验性）](#离线转写增强实验性)
+  - [选装中文 ITN（实验性）](#选装中文-itn实验性)
 - [Linux 部署](#linux-部署)
 - [Windows 部署（Python Embeddable）](#windows-部署python-embeddable)
 - [启用 API 认证](#启用-api-认证)
@@ -42,11 +44,27 @@ apt install ffmpeg
 nvidia-smi
 ```
 
+### 离线转写增强（实验性）
+
+场景提示和热词在识别时生效，无需安装 ITN。中文逆文本规范化（ITN）在识别后生成阅读稿，默认关闭。三项可单独使用。下表对应当前源码构建的镜像，实际可用项以 [`GET /v2/capabilities`](api/v2/basics.md#按模式选择能力) 为准。
+
+| 运行方式 | 场景提示 `context` | 热词 `hotwords` | 中文 ITN | 镜像预装 ITN 依赖 |
+| --- | --- | --- | --- | --- |
+| standard GPU（Qwen Transformers） | 支持 | 支持 | 可启用 | 是 |
+| standard CPU（OpenVINO） | 不支持 | 不支持 | 可启用 | 是 |
+| vLLM 离线 | 支持 | 支持 | 可启用 | 否 |
+| remote 离线 | 不支持 | 不支持 | 网关本地可启用 | 取决于网关镜像 |
+| 实时转写 | 不支持 | 不支持 | 不支持 | — |
+
 ### 选装中文 ITN（实验性）
 
-标准 GPU 和 CPU 服务的 Dockerfile 预装规则。源码新装用 `bash setup.sh --with-itn`，vLLM 独立环境再加 `--vllm`。Windows 运行 `.\setup.ps1 -WithITN`，便携版沿用脚本选定的安装目录。已有虚拟环境可在 `asr-service/` 下用服务解释器执行 `python -m pip install -r requirements-itn.txt`，再运行 `python -m pip check`。vLLM 和独立 WebUI 镜像不预装。
+只做常规转写或使用场景和热词时，无需安装 ITN 依赖。服务默认不加载 wetext。使用已预装依赖的镜像时，直接从第 2 步开始。
 
-请按目标系统、架构和 Python 版本确认 wheel 可用。内网部署预先备齐所有依赖，规则随 wetext 安装。设置 `enable_itn: true` 或加 `--enable-itn` 重启，在能力查询中确认 `features.itn.auxiliary` 为 `wetext` 后再[请求阅读稿](api/v2/transcription.md)。缺依赖或自检失败时仍可获得原稿。上下文和热词无需安装 ITN。
+1. **安装依赖。** 在 `asr-service/` 下，源码新装用 `bash setup.sh --with-itn`，vLLM 独立环境用 `bash setup.sh --vllm --with-itn`，Windows 用 `.\setup.ps1 -WithITN`。已有环境用服务的解释器执行 `python -m pip install -r requirements-itn.txt`，再运行 `python -m pip check`。便携版沿用脚本选定的安装目录。
+2. **启用服务。** 在加载的 `config.yaml` 中设置 `enable_itn: true` 并重启，或启动时加 `--enable-itn`。在 `GET /v2/capabilities` 中确认 `features.itn.auxiliary` 为 `wetext`。缺少依赖或自检失败时，基础转写仍可用。
+3. **请求阅读稿。** 在 WebUI 中选择中文并勾选 ITN，或在[离线请求](api/v2/transcription.md#中文-itn-的改写范围)中同时发送 `language=zh` 和 `with_itn=true`。仅安装或启用服务不会改变原有请求的输出。
+
+内网部署需按目标系统、架构和 Python 版本备齐 wheel，规则随 wetext 安装。使用 vLLM 镜像时，可在派生镜像中用服务的 Python 安装 `/app/requirements-itn.txt` 中的依赖。独立 WebUI 无需安装，ITN 运行在 ASR 服务端。
 
 ### GPU 模式 PyTorch 版本要求
 
@@ -147,6 +165,8 @@ docker run -d --gpus all --name qwen-asr -p 127.0.0.1:8765:8765 \
   lancelrq/qwen3-asr-service:latest \
   --no-config --model-size 0.6b --web --enable-stream --enable-task-store
 ```
+
+上例使用 `--no-config`，会跳过 `config.yaml`。要启用中文 ITN，请选用包含该功能和依赖的镜像，在 `--enable-task-store` 后追加 `--enable-itn`。已有容器需保留原卷并用新参数重建。使用下方 Compose 配置时，可直接在挂载的 `asr-service/config.yaml` 中设置 `enable_itn: true` 后重启服务。
 
 使用本地构建时把镜像名换成 `qwen-asr:gpu`。CPU 主机去掉 `--gpus all`，使用 `qwen-asr:cpu` 或 `lancelrq/qwen3-asr-service:latest-cpu`，两种 CPU 架构共用同一标签。`/app/models` 保存权重，`/app/data` 保存任务库和声纹库，文件日志可挂载 `/app/logs`。重建容器保留卷，升级前仍需备份。见[独立网页与纯 API 的运行命令](webui.md#部署方式)。
 

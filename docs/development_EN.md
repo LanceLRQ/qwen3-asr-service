@@ -63,6 +63,29 @@ Offline VAD `detect(path)` returns millisecond intervals. `create_session` share
 
 See the [architecture guide](architecture_EN.md) to choose an entry point and [API v2](api/v2_EN.md) for request and response fields.
 
+### Offline options in Python
+
+Place a Chinese recording named `call.wav` in `asr-service/` and [install the ITN dependencies](deployment_EN.md#optional-chinese-itn-experimental). Save the example as `transcribe_call.py` in the same directory and run `python transcribe_call.py` on a backend that supports hints. Both `transcribe()` and `submit()` accept the same options and take a list of strings for `hotwords`.
+
+```python
+from app.offline import open_offline
+
+if __name__ == "__main__":
+    with open_offline(["--enable-itn"]) as service:
+        result = service.transcribe(
+            "call.wav",
+            language="zh",
+            context="这是一段电力调度通话。",
+            hotwords=["芦汀线", "差动保护"],
+            with_itn=True,
+        )
+        for segment in result["segments"]:
+            print(segment.get("display_text", segment["text"]))
+        print(result.get("warnings", []))
+```
+
+[Check available options](api/v2/basics_EN.md#choosing-capabilities-by-mode) in `service.capabilities["features"]`. On OpenVINO or remote, omit `context` and `hotwords` to request normalized text alone. For hints alone, omit `--enable-itn` and `with_itn` and skip the ITN installation. `full_text` keeps the original transcript. Only segments changed by the [ITN rules](api/v2/transcription_EN.md#chinese-itn-rules) have `display_text`.
+
 ## Table of Contents
 
 - [1. Dev environment](#1-dev-environment)

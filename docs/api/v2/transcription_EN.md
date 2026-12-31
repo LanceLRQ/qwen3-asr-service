@@ -20,6 +20,8 @@ Sync prints the response directly. Task mode polls until completion and prints t
 
 - [Synchronous Transcription `POST /v2/asr/sync`](#synchronous-transcription)
 - [Submit ASR Task `POST /v2/asr`](#submit-asr-task)
+  - [Experimental offline options](#experimental-offline-options)
+  - [Chinese ITN rules](#chinese-itn-rules)
   - [Language codes and normalization](#language-codes-and-normalization)
 - [Audio Tagging `POST /v2/audio/tag`](#audio-tagging)
 - [Real-time Transcription `WS /v2/asr/stream`](#real-time-transcription)
@@ -88,7 +90,9 @@ Omit `with_punc`, `with_words` or `diarize` to inherit the server default, or se
 
 #### Experimental offline options
 
-Check `features.context.native`, `features.hotwords.auxiliary` and `features.itn.auxiliary` in [capabilities](basics_EN.md). Missing keys mean unavailable. All three options work independently on both native offline endpoints and legacy asynchronous uploads. Python `transcribe()` and `submit()` use the same keywords and take a list of strings for `hotwords`.
+Check [`GET /v2/capabilities`](basics_EN.md#choosing-capabilities-by-mode) first. Use any of the three options independently and treat missing entries as unavailable. Both native v2 offline endpoints and the v1 asynchronous endpoint share these fields. The [Python example](../../development_EN.md#offline-options-in-python) uses the same keywords and passes `hotwords` as a list of strings.
+
+This synchronous request uses Qwen Transformers or offline vLLM with ITN enabled. Send a separate `hotwords` field for each term. To use recognition hints alone, omit `with_itn`. No ITN installation is needed for hints.
 
 ```bash
 curl http://127.0.0.1:8765/v2/asr/sync -F "file=@call.wav" -F "language=zh" \
@@ -106,9 +110,42 @@ Both offline backends check for prompt echoes. The server retries only the affec
 
 When two or three terms form a short command, the server keeps the retry text and its word timings if both passes agree and the unprompted retry has no spaces between the terms. A repeated scene or combined prompt that meets the length threshold still counts as an echo, as does a full space-separated list of two or more terms. If the retry fails, returns no text or still echoes the prompt, the server marks that chunk as `[识别失败]` and preserves successful chunks. If all speech chunks fail, transcription fails.
 
-[Enable ITN](../../deployment_EN.md) to add `segments[].display_text` to changed segments. The rules cover complete dates, percentages and certain codes and per-person amounts. Original text and word timings stay intact. If a number or identifier appears to continue in the next segment, ITN preserves the original wording and keeps the segments separate. For example, “百分之九十” stays unchanged when the next segment starts with “五请记录”.
+#### Chinese ITN rules
 
-Unsupported or dropped options appear in `warnings`. With speech present, ITN requests also warn on missing or non-Chinese language hints, disabled ITN or processing errors. Silence and unchanged text need no ITN warning. WebSocket, OpenAI and DashScope protocols are unchanged.
+After [enabling ITN](../../deployment_EN.md#optional-chinese-itn-experimental), you can use this request on OpenVINO and remote gateways as well. Replace `call.wav` with a recording in Chinese. Select Chinese explicitly even if the recognizer can detect it.
+
+```bash
+curl http://127.0.0.1:8765/v2/asr/sync \
+  -F "file=@call.wav" -F "language=zh" -F "with_itn=true"
+```
+
+Here is an excerpt from a synchronous response. For an asynchronous task, read the same fields under `result` in the [task details](tasks_EN.md#result-structure).
+
+```json
+{
+  "full_text": "今天增长了百分之十二点五。",
+  "segments": [
+    {
+      "text": "今天增长了百分之十二点五。",
+      "display_text": "今天增长了12.5%。"
+    }
+  ]
+}
+```
+
+**`full_text` and `segments[].text` always contain the original transcript.** Only changed segments include `display_text`. Use `text` for the others. Word timings still refer to the original. The rules require unambiguous wording and clear boundaries.
+
+| Type | Condition | Original | Normalized |
+| --- | --- | --- | --- |
+| Date | Complete, valid year, month and day | 二零二六年十二月三十一日。 | 2026/12/31。 |
+| Percentage | “百分之” followed by a clear number | 百分之十二点五。 | 12.5%。 |
+| Verification code | 4 or 6 digits, including leading zeros | 验证码是零一二三。 | 验证码是0123。 |
+| Order number | 8 digits, including leading zeros | 订单号是零一二三四五六七。 | 订单号是01234567。 |
+| Amount per person | “每人” followed by an unambiguous integer from 10 to 999 and “元” or “块钱” | 每人一百五十元。 | 每人150元。 |
+
+For identifiers, “验证码”, “订单号” or “订单编号” must be followed immediately by “是”, “为” or a full-width colon and then by Chinese digits spoken one at a time. “每人一百五元” is ambiguous and “共一百五十元” lacks “每人”, so both stay unchanged. ITN keeps segments separate. If “百分之九十” is followed by “五请记录” in the next segment, the first segment stays unchanged because the number may continue.
+
+`warnings` lists unsupported options and hints removed during an echo retry. With speech present, ITN requests warn with `with_itn` if Chinese was not explicitly selected, ITN is unavailable or processing fails. Silence or a lack of rule matches alone does not trigger an ITN warning. Real-time WebSocket, OpenAI and DashScope endpoints do not offer these three options.
 
 #### Per-chunk completion and warnings
 

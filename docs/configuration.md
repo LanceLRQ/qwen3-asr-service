@@ -40,7 +40,7 @@
 | `--model-size` | `0.6b` / `1.7b` | 按显存自动选择 | ASR 模型大小 |
 | `--enable-align` / `--no-align` | - | 开启 | standard 本地 CPU 模式强制关闭。远端 CPU 网关用 `remote_enable_align`。standard 和 vLLM 先加载主模型，对齐权重缺失或加载失败时仍可转写，`word_timestamps=false`，有声请求显式开启词时间会收到 `with_words` 提示 |
 | `--use-punc` / `--no-punc` | - | 关闭 | 在 standard、remote 的离线和整句处理中加载 CT-Transformer，按块补齐。关闭恢复仍保留模型原有标点。 |
-| `--enable-itn` / `--no-itn` | 布尔 | 关闭 | YAML 键为 `enable_itn`。加载并自检可选中文 ITN。离线请求还需 `with_itn=true` 并指定中文。见[安装说明](deployment.md)。 |
+| `--enable-itn` / `--no-itn` | 布尔 | 关闭 | YAML 键为 `enable_itn`。使用 `--no-config` 时，传入 `--enable-itn` 才会加载[中文 ITN](deployment.md#选装中文-itn实验性)。自检通过后，离线请求还需指定中文并传 `with_itn=true`。 |
 | `--model-source` | `modelscope` / `huggingface` | `modelscope` | 模型下载源（国内推荐 modelscope） |
 
 ### 服务

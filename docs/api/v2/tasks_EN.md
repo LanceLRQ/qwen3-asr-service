@@ -147,8 +147,8 @@ Response (completed):
 |-------|-------------|
 | `segments[]` | Sentence-level result array; each segment has `start` / `end` (seconds) and `text` |
 | `segments[].words` | Optional array of `text`, `start` and `end` (seconds from the beginning of the recording). Omitted when disabled or alignment fails for this segment. |
-| `segments[].display_text` | Experimental Chinese ITN. Only changed segments have this field. Fall back to `text` when absent. Word timings always refer to `text`. |
-| `full_text` | Concatenated full text |
+| `segments[].display_text` | [Normalized Chinese text (experimental)](transcription_EN.md#chinese-itn-rules). Only changed segments have this field. Fall back to the segment’s `text` when absent. Word timings always refer to `text`. |
+| `full_text` | Full original transcript, unchanged by ITN. Read normalized text per segment. |
 | `language` | Normalized hint or language supplied by the backend. May be `null` when unavailable. |
 | `align_enabled` | Word timing is available in the current configuration. Check each segment for `words`. |
 | `punc_enabled` | Local restoration is loaded in standard or remote mode, or vLLM supplies native punctuation. Text can already contain punctuation even when this flag is false. |
