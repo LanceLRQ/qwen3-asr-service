@@ -22,6 +22,10 @@
 
 打开帮助与接入的**快速帮助**，在 **Agent Skill** 中复制指令或地址。没有外网时，选择**全文**复制随包的 `SKILL.md`。将目标主机或已有服务地址告诉 Agent，密钥通过受信任的环境变量提供。
 
+选择**指令**后，用下拉菜单切换安装验收、批量转写、声纹管理、声音事件、视频字幕和历史任务。复制日常指令后补上获准使用的文件或任务号。复制指令本身不会上传文件。
+
+**下载完整 Skill（ZIP）** 从当前网页宿主取得 `SKILL.md`、`scripts/asr.py` 和[中英文使用手册](../skills/qwen3-asr-service/references/usage.md)。解压到 Agent 技能目录即可。仅装有 `SKILL.md` 时依然支持复制全文。用 `--preview` 在本地核对批次，用 `--resume` 续查任务。共享声纹登记、追加样本和删除前需确认对象与授权。
+
 ## 第一次转写
 
 1. 在**示例录音**里试听随包的 10 秒合成对话，拖动波形定位。点击**查看示例稿**练习回听和校对。预览读取固定稿件，不提交任务。**用示例测试服务**会在确认后上传录音并创建一条共享任务。
@@ -147,7 +151,7 @@ python3 -m venv "$venv"
 "$venv/bin/python" -m uvicorn app.web.standalone:create_app --factory --host 127.0.0.1 --port 8767
 ```
 
-独立镜像把 `app/__init__.py` 和完整的 `app/web/` 放在 `/app` 下。帮助从其上一级读取两个 README、`docs/`、`docs/api/`、`docs/api/v2/`、`docs/api/compat/` 直接包含的 Markdown 及 `docs/images/` 的 WebP 截图与 SVG 架构图。复制部署时保留这个相对布局、随包样例和仓库根目录下的 `skills/qwen3-asr-service/SKILL.md`。只访问宿主端口 8767 可看帮助和预览，识别需要下一步代理。
+独立镜像把 `app/__init__.py` 和完整的 `app/web/` 放在 `/app` 下。帮助从其上一级读取两个 README、`docs/`、`docs/api/`、`docs/api/v2/`、`docs/api/compat/` 直接包含的 Markdown 及 `docs/images/` 的 WebP 截图与 SVG 架构图。复制部署时保留这个相对布局、随包样例和仓库根目录下 `skills/qwen3-asr-service/` 的指令、脚本和两份使用手册。只访问宿主端口 8767 可看帮助和预览，识别需要下一步代理。
 
 ### 同源代理
 

@@ -20,7 +20,7 @@
 
 ### 交给 AI Agent
 
-[查看 SKILL.md](skills/qwen3-asr-service/SKILL.md) · [打开纯文本](https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md)
+[日常使用指南](skills/qwen3-asr-service/references/usage.md) · [查看 SKILL.md](skills/qwen3-asr-service/SKILL.md) · [打开纯文本](https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md)
 
 **Skill 地址**　可粘贴到支持从 URL 添加技能的客户端。
 
@@ -37,12 +37,19 @@ https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-a
 用随包的 review.wav 验证转写，告诉我访问地址、可用功能和启停命令。保留已有数据，不展示密钥。
 ```
 
-离线使用时，从帮助中心的**快速帮助 → Agent Skill** 复制全文，或将仓库里的 `skills/qwen3-asr-service/` 复制到 Agent 的技能目录。以 Codex 为例，在仓库根目录执行以下命令，已有同名文件会保留。
+**日常使用**　可以说「用 `$qwen3-asr-service` 连接已有服务，继续转写访谈目录，区分说话人，标注掌声，导出字幕和任务清单」。还可管理已授权的声纹、选择视频音轨、查找历史任务并重新导出。
+
+**离线安装**　打开**快速帮助 → Agent Skill**，复制全文可保留原来的单文件用法。下载完整 ZIP 可获得批量续跑与导出工具，客户端使用 Python 3.10+ 标准库。M4A 等容器需要 FFprobe 检查音轨，视频和选轨需要 FFprobe 和 FFmpeg，截取片段需要 FFmpeg。解压到技能目录，或在仓库根目录执行以下 Codex 示例。已有目录会保留。
 
 ```bash
 dest="${CODEX_HOME:-$HOME/.codex}/skills/qwen3-asr-service"
-mkdir -p "$dest"
-[ -e "$dest/SKILL.md" ] || cp -n skills/qwen3-asr-service/SKILL.md "$dest/SKILL.md"
+src="skills/qwen3-asr-service"
+if [ ! -e "$dest" ]; then
+  mkdir -p "$dest/scripts" "$dest/references" &&
+  cp "$src/SKILL.md" "$dest/" &&
+  cp "$src/scripts/asr.py" "$dest/scripts/" &&
+  cp "$src/references/usage.md" "$src/references/usage_EN.md" "$dest/references/"
+fi
 ```
 
 接入已有服务时可直接说「用 `$qwen3-asr-service` 连接我提供的 `ASR_URL`，把 `meeting.wav` 转成 TXT 和 SRT，检查说话人和词时间，保留任务号。只调用现有服务。」密钥通过受信任的运行环境提供。
@@ -128,7 +135,7 @@ curl -fsS http://127.0.0.1:8765/v2/asr/sync \
 | [架构说明](docs/architecture.md) | 从请求到模型的三张图、能力来源、分句和代码地图 |
 | [开发指南](docs/development.md) | 开发环境、测试、端到端冒烟、单一 schema / 文档 / 兼容层扩展约定 |
 | [贡献指南](CONTRIBUTING.md#简体中文) | AI 辅助开发、测试语料、日常 Quick 与发版前 Benchmark |
-| [Agent Skill](skills/qwen3-asr-service/SKILL.md) | 安装、配置、验证、转写、导出和排错 |
+| [Agent Skill](skills/qwen3-asr-service/SKILL.md) | 安装验收、批量转写、声纹与声音事件、视频字幕和历史任务 |
 | [第三方声明](THIRD_PARTY_NOTICES.md) | 内置模型与依赖的许可与署名声明 |
 
 ---

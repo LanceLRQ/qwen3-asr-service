@@ -48,6 +48,8 @@ COPY asr-service/ /app
 COPY docs/ /docs/
 COPY README.md README_zh.md /
 COPY skills/qwen3-asr-service/SKILL.md /skills/qwen3-asr-service/
+COPY skills/qwen3-asr-service/scripts/asr.py /skills/qwen3-asr-service/scripts/
+COPY skills/qwen3-asr-service/references/usage.md skills/qwen3-asr-service/references/usage_EN.md /skills/qwen3-asr-service/references/
 
 # 创建模型 / 日志 / 数据（SQLite 库）挂载目录
 RUN mkdir -p /app/models /app/logs /app/data

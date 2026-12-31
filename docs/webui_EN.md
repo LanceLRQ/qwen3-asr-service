@@ -22,6 +22,10 @@ Open `/web-ui` on the service your administrator provided, or [choose a deployme
 
 Open **Quick help** and copy the prompt or URL under **Agent Skill**. For offline use, select **Full text** to copy the bundled `SKILL.md`. Tell your agent which host or service to use. Supply credentials through a trusted environment.
 
+Select **Prompt** to choose setup, batch transcription, voiceprints, sound events, video subtitles or task history. Copy the request and supply the approved files or task IDs. Copying a prompt does not upload files.
+
+**Download skill (ZIP)** gets `SKILL.md`, `scripts/asr.py` and the [bilingual guide](../skills/qwen3-asr-service/references/usage_EN.md) from this WebUI host. Extract the folder into your agent’s skills directory. A host with only `SKILL.md` still supports **Full text**. Use `--preview` for a local inventory and `--resume` to reuse tasks. Check the target and obtain consent before enrolling, adding samples or deleting shared records.
+
 ## First transcription
 
 1. Play the bundled 10-second synthetic dialogue under **Sample recording**. Drag the waveform to seek and click **Preview transcript** to practice editing. This opens a fixed transcript without creating a task. **Test with example** uploads the sample and creates a shared task after confirmation.
@@ -147,7 +151,7 @@ python3 -m venv "$venv"
 "$venv/bin/python" -m uvicorn app.web.standalone:create_app --factory --host 127.0.0.1 --port 8767
 ```
 
-The image places `app/__init__.py` and all of `app/web/` under `/app`. Help reads both READMEs one level above it, Markdown files directly inside `docs/`, `docs/api/`, `docs/api/v2/`, `docs/api/compat/` and the WebP screenshots and SVG diagrams in `docs/images/`. Preserve this layout, the bundled sample and `skills/qwen3-asr-service/SKILL.md` relative to the repository root. Host port 8767 alone supports help and preview. Add the following proxy for transcription.
+The image places `app/__init__.py` and all of `app/web/` under `/app`. Help reads both READMEs one level above it, Markdown files directly inside `docs/`, `docs/api/`, `docs/api/v2/`, `docs/api/compat/` and the WebP screenshots and SVG diagrams in `docs/images/`. Preserve this layout, the bundled sample and the instructions, script and both guides under `skills/qwen3-asr-service/` at the repository root. Host port 8767 alone supports help and preview. Add the following proxy for transcription.
 
 ### Same-origin proxy
 
