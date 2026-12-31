@@ -119,7 +119,7 @@ def run_vllm_offline(engine, audio_path, *, language=None, options=None, identif
             if cuts and left["text"].endswith((".", "?", "!")) and re.match(r"[A-Za-z0-9]", right["text"]):
                 separator = " "
             right["text"] = separator + right["text"]
-        full_text = "".join(chunk["text"] for chunk in transcribed)
+        full_text = "".join(chunk["text"] for chunk in transcribed if chunk["text"] != "[识别失败]")
         if failures or ((want_words or diar is not None) and any(not c["words"] for c in transcribed)):
             segments = []
             for c in transcribed:
