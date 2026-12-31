@@ -3,7 +3,7 @@ from functools import cache
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 
 from app.web.page import load_page
 
@@ -38,6 +38,16 @@ def build_web_router(repo_root: Path) -> APIRouter:
                 raise
             raise HTTPException(503, "文档中心缺少 Markdown 依赖，请安装 markdown") from exc
         return DocsSite(repo_root)
+
+    @router.get("/skill.zip", include_in_schema=False)
+    def skill_zip():
+        package = docs_site().skill_package()
+        if not package:
+            raise HTTPException(404, "未安装完整 Skill")
+        return Response(package, media_type="application/zip", headers={
+            "Content-Disposition": 'attachment; filename="qwen3-asr-service.zip"',
+            "Cache-Control": "no-store",
+        })
 
     @router.get("/docs")
     def web_ui_docs_index():

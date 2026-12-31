@@ -64,6 +64,7 @@ export const test = base.extend({
           .map(text => '<pre><code class="language-text">' + text + '\n</code></pre>').join('') : ''
         const body = readFileSync(new URL('docs_template.html', web), 'utf8')
           .replace('__DOC_LANG__', en ? 'en' : 'zh').replace('__DOC_ALT_SLUG__', alt)
+          .replace('__SKILL_PACKAGE__', fixture.skillPackage ? '1' : '0')
           .replace('__DOC_SKILL__', home ? fixture.skill ?? '' : '')
           .replace('__DOC_NAV__', navigation).replace('__DOC_BODY__', article + snippets + '<pre><code>curl -H "Authorization: Bearer $ASR_API_KEY" http://localhost:8765/v2/tasks</code></pre>')
         return route.fulfill({ body: render(body), contentType: 'text/html' })

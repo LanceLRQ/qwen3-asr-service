@@ -69,7 +69,7 @@ def test_web_toggle_is_per_app(mode, isolated_create_app, monkeypatch):
     routes = [Counter(route.path for route in app.routes) for app in apps]
     assert routes[0] == routes[2]
     assert routes[0] - routes[1] == Counter([
-        *PAGES, "/web-ui/docs/{slug:path}", ASSET_PREFIX, "/web-ui/assets", "/web-ui/docs-media",
+        *PAGES, "/web-ui/skill.zip", "/web-ui/docs/{slug:path}", ASSET_PREFIX, "/web-ui/assets", "/web-ui/docs-media",
     ])
     assert not routes[1] - routes[0]
     with ExitStack() as stack:
@@ -87,7 +87,7 @@ def test_web_toggle_is_per_app(mode, isolated_create_app, monkeypatch):
         assert body["service"] == "Qwen3-ASR Service" and body["mode"] == mode
         assert body["health"] == "/v2/health" and body["capabilities"] == "/v2/capabilities"
         assert "--web" in body["web_ui"]
-        for path in (*PAGES, f"{ASSET_PREFIX}/common.js", "/web-ui/assets/common.js", "/web-ui/docs-media/offline.webp"):
+        for path in (*PAGES, "/web-ui/skill.zip", f"{ASSET_PREFIX}/common.js", "/web-ui/assets/common.js", "/web-ui/docs-media/offline.webp"):
             assert on.get(path).status_code == 200
             assert off.get(path).status_code == 404
 
