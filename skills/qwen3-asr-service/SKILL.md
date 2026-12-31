@@ -31,7 +31,8 @@ python3 scripts/asr.py transcribe ./recordings --recursive --resume --diarize --
 
 - 先报告数量、总大小、已知时长和未知时长的文件数。仅处理指定文件或目录，递归按需开启，排除输出目录。密钥、声音样本、任务清单和原始 JSON 不进入提交。
 - 逐个向 `POST /v2/asr` 提交单个 `file`。按需传 `language`、`diarize`、`with_words`、`max_segment`。先记录提交意图，收到回执立刻保存 `task_id`。按下文轮询，忙碌或断线时暂停新提交。按服务地址、源路径、内容和请求参数续跑，避免同名文件覆盖。
-- 同一批次保留 `manifest.json` 和 `report.md`。`--resume` 续查原任务。仅确认需要重跑且原文件可用时加 `--retry-failed`。丢失提交回执时先用任务列表核对，不自动重传。报告失败、缺失能力和 `warnings`，不以空文本判定静音任务失败。
+- 保留 `manifest.json` 和 `report.md`。`--resume` 续查原任务，仅确认重跑时加 `--retry-failed`。报告失败、缺失能力和 `warnings`，静音可能返回空文本。
+- 提交回执丢失时先查历史，核对文件名、提交时间和任务详情。确认对应关系后，保留原参数和输出目录，只对该文件执行 `transcribe FILE --recover TASK_ID`，再用 `--resume` 继续整批。无法确认时停止，不猜测编号或重传。
 
 ### 声纹与分人
 

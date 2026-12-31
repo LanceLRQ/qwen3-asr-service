@@ -55,7 +55,9 @@ class Endpoint(BaseHTTPRequestHandler):
             data = {"status": "cancelled" if query["intent"] == "cancel" else "deleted"}
         elif path.startswith("tasks/"):
             status = m.read_status
-            data = {"status": m.states.get(path[6:], "completed"), "result": m.result}
+            task_id = path[6:]
+            data = {"task_id": task_id, "wav_name": m.names.get(task_id),
+                    "status": m.states.get(task_id, "completed"), "result": m.result}
         else:
             data = {"matched": False}
         self.send_response(status)
@@ -95,6 +97,7 @@ class ClientTests(unittest.TestCase):
         self.api.caps = {"task_history": {"intent": True, "policy": True, "paged": True},
                          "speaker_identification": True, "audio_tagging": True}
         self.api.states, self.api.read_status = {}, 200
+        self.api.names = {}
         self.api.submit_status = 200
         self.api.result = {
             "segments": [{"text": "C++ & tea.", "speaker": "A", "start": 0, "end": 0.8,
@@ -231,6 +234,31 @@ class ClientTests(unittest.TestCase):
         self.api.disconnect = False
         self.cli("transcribe", self.sample, "--retry-failed", code=1)
         self.assertEqual(self.api.posts, 1)
+
+    def test_recover_verified_task_and_resume_remaining_files(self):
+        first = self.root / "a.wav"
+        shutil.copy(self.sample, first)
+        self.api.disconnect = True
+        self.cli("transcribe", ".", code=1)
+        self.api.disconnect = False
+        self.api.names = {"other": "b.wav", "id-1": "a.wav"}
+        self.api.states["missing"] = "not_found"
+        for task_id in ("other", "missing"):
+            self.cli("transcribe", first, "--recover", task_id, code=1)
+        self.cli("transcribe", self.sample, "--recover", "id-1", code=1)
+        self.cli("transcribe", ".", "--recover", "id-1", code=2)
+        self.assertEqual(self.api.posts, 1)
+        records = json.loads((self.out / "manifest.json").read_text())["files"].values()
+        self.assertEqual([(r["name"], r["status"], r.get("task_id")) for r in records],
+                         [("a.wav", "unconfirmed", None)])
+        self.api.states["id-1"] = "processing"
+        result = self.cli("transcribe", first, "--recover", "id-1", "--wait", "0", code=1)
+        self.assertEqual(result["items"][0]["task_id"], "id-1")
+        self.api.states.clear()
+        result = self.cli("transcribe", ".", "--resume")
+        self.assertEqual([r["task_id"] for r in result["items"]], ["id-1", "id-2"])
+        self.assertEqual(self.api.posts, 2)
+        self.cli("transcribe", first, "--recover", "other", code=1)
 
     def test_speaker_operations_and_consent(self):
         self.cli("speakers", "add", "u", self.sample, code=2)

@@ -26,7 +26,9 @@ The client queues one file at a time. Omit `--language` to detect the language, 
 Each input has its own output folder. `report.md` lists the last run. `manifest.json` stores task IDs and progress. Keep it in place. The service, full source path, file contents, track and request parameters determine reuse. Moving an input or changing ASR settings can create a new task. Existing exports with different content are protected. Use a new output folder for a separate export.
 
 - Repeat the same command with `--resume` to skip completed exports and poll existing IDs. `--wait` limits polling per task in seconds, default 3600. A pending task or an uncertain submission pauses the batch. Exit codes are 0 for success, 1 for incomplete work or a runtime error, 2 for invalid usage.
-- On `unconfirmed`, search history before any new submission. If the server accepted the file, use `tasks export`. Never retry an ambiguous upload blindly. After reviewing failures, use `--retry-failed` with the same inputs and options to resubmit failed, cancelled or missing jobs. It also resumes the rest.
+- On `unconfirmed`, use `tasks list` and `tasks get TASK_ID` to verify the filename, submission time and result. Extracted tracks have a `.flac` extension on the server. Stop if a matching name is the only evidence.
+- Once verified, pass just that file with `--recover TASK_ID`, the original options and output folder. The client checks the ID and upload name, records the ID and polls without uploading. Resume the original batch with `--resume`.
+- Use `--retry-failed` only after reviewing failed, cancelled or missing jobs. It cannot resubmit an unconfirmed upload.
 - Check warnings even on success. Silence may yield empty text. A missing speaker label or timestamp can affect only part of a result.
 
 ## Voiceprints

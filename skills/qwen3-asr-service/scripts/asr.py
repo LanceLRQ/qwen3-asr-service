@@ -36,6 +36,10 @@ def identifier(value):
     return value
 
 
+def upload_name(path):
+    return re.sub(r'[\r\n"\\]', '_', path.name)
+
+
 def multipart(fields, files):
     """Stream files with a known length, including repeated 'files' parts for enrollment."""
     boundary = uuid4().hex
@@ -45,9 +49,8 @@ def multipart(fields, files):
             value = str(value).lower()
         parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode())
     for field, path in files:
-        name = re.sub(r'[\r\n"\\]', '_', path.name)
         parts.extend([f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; '
-                      f'filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode(),
+                      f'filename="{upload_name(path)}"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode(),
                       path, b"\r\n"])
     parts.append(f"--{boundary}--\r\n".encode())
 
@@ -462,8 +465,16 @@ def save(path, text):
 
 def process(api, args, path, info, record, checkpoint, folder):
     status = record["status"]
+    task = None
     if status == "unconfirmed":
-        raise ValueError("Unconfirmed submission: check tasks list before resubmitting")
+        if not args.recover:
+            raise ValueError("Check tasks list, then use --recover TASK_ID with this file")
+        task = api.call("tasks/" + args.recover)
+        name = upload_name(path.with_suffix(".flac") if "tracks" in info else path)
+        if task["status"] == "not_found" or task["task_id"] != args.recover or task.get("wav_name") != name:
+            raise ValueError("Task not found or upload name does not match")
+        record.update(task_id=args.recover, status=task["status"])
+        checkpoint()
     if status in ("failed", "cancelled", "not_found") and not args.retry_failed:
         raise ValueError("Review task before --retry-failed")
     if status == "completed" and record.get("export") == args.export:
@@ -483,7 +494,8 @@ def process(api, args, path, info, record, checkpoint, folder):
                 raise
             record.update(status="pending", task_id=identifier(reply["task_id"]))
             checkpoint()
-    task = api.wait(record["task_id"], args.wait)
+    if task is None or task["status"] in ACTIVE:
+        task = api.wait(record["task_id"], args.wait)
     record["status"] = task["status"]
     if task["status"] != "completed":
         raise ValueError(f'Task {task["status"]}')
@@ -512,7 +524,7 @@ def batch(api, args, paths, summary):
     root.mkdir(parents=True, exist_ok=True)
     journal, report = root / "manifest.json", root / "report.md"
     if journal.exists():
-        if not args.resume and not args.retry_failed:
+        if not (args.resume or args.retry_failed or args.recover):
             raise ValueError("Existing batch: pass --resume or use another output folder")
         state = json.loads(journal.read_text(encoding="utf-8"))
         if state.get("service") != api.url or state.get("version") != 1:
@@ -523,6 +535,8 @@ def batch(api, args, paths, summary):
             if export and isinstance(export[2], str):
                 export[2] = [label.strip() for label in export[2].split(",") if label.strip()]
     else:
+        if args.recover:
+            raise ValueError("No batch to recover in this output folder")
         if report.exists():
             raise FileExistsError(report)
         state = {"version": 1, "service": api.url, "files": {}}
@@ -543,6 +557,8 @@ def batch(api, args, paths, summary):
                 while chunk := source.read(1024 * 1024):
                     key.update(chunk)
             digest = key.hexdigest()
+            if args.recover and state["files"].get(digest, {}).get("status") != "unconfirmed":
+                raise ValueError("No unconfirmed submission for this file and request")
             row = state["files"].setdefault(digest, row)
             row["folder"] = f"{path.stem[:48]}-{digest[:12]}"
             row.pop("error", None)
@@ -587,6 +603,8 @@ def arguments():
     run.add_argument("--preview", action="store_true", help="Inspect inputs locally without contacting the service")
     run.add_argument("--resume", action="store_true", help="Reuse matching task IDs and completed exports")
     run.add_argument("--retry-failed", action="store_true", help="Resume and resubmit failed, cancelled or expired jobs")
+    run.add_argument("--recover", metavar="TASK_ID", type=identifier,
+                     help="Link one unconfirmed file to its verified task without uploading it")
     run.add_argument("--language")
     run.add_argument("--diarize", action=argparse.BooleanOptionalAction)
     run.add_argument("--identify", action="store_true", help="Match enrolled speakers")
@@ -647,6 +665,8 @@ def arguments():
         cmd.add_argument("-o", "--output", type=Path, default=Path("asr-output"))
     args = cli.parse_args()
     if args.command == "transcribe":
+        if args.recover and (len(args.paths) != 1 or args.paths[0].is_dir() or args.preview or args.retry_failed):
+            cli.error("--recover requires one file and cannot be used with --preview or --retry-failed")
         if args.identify and args.diarize is False:
             cli.error("--identify requires diarization")
         if args.video and "srt" not in args.format:
