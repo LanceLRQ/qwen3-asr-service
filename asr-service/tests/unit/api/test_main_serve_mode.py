@@ -10,7 +10,14 @@ import types
 from unittest.mock import MagicMock
 
 import pytest
+from fastapi import routing
 from fastapi.testclient import TestClient
+
+
+def _route_paths(app):
+    # 新版 FastAPI 需要展开嵌套路由，旧版 app.routes 已是平铺列表。
+    iter_routes = getattr(routing, "iter_route_contexts", iter)
+    return [route.path for route in iter_routes(app.routes)]
 
 
 def _args(**over):
@@ -826,7 +833,7 @@ def test_standard_compat_capabilities_match_routes(isolated_create_app, monkeypa
                                       realtime_protocols=["openai"] if stream else [])
         assert caps["stream"]["language_hint"] is stream
         assert client.get("/v2/health").json()["capabilities"] == caps
-        paths = {route.path for route in app.routes}
+        paths = _route_paths(app)
         assert "/compat/openai/v1/audio/transcriptions" in paths
         assert ("/compat/openai/v1/realtime" in paths) == stream
         assert "/compat/dashscope/api-ws/v1/inference" not in paths

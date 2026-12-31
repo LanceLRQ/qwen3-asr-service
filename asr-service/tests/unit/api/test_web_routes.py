@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from app.web.page import ASSET_PREFIX
 from app.web.standalone import create_app
 from app.web.version import ASSET_VERSION, WEB_UI_VERSION
-from .test_main_serve_mode import _args, _mock_standard_engines, _mock_vllm_engine, isolated_create_app
+from .test_main_serve_mode import _args, _mock_standard_engines, _mock_vllm_engine, _route_paths, isolated_create_app
 
 PAGES = {
     "/web-ui": "offline.js",
@@ -66,7 +66,7 @@ def test_web_toggle_is_per_app(mode, isolated_create_app, monkeypatch):
     )) for web in (True, False, True)]
     assert load.call_count == 3
 
-    routes = [Counter(route.path for route in app.routes) for app in apps]
+    routes = [Counter(_route_paths(app)) for app in apps]
     assert routes[0] == routes[2]
     assert routes[0] - routes[1] == Counter([
         *PAGES, "/web-ui/skill.zip", "/web-ui/docs/{slug:path}", ASSET_PREFIX, "/web-ui/assets", "/web-ui/docs-media",
