@@ -101,6 +101,7 @@ venv/bin/python -m pip install -r requirements-test.txt   # tests
 | `requirements-api.txt`, `requirements-api-cpu.txt`, `requirements-api-vllm.txt` | Standard, CPU and vLLM service dependencies without a Markdown requirement | Per engine |
 | `requirements.txt`, `requirements-cpu.txt`, `requirements-vllm.txt` | Include the corresponding API list and add Markdown | Default bundled images |
 | `requirements-web.txt` | Standalone UI with FastAPI, Uvicorn and Markdown only | Standalone UI image |
+| `requirements-itn.txt` | Offline Chinese ITN rules and runtime, optional for source installs | Included in standard GPU and CPU images, disabled by default |
 | `requirements-test.txt` | Unit tests (pytest stack + httpx) | ❌ CI/dev only |
 | `scripts/e2e/requirements.txt` | E2E smoke isolated env (incl. official SDKs) | ❌ manual E2E only |
 
@@ -115,6 +116,14 @@ cd asr-service
 venv/bin/python -m pytest tests/unit -q              # all unit tests
 venv/bin/python -m pytest tests/unit/api -q --no-cov # one dir, no coverage
 venv/bin/python -m pytest tests/unit/api/test_compat_openai.py::test_json_default
+```
+
+Without `wetext`, pytest skips cases that use the Chinese ITN rules. To verify offline transcription enhancements, run these commands in your development environment from `asr-service/`. Check the `-rs` summary for any tests skipped because `wetext` is missing.
+
+```bash
+venv/bin/python -m pip install -r requirements-test.txt -r requirements-itn.txt
+venv/bin/python -m pip check
+venv/bin/python -m pytest -q -rs --no-cov tests/unit/pipeline/test_enhancements.py tests/unit/runtime/test_vllm_offline.py
 ```
 
 **Unit-test conventions** (see `tests/conftest.py`):

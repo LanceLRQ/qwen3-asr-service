@@ -101,6 +101,7 @@ venv/bin/python -m pip install -r requirements-test.txt   # 测试
 | `requirements-api.txt`、`requirements-api-cpu.txt`、`requirements-api-vllm.txt` | 普通、CPU、vLLM 的服务端依赖，未声明 Markdown | 按引擎选 |
 | `requirements.txt`、`requirements-cpu.txt`、`requirements-vllm.txt` | 引用对应 API 清单并安装 Markdown | 默认一体镜像 |
 | `requirements-web.txt` | 独立网页宿主，仅 FastAPI、Uvicorn、Markdown | 独立网页镜像 |
+| `requirements-itn.txt` | 离线中文 ITN 规则及运行库，源码按需安装 | 标准 GPU 和 CPU 镜像预装，默认关闭 |
 | `requirements-test.txt` | 单元测试（pytest 系 + httpx） | ❌ 仅 CI/开发 |
 | `scripts/e2e/requirements.txt` | 端到端冒烟独立环境（含官方 SDK） | ❌ 仅手动 E2E |
 
@@ -115,6 +116,14 @@ cd asr-service
 venv/bin/python -m pytest tests/unit -q              # 全部单元测试
 venv/bin/python -m pytest tests/unit/api -q --no-cov # 单目录、关掉覆盖率
 venv/bin/python -m pytest tests/unit/api/test_compat_openai.py::test_json_default
+```
+
+未安装 `wetext` 时，pytest 会跳过依赖真实中文规则的用例。验收离线转写增强时，在 `asr-service/` 的开发环境中运行以下命令，确认 `-rs` 的摘要中没有因缺少 `wetext` 而跳过的用例。
+
+```bash
+venv/bin/python -m pip install -r requirements-test.txt -r requirements-itn.txt
+venv/bin/python -m pip check
+venv/bin/python -m pytest -q -rs --no-cov tests/unit/pipeline/test_enhancements.py tests/unit/runtime/test_vllm_offline.py
 ```
 
 **单元测试约定**（见 `tests/conftest.py`）：
