@@ -3,6 +3,11 @@
 本项目所有重要变更记录于此。版本遵循 [语义化版本](https://semver.org/lang/zh-CN/)，
 发布版本号经由 git tag（去掉 `v` 前缀）注入镜像 `APP_VERSION`，体现在 `/openapi.json` 的 `info.version`。
 
+## [Unreleased]
+
+### 新增
+- [Agent Skill](skills/qwen3-asr-service/references/usage.md) 支持批量转写与续跑、声纹管理、声音事件分析、视频字幕和历史任务管理。WebUI 可复制日常指令或下载离线包，原单文件 Skill 仍可用。
+
 ## [2.5.0] - 2026-12-30
 
 新增远端转写网关、同步转写接口、独立 Web UI 和 Agent Skill。改进实时兼容协议、说话人分离及词时间对齐。

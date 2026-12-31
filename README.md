@@ -20,7 +20,7 @@ Already have a server? Open its `/web-ui`. Choose **Preview transcript** to try 
 
 ### Use an AI agent
 
-[View SKILL.md](skills/qwen3-asr-service/SKILL.md) · [Open plain text](https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md)
+[Daily usage guide](skills/qwen3-asr-service/references/usage_EN.md) · [View SKILL.md](skills/qwen3-asr-service/SKILL.md) · [Open plain text](https://raw.githubusercontent.com/LanceLRQ/qwen3-asr-service/main/skills/qwen3-asr-service/SKILL.md)
 
 **Skill URL** · Paste this into a client that imports skills by URL.
 
@@ -37,12 +37,19 @@ For a new install, check the hardware, choose a compatible build, enable the Web
 Test with the bundled review.wav. Report the URL, working features and start/stop commands. Preserve data and keep secrets private.
 ```
 
-For offline use, copy the full text under **Quick help → Agent Skill** or copy `skills/qwen3-asr-service/` into your agent’s skills directory. For Codex, run this from the repository root. It preserves an existing copy.
+**Daily use** · Try “Use `$qwen3-asr-service` with my existing server. Resume the interview folder, label speakers and applause, and export subtitles and a task report.” You can also manage authorized voiceprints, choose a video audio track or search and export past tasks.
+
+**Offline installation** · Under **Quick help → Agent Skill**, copy **Full text** for single-file use or download the ZIP for resumable batches and exports. The helper uses the Python 3.10+ standard library. Video and sound clips also need FFmpeg and FFprobe. Extract into your skills directory or run the Codex example below from the repository root. It preserves an existing installation.
 
 ```bash
 dest="${CODEX_HOME:-$HOME/.codex}/skills/qwen3-asr-service"
-mkdir -p "$dest"
-[ -e "$dest/SKILL.md" ] || cp -n skills/qwen3-asr-service/SKILL.md "$dest/SKILL.md"
+src="skills/qwen3-asr-service"
+if [ ! -e "$dest" ]; then
+  mkdir -p "$dest/scripts" "$dest/references" &&
+  cp "$src/SKILL.md" "$dest/" &&
+  cp "$src/scripts/asr.py" "$dest/scripts/" &&
+  cp "$src/references/usage.md" "$src/references/usage_EN.md" "$dest/references/"
+fi
 ```
 
 For an existing server, try “Use `$qwen3-asr-service` with my `ASR_URL` to turn `meeting.wav` into TXT and SRT. Check speaker labels and word timings and keep the task ID. Use the existing service only.” Supply credentials through a trusted runtime environment.
@@ -128,7 +135,7 @@ The model and device are selected at startup. The UI adjusts options for an indi
 | [Architecture](docs/architecture_EN.md) | Request paths, the CPU gateway, live events and a source map |
 | [Development Guide](docs/development_EN.md) | Dev environment, testing, E2E smoke, single-schema / docs / compat-layer conventions |
 | [Contributing](CONTRIBUTING.md#english) | AI-assisted development, test datasets, daily Quick checks and pre-release Benchmark runs |
-| [Agent Skill](skills/qwen3-asr-service/SKILL.md) | Setup, configuration, verification, transcription and export |
+| [Agent Skill](skills/qwen3-asr-service/SKILL.md) | Setup, batches, voiceprints, sound events, video subtitles and history |
 | [Third-Party Notices](THIRD_PARTY_NOTICES.md) | Licenses and attributions for bundled models and dependencies |
 
 ---

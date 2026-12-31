@@ -169,7 +169,7 @@ cd asr-service/scripts/e2e
 
 - `docs/` 下的公开页面用中文基名，英文版加 `_EN.md` 后缀。根目录的 `CONTRIBUTING.md` 为中英合一，英文在前。
 - 网页帮助扫描两个 README 和 `docs`、`docs/api`、`docs/api/v2`、`docs/api/compat` 直接包含的 Markdown。在 `app/web/docs_site.py` 的 `_NAV_ORDER` 和 `_NAV_TITLES` 设置导航顺序和短标题，随包媒体同步到 `docker/Dockerfile.web`。
-- 主页的 Agent Skill 指令来自对应语言的 README，全文取自仓库根目录的 `skills/qwen3-asr-service/SKILL.md`。修改时保留地址和指令两个独立的 `text` 代码块。
+- 主页的 Agent Skill 指令来自对应语言的 README，全文取自仓库根目录的 `skills/qwen3-asr-service/SKILL.md`。修改时保留地址和指令两个独立的 `text` 代码块。`/web-ui/skill.zip` 只导出 `SKILL.md`、`scripts/asr.py`、`references/usage.md` 和 `references/usage_EN.md`，四个网页镜像都用显式 COPY。修改客户端后，在仓库根目录运行 `python3 -ISB -m unittest discover -s skills/qwen3-asr-service/tests -v`。测试使用回环接口和合成音频。视频用例需要 FFmpeg 和 FFprobe。
 
 ### 5.3 兼容接口扩展
 

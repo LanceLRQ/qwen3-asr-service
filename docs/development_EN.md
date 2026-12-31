@@ -169,7 +169,7 @@ All startup params are defined **once** in `ARG_SPECS` (`app/utils/arg_schema.py
 
 - Pair public pages in `docs/` with an English `_EN.md` file. Keep `CONTRIBUTING.md` at the repository root in one file, English first and Chinese second.
 - Help scans both READMEs and Markdown directly under `docs`, `docs/api`, `docs/api/v2` and `docs/api/compat`. Set navigation order and short titles in `_NAV_ORDER` and `_NAV_TITLES` in `app/web/docs_site.py`. Include bundled media in `docker/Dockerfile.web`.
-- The home page reads the agent prompt from the localized README and the full skill from `skills/qwen3-asr-service/SKILL.md` at the repository root. Keep the URL and prompt in separate `text` code blocks.
+- The home page reads the agent prompt from the localized README and the full skill from `skills/qwen3-asr-service/SKILL.md` at the repository root. Keep the URL and prompt in separate `text` code blocks. `/web-ui/skill.zip` exports only `SKILL.md`, `scripts/asr.py`, `references/usage.md` and `references/usage_EN.md`. All four WebUI-capable images copy them explicitly. After client changes, run `python3 -ISB -m unittest discover -s skills/qwen3-asr-service/tests -v` from the repository root. Tests use loopback endpoints and synthetic audio. Video tests require FFmpeg and FFprobe.
 
 ### 5.3 Compatibility-layer extension
 
