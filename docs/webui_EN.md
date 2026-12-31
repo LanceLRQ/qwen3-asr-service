@@ -87,6 +87,8 @@ This recording repeats the bundled dialogue twice to show the live view in progr
 
 Open the integration examples from a successful result. Set `ASR_URL` to the service or proxy origin without `/v2`, `ASR_AUDIO` to the file path and `ASR_API_KEY` if authentication is required. The cURL example uses Bash and jq. The Python HTTP example uses httpx. A historical task without its submission options offers a generic example. Running an example sends a new request.
 
+For offline tasks submitted on this page with ITN enabled, the examples include `with_itn=true`. They omit context and hotwords to keep business details private. To repeat the request, add `context` and one `hotwords` field per term.
+
 - For [asynchronous transcription](api/v2/transcription_EN.md#submit-asr-task), submit once to `POST /v2/asr` and [poll by task ID](api/v2/tasks_EN.md#get-task-detail) until a terminal state. Synchronous `POST /v2/asr/sync` and tagging-only `POST /v2/audio/tag` return results directly without creating tasks.
 - The [realtime example](api/v2/transcription_EN.md#real-time-transcription) uses Python 3.11+, websockets 16 and a mono 16 kHz PCM16 WAV. Send audio over `/v2/asr/stream`. After `stop`, continue reading through the last `final` and `session.closed`. Check `compat` before using [compatibility APIs](api/compat_EN.md), which have different paths and result fields.
 - A Python HTTP client reuses an existing service. [In-process callers](development_EN.md#call-the-offline-pipeline-from-python) use `open_offline` to load the speech pipeline in the calling process without starting HTTP or the UI.

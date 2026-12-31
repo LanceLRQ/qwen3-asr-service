@@ -87,6 +87,8 @@
 
 在成功结果中打开接入示例。用 `ASR_URL` 指定服务或代理根地址（不含 `/v2`），`ASR_AUDIO` 指定音频路径，需要鉴权时设置 `ASR_API_KEY`。cURL 示例使用 Bash 和 jq，Python HTTP 示例使用 httpx。历史任务缺少提交参数时只提供通用示例。重新执行会发起新请求。
 
+本页提交的离线任务开启 ITN 后，示例会包含 `with_itn=true`。为保护业务信息，示例省略场景提示和热词。需要复现时，请自行补充 `context` 和每个词对应的 `hotwords` 字段。
+
 - [异步转写](api/v2/transcription.md#提交-asr-任务)用 `POST /v2/asr` 提交一次，按编号[查询任务](api/v2/tasks.md#查询任务详情)直到终态。同步 `POST /v2/asr/sync` 和仅标注 `POST /v2/audio/tag` 直接返回结果，不创建任务。
 - [实时转写](api/v2/transcription.md#实时转写)示例使用 Python 3.11+、websockets 16 和 16 kHz 单声道 PCM16 WAV。通过 `/v2/asr/stream` 发送音频，发送 `stop` 后继续读取 `final` 和 `session.closed`。[兼容协议](api/compat.md)以服务的 `compat` 声明为准，路径与返回字段有区别。
 - Python HTTP 客户端复用现有服务。[进程内调用](development.md#在-python-中调用离线流程)通过 `open_offline` 在调用方装配语音内核，无需启动 HTTP 或网页。

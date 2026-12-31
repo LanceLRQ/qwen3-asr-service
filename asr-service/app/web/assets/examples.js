@@ -3,7 +3,7 @@ const { computed, ref, watch, onBeforeUnmount } = Vue
 const { tr, service, docLink } = window.AsrCommon
 
 const allowed = new Set([
-  'language', 'scene_preset', 'diarize', 'with_punc', 'with_words', 'max_segment', 'with_scene',
+  'language', 'scene_preset', 'diarize', 'with_punc', 'with_words', 'with_itn', 'max_segment', 'with_scene',
   'identify_speakers', 'return_speaker_id', 'speaker_id_threshold', 'speaker_id_margin',
   'noise_filter', 'energy_floor_dbfs', 'snr_min_db', 'max_end_silence_ms', 'max_segment_sec', 'chunk_size_sec',
   'speaker_min_seg_ms', 'speaker_max', 'speaker_threshold',
@@ -109,6 +109,7 @@ export default {
       </div>
       <p v-if="!options" class="note">{{ tr('通用示例，未保存原参数。', 'Generic example. No request snapshot is available.') }}</p>
       <p v-if="customPreset" class="note">{{ tr('自定义场景名未写入示例，请核实后补充。', 'Review and add the custom scene preset separately.') }}</p>
+      <p v-if="options?.context || options?.hotwords" class="note">{{ tr('示例已省略场景提示和热词，请按需补充。', 'The example omits context and hotwords. Add them as needed.') }}</p>
       <p v-if="options?.identify_speakers" class="notice">{{ tr('示例含声纹匹配，可能自动登记。再次提交前请确认授权。', 'Voiceprint matching may auto-enroll speakers. Check consent before sending audio again.') }}</p>
       <button v-if="failed" class="btn" @click="load">{{ tr('重试读取示例', 'Retry loading example') }}</button>
       <template v-else-if="code">

@@ -26,6 +26,31 @@ async function openExamples(page, fixture) {
   return page.locator(codeField)
 }
 
+test('离线接入示例保留 ITN 开关并说明已省略业务提示', async ({ page, fixture }) => {
+  Object.assign(fixture.caps.features, { context: { native: true }, hotwords: { auxiliary: 'context' },
+    itn: { auxiliary: 'wetext' } })
+  fixture.respond = path => {
+    if (path === '/v2/asr') return { json: { task_id: raw.task_id } }
+    if (path === '/v2/tasks/' + raw.task_id) return { json: raw }
+  }
+  await page.goto(url)
+  await page.locator('#audio-input').setInputFiles(file)
+  await page.locator('[name=language]').fill('zh')
+  await page.locator('#enhancements summary').click()
+  await page.locator('[name=with_itn]').check()
+  await page.locator('[name=context]').fill('内部调度场景')
+  await page.locator('[name=hotwords]').fill('内部线路甲\n内部线路乙')
+  await page.locator('#submit-file').click()
+  const code = await openExamples(page, fixture)
+  const curl = await code.inputValue()
+  expect(curl).toContain("--form-string 'with_itn=true'")
+  expect(curl).not.toMatch(/内部|hotwords=|context=/)
+  await expect(page.locator(topic)).toContainText(/省略.*场景提示.*热词/)
+  await page.getByLabel('示例语言').selectOption('python')
+  await expect(code).toHaveValue(/import httpx/)
+  expect(pythonOptions(await code.inputValue())).toEqual({ language: 'zh', with_itn: 'true' })
+})
+
 test('CRLF 接入示例保留表单的省略、false、0 和引号，凭据和私有数据不入代码', async ({ page, fixture }) => {
   const submitted = []
   fixture.crlfSnippets = true
