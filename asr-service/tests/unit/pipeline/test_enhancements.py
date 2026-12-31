@@ -263,6 +263,34 @@ def test_itn_approved_spans_only():
     assert "warnings" not in result
 
 
+@pytest.mark.parametrize(("first", "continuation", "gap"), [
+    ("折扣是百分之十二。", "点五。", 0.8),
+    ("验证码是零零七二。", "九六。", 1.2),
+    ("订单号是一二三四五六七八。", "九零，请核对。", 1.2),
+    ("每人两百元。", "五角。", 1.2),
+    ("每人两百元。", "五角六分。", 1.2),
+])
+def test_itn_preserves_numbers_continued_after_a_pause(first, continuation, gap):
+    pytest.importorskip("wetext")
+    from app.pipeline.itn import apply_itn, load_itn
+
+    segments = [{"text": first, "start": 0, "end": 1},
+                {"text": continuation, "start": 1 + gap, "end": 4}]
+    result = {"segments": [s.copy() for s in segments]}
+    apply_itn(result, load_itn(), "Chinese")
+    assert result == {"segments": segments}
+
+
+def test_itn_keeps_approximate_percentages_without_blocking_exact_ones():
+    pytest.importorskip("wetext")
+    from app.pipeline.itn import apply_itn, load_itn
+
+    text = "涨幅百分之十几，成本增加百分之二十多，利润率是百分之三。"
+    result = {"segments": [{"text": text}]}
+    apply_itn(result, load_itn(), "Chinese")
+    assert result == {"segments": [{"text": text, "display_text": "涨幅百分之十几，成本增加百分之二十多，利润率是3%。"}]}
+
+
 def test_bad_mapping_does_not_lose_other_segments():
     from app.pipeline.itn import apply_itn
 
@@ -279,15 +307,18 @@ def test_bad_mapping_does_not_lose_other_segments():
     assert [s.get("display_text") for s in segments] == [None, None, "3%"]
 
 
-def test_independent_date_after_long_pause_is_not_a_decimal_continuation():
+@pytest.mark.parametrize(("first", "second", "expected"), [
+    ("百分之二十。", "一九四零年八月十五日。", ["20%。", "1940/08/15。"]),
+    ("一九四零年八月十五日。", "二零二六。", ["1940/08/15。", None]),
+])
+def test_independent_numbers_after_long_pause(first, second, expected):
     pytest.importorskip("wetext")
     from app.pipeline.itn import apply_itn, load_itn
 
-    first = {"text": "百分之二十。", "start": 0, "end": 2}
-    second = {"text": "一九四零年八月十五日。", "start": 3.2, "end": 5}
-    apply_itn({"segments": [first, second]}, load_itn(), "Chinese")
-    assert first.get("display_text") == "20%。"
-    assert second.get("display_text") == "1940/08/15。"
+    segments = [{"text": first, "start": 0, "end": 2},
+                {"text": second, "start": 3.2, "end": 5}]
+    apply_itn({"segments": segments}, load_itn(), "Chinese")
+    assert [s.get("display_text") for s in segments] == expected
 
 
 @pytest.mark.parametrize("backend", ["openvino", "remote"])

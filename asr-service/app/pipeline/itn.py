@@ -13,6 +13,10 @@ _CODE = re.compile(r"(验证码|订单编号|订单号)(?:是|为|：)([零〇�
 _MONEY = re.compile(r"每人([零一二两三四五六七八九十百]{1,5})(元|块钱)"
                     r"(?=$|[。！？；]$|，(?!\s*[零〇一幺二两三四五六七八九十百千万0-9]))")
 _CONTINUATION = re.compile(r"[\s，,。！？；、]*[零〇一幺二两三四五六七八九十百千万亿点0-9A-Za-z.+\-]")
+# 长停顿后只按当前字段判断续读，避免把下一句年份当成小数或编号。
+_DECIMAL_TAIL = re.compile(r"点[零〇一二三四五六七八九0-9]")
+_CODE_TAIL = re.compile(r"[零〇幺一二两三四五六七八九0-9]+(?=$|[\s，,。！？；、])")
+_MONEY_TAIL = re.compile(r"[零〇一二两三四五六七八九0-9]+(?:[角毛](?:[一二三四五六七八九0-9]分)?|分)钱?(?=$|[\s，,。！？；、])")
 
 
 def load_itn():
@@ -59,11 +63,13 @@ def _approved(mapping):
     return False
 
 
-def _display(text, following, normalizer):
+def _display(text, following, normalizer, *, long_pause=False):
     # 相邻段只用于否决疑似续读，不合并区间，也不跨说话人补数字。
-    def continues(end):
+    def continues(end, tail=None):
         suffix = text[end:]
         if not suffix.strip(" \t\n，,。！？；、"):
+            if long_pause:
+                return tail is not None and tail.match(following.lstrip(" \t\n，,。！？；、"))
             suffix += following
         if suffix.lstrip(" \t\n，,。！？；、").startswith("百分之"):
             return False
@@ -75,14 +81,16 @@ def _display(text, following, normalizer):
             start, end = m.input_start, m.input_end
             if not 0 <= start < end <= len(text) or text[start:end] != m.input_text:
                 raise ValueError("ITN 原文区间不匹配")
-            if _approved(m) and not continues(end):
+            if m.token_type == "measure" and text[end:].lstrip().startswith(("几", "多")):
+                continue
+            if _approved(m) and not continues(end, _DECIMAL_TAIL if m.token_type == "measure" else None):
                 edits.append((start, end, m.output_text))
     for match in _CODE.finditer(text):
         sizes = (4, 6) if match[1] == "验证码" else (8,)
-        if len(match[2]) in sizes and not continues(match.end()):
+        if len(match[2]) in sizes and not continues(match.end(), _CODE_TAIL):
             edits.append((*match.span(2), match[2].translate(_NUMBER)))
     for match in _MONEY.finditer(text):
-        if continues(match.end()):
+        if continues(match.end(), _MONEY_TAIL):
             continue
         value = normalizer.normalize(match[1])
         if re.fullmatch(r"[1-9][0-9]{1,2}", value) and _spoken(int(value)) == match[1].replace("两百", "二百"):
@@ -109,13 +117,14 @@ def apply_itn(result, normalizer, language, cancelled=None):
             degraded = True
             break
         following = ""
+        long_pause = False
         if i + 1 < len(segments):
             adjacent = segments[i + 1]
             gap = adjacent.get("start", 0) - segment.get("end", 0)
-            if round(gap * 1000) < cfg.SENTENCE_LONG_PAUSE_MS:
-                following = adjacent["text"]
+            long_pause = round(gap * 1000) >= cfg.SENTENCE_LONG_PAUSE_MS
+            following = adjacent["text"]
         try:
-            display = _display(text, following, normalizer)
+            display = _display(text, following, normalizer, long_pause=long_pause)
         except Exception as exc:
             logger.warning("第 %d 段 ITN 处理失败 (%s)", i + 1, type(exc).__name__)
             degraded = True
