@@ -13,11 +13,13 @@ _CODE = re.compile(r"(验证码|订单编号|订单号)(?:是|为|：)([零〇�
 _MONEY = re.compile(r"每人([零一二两三四五六七八九十百]{1,5})(元|块钱)"
                     r"(?=$|[。！？；]$|，(?!\s*[零〇一幺二两三四五六七八九十百千万0-9]))")
 _SEPARATORS = re.compile(r"^[\s，,。！？；、]+")
-_CONTINUATION = re.compile(r"[零〇一幺二两三四五六七八九十百千万亿点0-9A-Za-z.+\-]")
-# 长停顿后按字段判断续读。「九六请核对」可接续编号，「三分钟内有效」「一会儿」是独立说明。
 _DIGIT = r"[零〇幺一二两三四五六七八九0-9]"
-_PERCENT_TAIL = re.compile(rf"[几多]|{_DIGIT}*点\s*{_DIGIT}|{_DIGIT}+(?:$|[\s，,。！？；、])")
-_CODE_TAIL = re.compile(rf"(?!{_DIGIT}+\s*(?:年|小时|分钟|秒)){_DIGIT}(?:{_DIGIT}|$|[\s，,。！？；、])")
+_NUMERAL = rf"(?:{_DIGIT}|[十百千万亿])"
+_CONTINUATION = re.compile(rf"{_NUMERAL}|[点A-Za-z.+-]")
+# 长停顿后，年份和时长可独立成句。其余数字即使紧接正文，也可能是上一段的续读。
+_NUMBER_TAIL = rf"(?!一会儿?|{_NUMERAL}+\s*(?:年|天|小时|分钟|秒)){_NUMERAL}"
+_PERCENT_TAIL = re.compile(rf"[几多]|点\s*{_DIGIT}|{_NUMBER_TAIL}")
+_CODE_TAIL = re.compile(rf"[A-Za-z-]|{_NUMBER_TAIL}")
 _MONEY_TAIL = re.compile(rf"{_DIGIT}+\s*(?:[角毛]|分(?!钟))")
 
 
@@ -72,9 +74,11 @@ def _display(text, following, normalizer, *, long_pause=False):
         adjacent = not suffix
         if adjacent:
             suffix = _SEPARATORS.sub("", following)
+        if suffix.startswith("百分之"):
+            return False
         if tail is not None and tail.match(suffix):
             return True
-        if (adjacent and long_pause) or suffix.startswith("百分之"):
+        if adjacent and long_pause:
             return False
         return _CONTINUATION.match(suffix)
 
