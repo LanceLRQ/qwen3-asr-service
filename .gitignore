@@ -159,5 +159,9 @@ htmlcov/
 .codegraph
 .DS_Store
 
+# Local Agent Skill exports (recordings, transcripts and task IDs)
+asr-output/
+skills/qwen3-asr-service/**/__pycache__/
+
 # Corpus regression scripts
 docs/baselines/corpus/__pycache__/
