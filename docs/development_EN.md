@@ -168,7 +168,7 @@ cd asr-service/scripts/e2e
 All startup params are defined **once** in `ARG_SPECS` (`app/utils/arg_schema.py`), driving argparse, config-file validation and `config.example.yaml` together (no drift across CLI / file / example). To add a param:
 
 1. Add an `ArgSpec` to `ARG_SPECS` (with a `group`, don't leave the default "其他/Other").
-2. Write the corresponding `cfg.*` in `app/main.py:_apply_cli_config`; declare the default in `app/config.py`.
+2. Read parameters used only during assembly, such as `enable_itn`, directly from the merged `args`. For shared runtime settings, declare defaults in `app/config.py` and assign `cfg.*` in `app/utils/config_file.py:apply_runtime_config`.
 3. Add a commented example to `config.example.yaml`.
 4. Sync `LEGACY_DEFAULTS` in `tests/unit/utils/test_arg_schema.py`.
 

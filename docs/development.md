@@ -168,7 +168,7 @@ cd asr-service/scripts/e2e
 所有启动参数在 `app/utils/arg_schema.py` 的 `ARG_SPECS` **一处定义**，同时驱动 argparse、配置文件校验与 `config.example.yaml`（避免 CLI / 文件 / 示例三处漂移）。新增参数：
 
 1. 在 `ARG_SPECS` 加一条 `ArgSpec`（含 `group` 分组，勿留默认「其他」）。
-2. 在 `app/main.py:_apply_cli_config` 写入对应 `cfg.*`；新配置项在 `app/config.py` 声明默认值。
+2. 仅在装配阶段使用的参数（如 `enable_itn`）直接读取合并后的 `args`。运行时需要共享的配置在 `app/config.py` 声明默认值，由 `app/utils/config_file.py:apply_runtime_config` 写入 `cfg.*`。
 3. 在 `config.example.yaml` 增注释示例。
 4. 同步 `tests/unit/utils/test_arg_schema.py` 的 `LEGACY_DEFAULTS`。
 
