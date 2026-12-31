@@ -493,8 +493,11 @@ def process(api, args, path, info, record, checkpoint, folder):
     if task["status"] != "completed":
         raise ValueError(f'Task {task["status"]}')
     warnings = export_result(task["result"], folder, args, record["offset_ms"], info["duration_ms"])
-    if args.video and "tracks" in info:
-        render_video(path, folder, args.video)
+    if args.video and path.suffix.lower() in VIDEO:
+        # Only the first export option (sidecar formats) can change without affecting the video.
+        same_video = record.get("export", [])[1:] == args.export[1:]
+        if not same_video or not (folder / f"{args.video}.mkv").is_file():
+            render_video(path, folder, args.video)
     record.update(export=args.export, warnings=warnings, files=[p.name for p in folder.iterdir() if p.is_file()])
 
 

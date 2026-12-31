@@ -72,6 +72,8 @@ Audio tracks start at 0. The example selects the second track. Inspect the previ
 
 SRT and WebVTT sidecars use the original sentence text. Valid word times can refine cue boundaries. A missing or invalid word range falls back to the sentence. Untimed lines stay in TXT or Markdown. Check warnings for overlaps, invalid bounds or clipping. Raw JSON and server history keep the extracted audio timeline. Retain the local batch for the video offset.
 
+On resume, keep the track, event and video options unchanged to reuse the existing MKV when adding export formats.
+
 Omit `--video` for sidecars only. `--video soft` copies video and audio into a new MKV with a selectable subtitle track. `--video burn` re-encodes video with subtitles and requires FFmpeg with libass, libx264 and suitable fonts.
 
 ## Task history

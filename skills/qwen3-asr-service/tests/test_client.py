@@ -334,6 +334,30 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(video.read_bytes(), original)
 
     @unittest.skipUnless(FFMPEG, "video requires FFmpeg and FFprobe")
+    def test_resume_adds_sidecars_without_recreating_video(self):
+        video = self.root / "movie.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=size=160x120:duration=1",
+                        "-i", self.sample, "-c:v", "mpeg4", video], check=True)
+        args = ("transcribe", video, "--video", "soft", "--resume", "--format")
+        result = self.cli(*args, "srt")
+        folder = self.out / result["items"][0]["folder"]
+        movie = folder / "soft.mkv"
+        stamp = movie.stat().st_mtime_ns
+        # Existing v1 batches stored the label filter as a string.
+        journal = self.out / "manifest.json"
+        batch = json.loads(journal.read_text())
+        next(iter(batch["files"].values()))["export"] = [["srt"], False, "", "soft"]
+        journal.write_text(json.dumps(batch))
+        result = self.cli(*args, "srt,vtt")
+        self.assertEqual(result["completed"], 1)
+        self.assertTrue((folder / "subtitle.vtt").exists())
+        self.assertEqual(movie.stat().st_mtime_ns, stamp)
+        movie.unlink()
+        self.cli(*args, "srt,vtt")
+        self.assertTrue(movie.exists())
+        self.assertEqual(self.api.posts, 1)
+
+    @unittest.skipUnless(FFMPEG, "video requires FFmpeg and FFprobe")
     def test_burn_subtitles(self):
         if (" subtitles " not in subprocess.check_output(["ffmpeg", "-hide_banner", "-filters"], text=True)
                 or "libx264 " not in subprocess.check_output(["ffmpeg", "-hide_banner", "-encoders"], text=True)):

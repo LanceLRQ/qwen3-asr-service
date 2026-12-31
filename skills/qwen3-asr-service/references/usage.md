@@ -72,6 +72,8 @@ python3 scripts/asr.py transcribe interview.mkv --track 1 --words --diarize --la
 
 外挂 SRT、VTT 保留原句文本，可靠的词时间用于细化字幕边界。词时间无效或缺失时用句时间。无有效区间的文字保留在 TXT 或 Markdown，检查报告中的重叠、时间异常和越界截断提示。原始 JSON 和服务端历史使用提取后音频的时间轴，视频偏移保存在本地批次。
 
+续跑时保留相同的选轨、事件和视频参数，仅增加导出格式会复用已生成的 MKV。
+
 不传 `--video` 只生成外挂文件。`--video soft` 将原视频、音轨和可开关字幕封装到新的 MKV。`--video burn` 生成带硬字幕的新 MKV，需要支持 libass、libx264 的 FFmpeg 和适合字幕语言的字体。
 
 ## 历史任务
