@@ -1,6 +1,7 @@
 """两种离线流程共用的辅助步骤。VAD 输入为毫秒，滑窗、分段与词时间为秒。"""
 import logging
 import re
+import unicodedata
 
 import soundfile as sf
 
@@ -56,7 +57,8 @@ def retry_prompt_echo(text, duration, opts, warnings, retry, cancelled=None):
     warnings.extend(key for key in ("context", "hotwords") if opts.get(key))
     try:
         result = retry()
-        if result.text.strip() and not _prompt_echo(result.text, duration, opts, first_text=text):
+        has_content = any(not ch.isspace() and not unicodedata.category(ch).startswith("P") for ch in result.text)
+        if has_content and not _prompt_echo(result.text, duration, opts, first_text=text):
             return result
     except Exception:
         logger.warning("移除识别提示后重试失败，保留失败段")

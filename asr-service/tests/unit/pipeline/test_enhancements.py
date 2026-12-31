@@ -210,6 +210,33 @@ def test_persistent_echo_stops_after_one_retry(offline, make_wav, backend, optio
     assert len(calls) == 2 and not calls[-1]
 
 
+@pytest.mark.parametrize("backend", ["qwen_asr", "vllm"])
+@pytest.mark.parametrize("retry_text", ["。", " … …\t?! "])
+def test_punctuation_only_echo_retry_fails_transcription(offline, make_wav, backend, retry_text):
+    from app.engines.asr_result import TranscriptionError
+
+    def predict(**kwargs):
+        return [output("芦汀线 白沙线" if kwargs.get("context") else retry_text)]
+
+    with offline(predict, backend=backend) as service, pytest.raises(TranscriptionError):
+        service.transcribe(make_wav(), hotwords=["芦汀线", "白沙线"])
+
+
+def test_punctuation_only_echo_retry_keeps_other_chunk_and_words(offline, make_wav):
+    def predict(*, audio, **kwargs):
+        if isinstance(audio, list):
+            return [output("保留。", True), output("芦汀线 白沙线", True)]
+        return [output("……", True)]
+
+    with offline(predict, spans=((0, 1000), (1600, 2600)), align=True) as service:
+        result = service.transcribe(make_wav(3), hotwords=["芦汀线", "白沙线"], max_segment=1)
+    assert result["warnings"] == ["hotwords", "asr"]
+    assert result["full_text"] == "保留。"
+    first, failed = result["segments"]
+    assert first["words"] == [{"text": "保留。", "start": 0.1, "end": 0.8}]
+    assert failed["text"] == "[识别失败]" and "words" not in failed
+
+
 def test_unsupported_backend_and_missing_optional_package(offline, make_wav, monkeypatch):
     monkeypatch.setitem(sys.modules, "wetext", None)
     def predict(*, audio, language, return_time_stamps):

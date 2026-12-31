@@ -633,16 +633,18 @@ def test_hints_survive_word_fallback_and_only_echoed_chunk_loses_them(monkeypatc
                      ("1", "", True), ("2", hint, True)]
 
 
-@pytest.mark.parametrize("failure", ["echo", "empty", "error"])
+@pytest.mark.parametrize("failure", ["echo", "empty", "error", "punctuation"])
 def test_failed_echo_retry_preserves_other_chunks_without_words(monkeypatch, tmp_path, failure):
     _prog_patch(monkeypatch, tmp_path, 400.0)
     engine = _Engine(align=False, chunk_results=[None, None])
     def predict(audio, *, language, with_words, chunk_id, context=""):
         if chunk_id == "0":
             return _trans("保留。")
-        if not context and failure == "error":
+        if context or failure == "echo":
+            return _trans("芦汀线 白沙线")
+        if failure == "error":
             raise RuntimeError("retry failed")
-        return _trans("芦汀线 白沙线" if context or failure == "echo" else "")
+        return _trans("……" if failure == "punctuation" else "")
 
     engine.transcribe = predict
     result = vo.run_vllm_offline(engine, "/x.wav", options={"hotwords": ["芦汀线", "白沙线"]})
