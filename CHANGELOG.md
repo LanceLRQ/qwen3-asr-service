@@ -3,7 +3,9 @@
 本项目所有重要变更记录于此。版本遵循 [语义化版本](https://semver.org/lang/zh-CN/)，
 发布版本号经由 git tag（去掉 `v` 前缀）注入镜像 `APP_VERSION`，体现在 `/openapi.json` 的 `info.version`。
 
-## [Unreleased]
+## [2.5.1] - 2027-01-01
+
+离线转写可按需使用场景提示、热词和中文 ITN。原有请求无需调整，使用场景提示和热词无需安装 ITN 依赖。
 
 ### 新增
 - [Agent Skill](skills/qwen3-asr-service/references/usage.md) 支持批量转写与续跑、声纹管理、声音事件分析、视频字幕和历史任务管理。WebUI 可复制日常指令或下载离线包，原单文件 Skill 仍可用。
