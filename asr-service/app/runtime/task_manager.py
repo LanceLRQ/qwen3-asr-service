@@ -97,7 +97,13 @@ class TaskManager:
     def get_task(self, task_id: str) -> dict | None:
         """查询任务状态"""
         with self._lock:
-            return self._tasks.get(task_id)
+            task = self._tasks.get(task_id)
+            options = task.get("options", {}) if task else {}
+            if "context" in options or "hotwords" in options:
+                # 提示仅供 worker 使用，Python 直调的状态快照也不附带业务词表。
+                public = {k: v for k, v in options.items() if k not in ("context", "hotwords")}
+                return {**task, "options": public}
+            return task
 
     def list_tasks(self, status: str | None = None) -> list[dict]:
         """列出任务，可按状态筛选，返回不含 result 的摘要（按创建时间倒序）"""

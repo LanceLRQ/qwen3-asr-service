@@ -38,6 +38,66 @@ async function download(page, format) {
   return { name: result.suggestedFilename(), text: Buffer.concat(chunks).toString('utf8') }
 }
 
+test('阅读稿切换、定位、搜索和下载，校对从原文开始', async ({ page, fixture }) => {
+  const original = '增长了百分之三。'
+  await visit(page, fixture, [{ start: 0, end: 2, text: original, display_text: '增长了3%。',
+    words: [{ text: original, start: 0, end: 1 }] }])
+  const line = page.locator('.line-text').first()
+  await expect(line).toHaveText('增长了3%。')
+  await line.click()
+  await expect(line.locator('button')).toHaveCount(0)
+  const subtitle = await download(page, 'srt')
+  expect(subtitle.name).toContain('-display.srt')
+  expect(subtitle.text).toContain('00:00:00,000 --> 00:00:02,000\n增长了3%。')
+  const pick = page.locator('#reading-version')
+  await pick.selectOption('original')
+  await expect(line).toHaveText(original)
+  await expect(line.locator('button')).toHaveCount(1)
+  expect((await download(page, 'vtt')).text).toContain(original)
+  await pick.selectOption('display')
+  await page.locator('.reader-search input').fill('3%')
+  await expect(page.locator('.reader-search [role=status]')).toContainText('1')
+  await page.locator('.edit-line').first().click()
+  await expect(page.locator('#line-edit')).toHaveValue(original)
+  await page.locator('#line-edit').fill('人工校对。')
+  await page.locator('#save-edit').click()
+  await pick.selectOption('original')
+  await pick.selectOption('display')
+  await expect(line).toHaveText('人工校对。')
+  expect((await download(page, 'txt')).text).toContain('人工校对。')
+  const json = JSON.parse((await download(page, 'json')).text)
+  expect(json.result.segments[0]).toMatchObject({ text: original, display_text: '增长了3%。' })
+})
+
+test('增强仅向支持的服务提交去重后的独立热词，空白项省略', async ({ page, fixture }) => {
+  Object.assign(fixture.caps.features, { context: { native: true }, hotwords: { auxiliary: 'context' },
+    itn: { auxiliary: 'wetext' } })
+  let sent
+  fixture.respond = (path, req) => {
+    if (path === '/v2/asr') {
+      sent = req.postDataBuffer().toString()
+      return { json: { task_id: 'example' } }
+    }
+    if (path === '/v2/tasks/example') return { json: { task_id: 'example', status: 'completed', result: { full_text: '你好' } } }
+  }
+  await page.goto(url)
+  await page.locator('#audio-input').setInputFiles(audio)
+  await page.locator('#enhancements summary').click({ timeout: 3000 })
+  await expect(page.locator('#hotwords')).toHaveAccessibleDescription(/术语.*整句/)
+  await expect(page.locator('[name=with_itn]')).toBeDisabled()
+  await page.locator('[name=language]').fill('zh')
+  await page.locator('[name=with_itn]').check()
+  await page.locator('[name=context]').fill('电力调度')
+  await page.locator('[name=hotwords]').fill(' 芦汀线\n\nA, B\n芦汀线 ')
+  await page.locator('#submit-file').click()
+  await expect(page.locator('.reader')).toBeVisible()
+  expect(sent.match(/name="hotwords"/g)).toHaveLength(2)
+  for (const value of ['电力调度', 'A, B', '芦汀线', 'name="with_itn"']) expect(sent).toContain(value)
+  await page.locator('#audio-input').setInputFiles(audio)
+  await expect(page.locator('[name=context]')).toHaveValue('')
+  await expect(page.locator('[name=hotwords]')).toHaveValue('')
+})
+
 for (const dependency of ['manuscript.js', 'reader-window.js', 'json-viewer.js']) {
   test('阅读器子模块 ' + dependency + ' 首次下载失败可原页重试', async ({ page, fixture }) => {
     await page.route('**/' + dependency, route => route.abort(), { times: 1 })

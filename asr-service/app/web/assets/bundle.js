@@ -50,13 +50,15 @@ export function exportBatch(jobs, format, lang) {
   const files = [], skipped = []
   const { tr } = window.AsrCommon
   for (const job of jobs) {
-    const name = exportName(job.file.name, job.id || 'local-' + job.local, false, format)
+    const id = job.id || 'local-' + job.local
+    let name = exportName(job.file.name, id, false, format)
     if (job.status !== 'completed' || !job.data?.result) {
       skipped.push([name, tr('无成功结果', 'No successful result')])
       continue
     }
     try {
       const doc = documentFor(job)
+      if (doc.state.reading === 'display') name = exportName(job.file.name, id, false, format, 'display')
       if ((format === 'srt' || format === 'vtt') && !doc.rows.length) {
         skipped.push([name, tr('没有可用的字幕', 'No subtitle cues')])
         continue

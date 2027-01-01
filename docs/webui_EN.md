@@ -31,7 +31,15 @@ Select **Prompt** to choose setup, batch transcription, voiceprints, sound event
 1. Play the bundled 10-second synthetic dialogue under **Sample recording**. Drag the waveform to seek and click **Preview transcript** to practice editing. This opens a fixed transcript without creating a task. **Test with example** uploads the sample and creates a shared task after confirmation.
 2. If authentication is enabled, enter your key under **API Key**. By default the key stays in this tab. Remembering it on the device stores it in plain text. Avoid this on shared devices. On upgrade, move a legacy key into the current tab or clear it.
 3. Set the purpose, language and segment length in **Settings** before or after you click **Choose audio**. Choosing **Service default** omits the corresponding field. Listen, review the upload and retention policy, then click **Transcribe**. A batch shares one set of options and uploads sequentially. Confirm permission to send the recording to this service and any upstream provider. Pausing further uploads leaves submitted tasks running.
-4. Drag the segment timeline to seek when audio and timing data are available. Click a sentence to play it. Use the edit button, double-click or press F2 to edit. Download the original or edited version as TXT, SRT or VTT. Batch export uses originals. Raw JSON may include filenames and identities. **Edits and local speaker names stay on this page. Download them before reloading or leaving.**
+4. Drag the segment timeline to seek when audio and timing data are available. Click a sentence to play it. Use the edit button, double-click or press F2 to edit. Download the original or edited version as TXT, SRT or VTT. Batch export excludes local edits. Raw JSON may include filenames and identities. **Edits and local speaker names stay on this page. Download them before reloading or leaving.**
+
+**Transcription enhancements (experimental)** shows only the options your service supports. The section is hidden for audio tagging alone or when none of the three options is available. The OpenVINO CPU quick start has no context or hotword fields. For normalized Chinese text, [enable ITN on the server](deployment_EN.md#optional-chinese-itn-experimental) first. Check [service capabilities](api/v2/basics_EN.md#choosing-capabilities-by-mode) to confirm availability.
+
+**Context and hotwords.** Use a short description, a few terms the model may mishear, or both. Enter one term per line. For “差动保护动作”, try just “差动保护”. Splitting a whole command into hotwords can trigger a retry without hints. Files in a batch share the same context and hotwords. Removing the last draft in a batch clears both fields.
+
+**Normalized Chinese text.** Select Chinese, check **Chinese ITN** and start transcription. **Normalized** appears as the default view only when the [rules](api/v2/transcription_EN.md#chinese-itn-rules) change at least one segment. Rewritten segments play by sentence. Switch to **Original** for word timing. Switching views keeps the effects of recognition hints. To compare results without hotwords, clear them and transcribe the same recording again.
+
+Search, copy, text and subtitle exports use the selected reading version. Edits start from the original and take precedence. Raw JSON always contains the service response.
 
 Use **Filter** to show one speaker or hide events and scenes. You can reverse the time order. Exports keep all segments in their original order. Speaker counts are in **Details**. On mobile, open **Details & export** first.
 
@@ -84,6 +92,8 @@ This recording repeats the bundled dialogue twice to show the live view in progr
 ## API integration
 
 Open the integration examples from a successful result. Set `ASR_URL` to the service or proxy origin without `/v2`, `ASR_AUDIO` to the file path and `ASR_API_KEY` if authentication is required. The cURL example uses Bash and jq. The Python HTTP example uses httpx. A historical task without its submission options offers a generic example. Running an example sends a new request.
+
+For offline tasks submitted on this page with ITN enabled, the examples include `with_itn=true`. They omit context and hotwords to keep business details private. To repeat the request, add `context` and one `hotwords` field per term.
 
 - For [asynchronous transcription](api/v2/transcription_EN.md#submit-asr-task), submit once to `POST /v2/asr` and [poll by task ID](api/v2/tasks_EN.md#get-task-detail) until a terminal state. Synchronous `POST /v2/asr/sync` and tagging-only `POST /v2/audio/tag` return results directly without creating tasks.
 - The [realtime example](api/v2/transcription_EN.md#real-time-transcription) uses Python 3.11+, websockets 16 and a mono 16 kHz PCM16 WAV. Send audio over `/v2/asr/stream`. After `stop`, continue reading through the last `final` and `session.closed`. Check `compat` before using [compatibility APIs](api/compat_EN.md), which have different paths and result fields.

@@ -63,6 +63,29 @@ async def transcribe_clip(service, path):
 
 选择调用方式时可对照[架构说明](architecture.md#同一份录音的四种调用方式)，请求字段及返回结构见 [API v2](api/v2.md)。
 
+### Python 离线转写增强
+
+在 `asr-service/` 下准备中文录音 `call.wav`，按[部署指南](deployment.md#选装中文-itn实验性)安装 ITN 依赖。将下面的示例保存为同目录下的 `transcribe_call.py`，在支持提示的后端运行 `python transcribe_call.py`。`transcribe()` 和 `submit()` 接受相同的增强参数，热词传字符串列表。
+
+```python
+from app.offline import open_offline
+
+if __name__ == "__main__":
+    with open_offline(["--enable-itn"]) as service:
+        result = service.transcribe(
+            "call.wav",
+            language="zh",
+            context="这是一段电力调度通话。",
+            hotwords=["芦汀线", "差动保护"],
+            with_itn=True,
+        )
+        for segment in result["segments"]:
+            print(segment.get("display_text", segment["text"]))
+        print(result.get("warnings", []))
+```
+
+用 `service.capabilities["features"]` [检查可用选项](api/v2/basics.md#按模式选择能力)。OpenVINO 和 remote 可省略 `context` 和 `hotwords`，只请求阅读稿。只用提示时可省去 `--enable-itn` 和 `with_itn`，无需安装 ITN。`full_text` 保留原稿，只有[命中规则](api/v2/transcription.md#中文-itn-的改写范围)的段才有 `display_text`。
+
 ## 目录
 
 - [1. 开发环境](#1-开发环境)
@@ -101,6 +124,7 @@ venv/bin/python -m pip install -r requirements-test.txt   # 测试
 | `requirements-api.txt`、`requirements-api-cpu.txt`、`requirements-api-vllm.txt` | 普通、CPU、vLLM 的服务端依赖，未声明 Markdown | 按引擎选 |
 | `requirements.txt`、`requirements-cpu.txt`、`requirements-vllm.txt` | 引用对应 API 清单并安装 Markdown | 默认一体镜像 |
 | `requirements-web.txt` | 独立网页宿主，仅 FastAPI、Uvicorn、Markdown | 独立网页镜像 |
+| `requirements-itn.txt` | 离线中文 ITN 规则及运行库，源码按需安装 | 标准 GPU 和 CPU 镜像预装，默认关闭 |
 | `requirements-test.txt` | 单元测试（pytest 系 + httpx） | ❌ 仅 CI/开发 |
 | `scripts/e2e/requirements.txt` | 端到端冒烟独立环境（含官方 SDK） | ❌ 仅手动 E2E |
 
@@ -115,6 +139,14 @@ cd asr-service
 venv/bin/python -m pytest tests/unit -q              # 全部单元测试
 venv/bin/python -m pytest tests/unit/api -q --no-cov # 单目录、关掉覆盖率
 venv/bin/python -m pytest tests/unit/api/test_compat_openai.py::test_json_default
+```
+
+未安装 `wetext` 时，pytest 会跳过依赖真实中文规则的用例。验收离线转写增强时，在 `asr-service/` 的开发环境中运行以下命令，确认 `-rs` 的摘要中没有因缺少 `wetext` 而跳过的用例。
+
+```bash
+venv/bin/python -m pip install -r requirements-test.txt -r requirements-itn.txt
+venv/bin/python -m pip check
+venv/bin/python -m pytest -q -rs --no-cov tests/unit/pipeline/test_enhancements.py tests/unit/runtime/test_vllm_offline.py
 ```
 
 **单元测试约定**（见 `tests/conftest.py`）：
@@ -159,7 +191,7 @@ cd asr-service/scripts/e2e
 所有启动参数在 `app/utils/arg_schema.py` 的 `ARG_SPECS` **一处定义**，同时驱动 argparse、配置文件校验与 `config.example.yaml`（避免 CLI / 文件 / 示例三处漂移）。新增参数：
 
 1. 在 `ARG_SPECS` 加一条 `ArgSpec`（含 `group` 分组，勿留默认「其他」）。
-2. 在 `app/main.py:_apply_cli_config` 写入对应 `cfg.*`；新配置项在 `app/config.py` 声明默认值。
+2. 仅在装配阶段使用的参数（如 `enable_itn`）直接读取合并后的 `args`。运行时需要共享的配置在 `app/config.py` 声明默认值，由 `app/utils/config_file.py:apply_runtime_config` 写入 `cfg.*`。
 3. 在 `config.example.yaml` 增注释示例。
 4. 同步 `tests/unit/utils/test_arg_schema.py` 的 `LEGACY_DEFAULTS`。
 

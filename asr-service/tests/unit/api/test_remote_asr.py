@@ -5,7 +5,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from .test_main_serve_mode import _mock_standard_engines, isolated_create_app
+from .test_main_serve_mode import _mock_standard_engines, _route_paths, isolated_create_app
 
 
 @pytest.mark.parametrize(("device", "align"), [("cuda", False), ("cpu", False),
@@ -88,7 +88,7 @@ def test_remote_assembly_and_transcription(isolated_create_app, monkeypatch, tmp
     assert client.get("/v2/capabilities").json() == health["capabilities"]
     assert capabilities["compat"]["openai"] and capabilities["compat"]["realtime"]
     assert client.get("/compat/openai/v1/models").json()["data"][0]["id"] == "qwen3-asr"
-    paths = {route.path for route in app.routes}
+    paths = _route_paths(app)
     assert "/v2/asr/stream" in paths
     assert "/compat/openai/v1/realtime" in paths
     assert "/compat/dashscope/api-ws/v1/inference" in paths

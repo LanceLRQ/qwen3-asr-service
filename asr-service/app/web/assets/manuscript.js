@@ -32,6 +32,7 @@ export function normalizeTranscript(raw, source = 'file', enrollments) {
     const label = seg.speaker ? enrollments?.get(seg.speaker)?.name || seg.speaker_name || person?.name || seg.speaker : ''
     return {
       index, text: seg.text ?? '', failed: seg.text === '[识别失败]',
+      display: !live && typeof seg.display_text === 'string' && seg.display_text !== seg.text ? seg.display_text : '',
       start, end, words: validWords ? words.filter(timed) : [], speaker: seg.speaker, label, person,
       sceneOnly: !!(seg.scene || seg.scene_scores) && !seg.text?.trim(),
       scene: seg.scene, scores: seg.scene_scores, segId: seg.seg_id, warnings: seg.warnings || [],
@@ -106,7 +107,8 @@ export function documentFor(job) {
   const edits = reactive(new Map())
   const aliases = reactive(new Map())
   const undoStack = []
-  const state = reactive({ version: 0, saved: 0, canUndo: false })
+  const hasDisplay = original.rows.some(row => row.display)
+  const state = reactive({ version: 0, saved: 0, canUndo: false, reading: hasDisplay ? 'display' : 'original' })
   let sequence = 0
   function change(kind, key, value) {
     const map = kind === 'alias' ? aliases : edits
@@ -133,16 +135,17 @@ export function documentFor(job) {
     state.version = state.saved = 0
     state.canUndo = false
   }
-  function read(edited) {
+  function read(edited, reading = state.reading) {
     return original.rows.map(row => {
       const name = edited && aliases.get(row.speaker)
       const textChanged = edited && edits.has(row.index)
+      const display = reading === 'display' && row.display
       const label = name || row.label || (original.hasSpeakers && !row.failed && !row.sceneOnly ? tr('未区分', 'Unattributed') : '')
-      if (!textChanged && label === row.label) return row
-      return { ...row, label, text: textChanged ? edits.get(row.index) : row.text,
-        changed: textChanged, words: textChanged ? [] : row.words }
+      if (!display && !textChanged && label === row.label) return row
+      return { ...row, label, text: textChanged ? edits.get(row.index) : display || row.text,
+        changed: textChanged, words: textChanged || display ? [] : row.words }
     })
   }
-  job.document = markRaw({ ...original, state, edits, aliases, change, undo, reset, read })
+  job.document = markRaw({ ...original, hasDisplay, state, edits, aliases, change, undo, reset, read })
   return job.document
 }

@@ -63,6 +63,29 @@ Offline VAD `detect(path)` returns millisecond intervals. `create_session` share
 
 See the [architecture guide](architecture_EN.md) to choose an entry point and [API v2](api/v2_EN.md) for request and response fields.
 
+### Offline options in Python
+
+Place a Chinese recording named `call.wav` in `asr-service/` and [install the ITN dependencies](deployment_EN.md#optional-chinese-itn-experimental). Save the example as `transcribe_call.py` in the same directory and run `python transcribe_call.py` on a backend that supports hints. Both `transcribe()` and `submit()` accept the same options and take a list of strings for `hotwords`.
+
+```python
+from app.offline import open_offline
+
+if __name__ == "__main__":
+    with open_offline(["--enable-itn"]) as service:
+        result = service.transcribe(
+            "call.wav",
+            language="zh",
+            context="这是一段电力调度通话。",
+            hotwords=["芦汀线", "差动保护"],
+            with_itn=True,
+        )
+        for segment in result["segments"]:
+            print(segment.get("display_text", segment["text"]))
+        print(result.get("warnings", []))
+```
+
+[Check available options](api/v2/basics_EN.md#choosing-capabilities-by-mode) in `service.capabilities["features"]`. On OpenVINO or remote, omit `context` and `hotwords` to request normalized text alone. For hints alone, omit `--enable-itn` and `with_itn` and skip the ITN installation. `full_text` keeps the original transcript. Only segments changed by the [ITN rules](api/v2/transcription_EN.md#chinese-itn-rules) have `display_text`.
+
 ## Table of Contents
 
 - [1. Dev environment](#1-dev-environment)
@@ -101,6 +124,7 @@ venv/bin/python -m pip install -r requirements-test.txt   # tests
 | `requirements-api.txt`, `requirements-api-cpu.txt`, `requirements-api-vllm.txt` | Standard, CPU and vLLM service dependencies without a Markdown requirement | Per engine |
 | `requirements.txt`, `requirements-cpu.txt`, `requirements-vllm.txt` | Include the corresponding API list and add Markdown | Default bundled images |
 | `requirements-web.txt` | Standalone UI with FastAPI, Uvicorn and Markdown only | Standalone UI image |
+| `requirements-itn.txt` | Offline Chinese ITN rules and runtime, optional for source installs | Included in standard GPU and CPU images, disabled by default |
 | `requirements-test.txt` | Unit tests (pytest stack + httpx) | ❌ CI/dev only |
 | `scripts/e2e/requirements.txt` | E2E smoke isolated env (incl. official SDKs) | ❌ manual E2E only |
 
@@ -115,6 +139,14 @@ cd asr-service
 venv/bin/python -m pytest tests/unit -q              # all unit tests
 venv/bin/python -m pytest tests/unit/api -q --no-cov # one dir, no coverage
 venv/bin/python -m pytest tests/unit/api/test_compat_openai.py::test_json_default
+```
+
+Without `wetext`, pytest skips cases that use the Chinese ITN rules. To verify offline transcription enhancements, run these commands in your development environment from `asr-service/`. Check the `-rs` summary for any tests skipped because `wetext` is missing.
+
+```bash
+venv/bin/python -m pip install -r requirements-test.txt -r requirements-itn.txt
+venv/bin/python -m pip check
+venv/bin/python -m pytest -q -rs --no-cov tests/unit/pipeline/test_enhancements.py tests/unit/runtime/test_vllm_offline.py
 ```
 
 **Unit-test conventions** (see `tests/conftest.py`):
@@ -159,7 +191,7 @@ cd asr-service/scripts/e2e
 All startup params are defined **once** in `ARG_SPECS` (`app/utils/arg_schema.py`), driving argparse, config-file validation and `config.example.yaml` together (no drift across CLI / file / example). To add a param:
 
 1. Add an `ArgSpec` to `ARG_SPECS` (with a `group`, don't leave the default "其他/Other").
-2. Write the corresponding `cfg.*` in `app/main.py:_apply_cli_config`; declare the default in `app/config.py`.
+2. Read parameters used only during assembly, such as `enable_itn`, directly from the merged `args`. For shared runtime settings, declare defaults in `app/config.py` and assign `cfg.*` in `app/utils/config_file.py:apply_runtime_config`.
 3. Add a commented example to `config.example.yaml`.
 4. Sync `LEGACY_DEFAULTS` in `tests/unit/utils/test_arg_schema.py`.
 

@@ -148,7 +148,8 @@ GET /v2/tasks/{task_id}
 |------|------|
 | `segments[]` | 句级结果数组，每段含 `start` / `end`（秒）、`text` |
 | `segments[].words` | 可选词数组，每项含 `text` 和相对音频起点的 `start`、`end`（秒）。关闭词时间或该段无法对齐时省略 |
-| `full_text` | 全文拼接 |
+| `segments[].display_text` | [中文 ITN 阅读稿（实验性）](transcription.md#中文-itn-的改写范围)，仅改写段返回。缺省时读取该段的 `text`。`words` 始终对应原稿 `text` |
+| `full_text` | 原稿全文。启用 ITN 后仍保留原文，阅读稿按段读取 |
 | `language` | 归一化的语种提示或后端回填的语种，未提供时可为 `null` |
 | `align_enabled` | 当前配置具备词时间能力。各段实际输出以 `words` 为准 |
 | `punc_enabled` | 保留原含义。standard 和 remote 表示本地标点恢复模型已加载，vLLM 表示原生标点能力。实际文本可能已自带标点 |
@@ -156,7 +157,7 @@ GET /v2/tasks/{task_id}
 
 词可能满足 `start == end`。保留该词的文字，回听时使用所在段的时间，因为该词没有独立的音频区间。需要保留空格和标点时，使用 `segments[].text`，直接拼接词数组可能丢失这些信息。
 
-standard 识别部分失败时，`warnings` 包含 `asr`，失败段保留 `[识别失败]` 及时间范围，`full_text` 仅包含成功的正文。若发生识别错误且没有可用正文，任务失败，同步接口返回 500。正常静音仍返回成功的空结果。
+standard 部分识别失败时，`warnings` 包含 `asr`，失败段保留 `[识别失败]` 及时间范围，`full_text` 仅包含成功的正文。vLLM 离线模式检测到提示复述、撤去提示重试后仍有部分块失败时，也按此方式返回。两种模式下，若发生识别错误且没有可用正文，任务失败，同步接口返回 500。正常静音仍返回成功的空结果。
 
 开启说话人分离（`enable_speaker`）后 `result` 增量字段（关闭时不出现，语义详见[说话人管理](speakers.md#说话人分离与声纹识别)）：
 

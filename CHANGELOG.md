@@ -7,6 +7,8 @@
 
 ### 新增
 - [Agent Skill](skills/qwen3-asr-service/references/usage.md) 支持批量转写与续跑、声纹管理、声音事件分析、视频字幕和历史任务管理。WebUI 可复制日常指令或下载离线包，原单文件 Skill 仍可用。
+- 新增[离线上下文与热词辅助识别](docs/api/v2/transcription.md#离线转写增强实验性)（实验性，#35）。standard 的 Qwen Transformers 和 vLLM 离线转写可按请求传入场景和热词，检测到复述时仅对受影响的音频块撤去提示重试。
+- 新增[中文离线阅读稿](docs/api/v2/transcription.md#中文-itn-的改写范围)（实验性）。ITN 默认关闭，源码部署可选装。启用后按请求返回改写段的 `display_text`，保留原稿和词时间。WebUI 支持切换、回听和导出。
 
 ## [2.5.0] - 2026-12-30
 

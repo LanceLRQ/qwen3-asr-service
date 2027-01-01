@@ -51,17 +51,35 @@ def normalize_request(
     with_words: bool | None = None, diarize: bool | None = None,
     max_segment: int | None = None, speaker_id_threshold: float | None = None,
     speaker_id_margin: float | None = None, scene_preset: str | None = None,
+    context: str | None = None, hotwords: list[str] | None = None, with_itn: bool = False,
 ) -> dict:
     """原生 HTTP 和 Python 共用的离线请求边界。省略的开关由流水线决定默认值。"""
-    for name, value in (("language", language), ("scene_preset", scene_preset)):
+    for name, value in (("language", language), ("scene_preset", scene_preset), ("context", context)):
         if value is not None and not isinstance(value, str):
             raise ValueError(f"{name} 必须为字符串")
     for name, value in (("identify_speakers", identify_speakers),
-                        ("return_speaker_id", return_speaker_id)):
+                        ("return_speaker_id", return_speaker_id), ("with_itn", with_itn)):
         if not isinstance(value, bool):
             raise ValueError(f"{name} 必须为布尔值")
 
     options = {}
+    if with_itn:
+        options["with_itn"] = True
+    if context and context.strip():
+        context = context.strip()
+        if len(context) > 512:
+            raise ValueError("context 最多 512 个字符")
+        options["context"] = context
+    if hotwords is not None:
+        if not isinstance(hotwords, list) or not all(isinstance(w, str) for w in hotwords):
+            raise ValueError("hotwords 必须为字符串列表")
+        words = list(dict.fromkeys(w.strip() for w in hotwords if w.strip()))
+        if len(words) > 64 or any(len(w) > 64 for w in words):
+            raise ValueError("hotwords 最多 64 个词，每个词最多 64 个字符")
+        if words:
+            options["hotwords"] = words
+            if len(recognition_context(options)) > 1024:
+                raise ValueError("context 和 hotwords 合并后最多 1024 个字符")
     for name, value in (("with_punc", with_punc), ("with_words", with_words), ("diarize", diarize)):
         if value is not None:
             options[name] = parse_bool(value, None, name)
@@ -84,3 +102,9 @@ def normalize_request(
         options["scene_preset"] = scene_preset
     return {"language": to_engine_language(language), "identify_speakers": identify_speakers,
             "options": options}
+
+
+def recognition_context(options):
+    scene = options.get("context", "")
+    words = " ".join(options.get("hotwords", []))
+    return "\n".join(part for part in (scene, words) if part)

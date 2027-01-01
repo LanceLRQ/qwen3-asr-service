@@ -20,13 +20,15 @@ import soundfile as sf
 
 from app import config as cfg
 from app.runtime.energy_vad import EnergyVAD
-from app.pipeline.offline_auxiliary import diarize_audio, finish_result, label_speakers
+from app.engines.asr_result import TranscriptionError
+from app.pipeline.offline_auxiliary import diarize_audio, finish_result, label_speakers, retry_prompt_echo
 from app.pipeline.audio_preprocessor import convert_to_wav, get_audio_duration
 from app.engines.forced_alignment import MAX_ALIGNMENT_SECONDS, resolve_words, valid_words
 from app.pipeline.sentence_segmenter import (
     chunk_separator, has_sentence_punctuation, sentence_cuts, split_long_words, split_speaker_turns,
 )
 from app.utils.result_parser import extract_words
+from app.utils.validation import recognition_context
 
 logger = logging.getLogger(__name__)
 
@@ -91,28 +93,34 @@ def run_vllm_offline(engine, audio_path, *, language=None, options=None, identif
                 return _result([], "", language, engine, warnings)
         # 长音频按静音切块逐块转写：转写阶段 0.1→0.85 逐块报进度 + 块间查取消 + 压峰值显存
         transcribed = _transcribe_progressive(
-            engine, wav_path, duration, language, want_words, progress_callback, cancelled, settings, cuts
+            engine, wav_path, duration, language, want_words, progress_callback, cancelled, settings, cuts,
+            opts, warnings,
         ) if speech else []
         if transcribed is None:                       # 转写途中取消
             return _result([], "", language, engine, warnings)
         transcribed = [c for c in transcribed if c["text"].strip()]
+        successful = [c for c in transcribed if c["text"] != "[识别失败]"]
+        has_failures = len(successful) != len(transcribed)
+        if has_failures:
+            if not successful:
+                raise TranscriptionError("本地识别失败，未获得有效转写")
+            warnings.append("asr")
         if not language:
             language = next((c["language"] for c in transcribed if c["language"]), None)
         if transcribed and opts.get("with_punc") is False:
             warnings.append("with_punc")  # 原生标点不可关闭
-        if opts.get("with_punc") is True and any(
-                not has_sentence_punctuation(c["text"]) for c in transcribed):
+        if opts.get("with_punc") is True and any(not has_sentence_punctuation(c["text"]) for c in successful):
             warnings.append("with_punc")
-        if transcribed:
-            transcribed[0]["text"] = transcribed[0]["text"].lstrip()
-            transcribed[-1]["text"] = transcribed[-1]["text"].rstrip()
-        for left, right in zip(transcribed, transcribed[1:]):
+        if successful:
+            successful[0]["text"] = successful[0]["text"].lstrip()
+            successful[-1]["text"] = successful[-1]["text"].rstrip()
+        for left, right in zip(successful, successful[1:]):
             separator = chunk_separator(left["text"], right["text"])
             if cuts and left["text"].endswith((".", "?", "!")) and re.match(r"[A-Za-z0-9]", right["text"]):
                 separator = " "
             right["text"] = separator + right["text"]
-        full_text = "".join(chunk["text"] for chunk in transcribed)
-        if (want_words or diar is not None) and any(not c["words"] for c in transcribed):
+        full_text = "".join(chunk["text"] for chunk in successful)
+        if has_failures or ((want_words or diar is not None) and any(not c["words"] for c in successful)):
             segments = []
             for c in transcribed:
                 if c["words"]:
@@ -166,7 +174,7 @@ _PROGRESS_TRANSCRIBE_HI = 0.85
 
 
 def _transcribe_progressive(engine, wav_path, duration, language, want_words,
-                            progress_callback, cancelled, settings, cuts):
+                            progress_callback, cancelled, settings, cuts, opts, warnings):
     """长音频按静音切块逐块转写，转写阶段 0.1→0.85 逐块报进度、块间查取消。
 
     返回带绝对时间的识别块，途中取消返回 None。换人切点以秒计，超长轮次仍按
@@ -195,6 +203,8 @@ def _transcribe_progressive(engine, wav_path, duration, language, want_words,
 
     total = len(chunks)
     span = _PROGRESS_TRANSCRIBE_HI - _PROGRESS_TRANSCRIBE_LO
+    context = recognition_context(opts)
+    prompt = {"context": context} if context else {}
     transcribed = []
     for i, (cwav, offset) in enumerate(chunks):
         if cancelled and cancelled():
@@ -209,22 +219,32 @@ def _transcribe_progressive(engine, wav_path, duration, language, want_words,
                     progress_callback(progress)
                 continue
         audio = (cwav, sr)
+        timed = want_words
         try:
-            results = engine.transcribe(audio, language=language, with_words=want_words, chunk_id=str(i))
+            results = engine.transcribe(audio, language=language, with_words=timed, chunk_id=str(i), **prompt)
         except Exception:
             if cancelled and cancelled():
                 return None
             if not want_words:
                 raise
             logger.warning("含时间戳的转写失败，尝试仅转写")
-            results = engine.transcribe(audio, language=language, with_words=False, chunk_id=str(i))
+            timed = False
+            results = engine.transcribe(audio, language=language, with_words=False, chunk_id=str(i), **prompt)
         if cancelled and cancelled():
             return None
+        if context:
+            replacement = retry_prompt_echo(
+                results.text, len(cwav) / sr, opts, warnings,
+                lambda: engine.transcribe(audio, language=language, with_words=timed, chunk_id=str(i)))
+            if replacement is not None:
+                results = replacement
+                if cancelled and cancelled():
+                    return None
         text = results.text
         next_offset = chunks[i + 1][1] if i + 1 < total else len(wav) / sr
         end = min(float(offset) + len(cwav) / sr, next_offset, duration)
         words = None
-        if want_words:
+        if want_words and text != "[识别失败]":
             words = resolve_words(text, extract_words(results, float(offset)), float(offset),
                                   end, getattr(engine, "aligner", None), audio, results.language or language)
         transcribed.append({"text": text, "start": float(offset), "end": end,

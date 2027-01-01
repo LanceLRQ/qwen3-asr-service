@@ -193,6 +193,18 @@ def test_failure_mark_isolated():
     assert [s["text"] for s in segs] == ["正常一句。", "[识别失败]", "又一句。"]
 
 
+@pytest.mark.parametrize(("left", "right", "expected"), [
+    ("110", "220", "110 220"), ("call", "dispatch", "call dispatch"), ("前文", "后文", "前文后文"),
+])
+def test_full_text_separates_successful_chunks_across_failures(left, right, expected):
+    texts = [left, "[识别失败]", "[识别失败]", right]
+    chunks = [{"start": i, "end": i + 1, "text": text} for i, text in enumerate(texts)]
+    parts = []
+    segments = segment_sentences(chunks, transcript_parts=parts)
+    assert "".join(parts) == expected
+    assert segments == chunks
+
+
 def test_empty_and_blank_input():
     assert segment_sentences([]) == []
     assert segment_sentences([{"start": 0, "end": 1, "text": "   "}]) == []

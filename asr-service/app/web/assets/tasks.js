@@ -176,7 +176,10 @@ export function useTasks() {
     body.set('file', job.file)
     job.options = Object.freeze({ ...options })
     job.path = path
-    for (const [key, value] of Object.entries(options)) body.set(key, String(value))
+    for (const [key, value] of Object.entries(options)) {
+      if (key === 'hotwords') value.forEach(word => body.append(key, word))
+      else body.set(key, String(value))
+    }
     job.status = 'uploading'
     if (path === 'asr') recent.unshift(job)
     // 进度事件计量整个 multipart 请求体，包含表单字段，不能用文件大小作分母。

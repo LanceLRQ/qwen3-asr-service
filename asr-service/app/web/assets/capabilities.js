@@ -1,7 +1,11 @@
 // UI 不按设备名猜测能力。服务声明、握手和实际结果分别负责不同阶段。
 export function fileFeatures(caps) {
   const punc = caps?.features?.punctuation
+  const available = feature => !!(feature?.native || feature?.auxiliary)
   return {
+    context: available(caps?.features?.context),
+    hotwords: available(caps?.features?.hotwords),
+    itn: available(caps?.features?.itn),
     punc: punc?.auxiliary === 'punc',
     canStrip: !!punc?.can_disable,
     nativePunc: punc?.native,
@@ -16,6 +20,8 @@ export function fileFeatures(caps) {
   }
 }
 
+export const isChinese = language => /^(?:zh(?:[-_].+)?|chinese)$/i.test(language?.trim())
+
 // 一个请求只生成一次选项快照。未指定的值不发送，保留 false 与数值 0。
 export function fileOptions(caps, settings) {
   const srv = fileFeatures(caps)
@@ -26,6 +32,11 @@ export function fileOptions(caps, settings) {
   }
   if (tagOnly) return { ...options, with_scene: !!tagScene }
   if (language?.trim()) options.language = language.trim()
+  if (srv.context && settings.context?.trim()) options.context = settings.context.trim()
+  if (srv.hotwords && settings.hotwords?.trim()) {
+    options.hotwords = [...new Set(settings.hotwords.split('\n').map(word => word.trim()).filter(Boolean))]
+  }
+  if (srv.itn && settings.withItn && isChinese(language)) options.with_itn = true
   if (adv.maxSegment != null) options.max_segment = adv.maxSegment
   if (srv.align && adv.withWords != null && (adv.withWords || srv.omitWords)) options.with_words = adv.withWords
   if (srv.punc && adv.withPunc != null) options.with_punc = adv.withPunc

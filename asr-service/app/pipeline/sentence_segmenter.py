@@ -108,7 +108,7 @@ def segment_sentences(chunks, *, max_segment=None,
             sentences.append({"text": text, "words": None,
                               "start": float(chunk["start"]), "end": float(chunk["end"]),
                               "speaker": speaker})
-            prev = chunk
+            # 保留前一个成功块，全文跳过失败段后仍需判断英文和数字的分隔。
             continue
 
         # 进入本块前：跨块长停顿 / 说话人切换 → 先把已累积句强切

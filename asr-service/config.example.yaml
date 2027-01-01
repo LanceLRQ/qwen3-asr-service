@@ -17,6 +17,7 @@ serve_mode: standard        # standard | remote（远端转写，可选整句或
 device: auto                # auto | cuda | cpu（auto 自动检测：有 GPU 用 cuda，否则回退 cpu）
 model_size: 0.6b            # 0.6b | 1.7b（删除本行 = 按显存自动选择）
 enable_align: false         # 词级时间戳对齐模型（CPU 本地模式不支持，远端模式用 remote_enable_align）
+enable_itn: false           # 实验性中文阅读稿，需安装 requirements-itn.txt 并在请求中启用 with_itn
 use_punc: false             # 标点恢复
 # model_source: modelscope  # modelscope | huggingface。使用 MODEL_SOURCE=manual 时保留注释。
 

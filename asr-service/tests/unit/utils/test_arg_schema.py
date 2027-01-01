@@ -21,6 +21,7 @@ LEGACY_DEFAULTS = {
     "device": "auto",
     "model_size": None,
     "enable_align": True,
+    "enable_itn": False,
     "enable_punc": False,
     "model_source": "modelscope",
     "host": None,

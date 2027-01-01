@@ -19,6 +19,7 @@ class ASRResult:
     language: str | None = None
     words: tuple[WordTime, ...] | None = None
     chunk_id: str | None = None
+    retried_without_words: bool = False  # 没有词时间也可能是模型正常返回空对齐
 
 
 @dataclass(frozen=True)

@@ -147,7 +147,8 @@ Response (completed):
 |-------|-------------|
 | `segments[]` | Sentence-level result array; each segment has `start` / `end` (seconds) and `text` |
 | `segments[].words` | Optional array of `text`, `start` and `end` (seconds from the beginning of the recording). Omitted when disabled or alignment fails for this segment. |
-| `full_text` | Concatenated full text |
+| `segments[].display_text` | [Normalized Chinese text (experimental)](transcription_EN.md#chinese-itn-rules). Only changed segments have this field. Fall back to the segment’s `text` when absent. Word timings always refer to `text`. |
+| `full_text` | Full original transcript, unchanged by ITN. Read normalized text per segment. |
 | `language` | Normalized hint or language supplied by the backend. May be `null` when unavailable. |
 | `align_enabled` | Word timing is available in the current configuration. Check each segment for `words`. |
 | `punc_enabled` | Local restoration is loaded in standard or remote mode, or vLLM supplies native punctuation. Text can already contain punctuation even when this flag is false. |
@@ -155,7 +156,7 @@ Response (completed):
 
 A word can have `start == end`. Keep its text, but use the segment for playback because the word has no independent audio interval. Use `segments[].text` for the original spacing and punctuation. Joining the words can lose both.
 
-For partial recognition failures in standard mode, `warnings` includes `asr`. Failed segments retain their time range and `[识别失败]` marker. Only recognized speech appears in `full_text`. An error with no usable transcript fails the task or returns HTTP 500 on the synchronous endpoint. Silence still succeeds with an empty result.
+For partial recognition failures in standard mode, `warnings` includes `asr`. Failed segments retain their time range and `[识别失败]` marker. Only recognized speech appears in `full_text`. Offline vLLM returns the same partial result when some chunks still fail after a prompt echo triggers a retry without hints. In both modes, an error with no usable transcript fails the task or returns HTTP 500 on the synchronous endpoint. Silence still succeeds with an empty result.
 
 With speaker diarization enabled (`enable_speaker`), `result` gains the following fields (absent when disabled; semantics in [Speaker Management](speakers_EN.md#speaker-diarization--voiceprint-identification)):
 

@@ -20,6 +20,8 @@ Sync prints the response directly. Task mode polls until completion and prints t
 
 - [Synchronous Transcription `POST /v2/asr/sync`](#synchronous-transcription)
 - [Submit ASR Task `POST /v2/asr`](#submit-asr-task)
+  - [Experimental offline options](#experimental-offline-options)
+  - [Chinese ITN rules](#chinese-itn-rules)
   - [Language codes and normalization](#language-codes-and-normalization)
 - [Audio Tagging `POST /v2/audio/tag`](#audio-tagging)
 - [Real-time Transcription `WS /v2/asr/stream`](#real-time-transcription)
@@ -71,6 +73,9 @@ curl -X POST http://127.0.0.1:8765/v2/asr \
 |-----------|------|---------|-------------|
 | file | File | Required | Audio file: WAV/MP3/FLAC/M4A/AAC/OGG/WMA/AMR/OPUS |
 | language | string | null | Language hint; `null`/omitted = auto-detect. Accepted forms and normalization: see [below](#language-codes-and-normalization) |
+| context | string | null | Experimental scene description, up to 512 characters |
+| hotwords | repeated string | empty | Experimental terms, one per field. Up to 64 distinct terms of 64 characters each |
+| with_itn | bool | false | Experimental Chinese inverse text normalization (ITN). Select Chinese explicitly, e.g. `language=zh` |
 | identify_speakers | bool | false | Run voiceprint identification on the diarized speakers (requires both speaker diarization and the [voiceprint database](speakers_EN.md#speaker-diarization--voiceprint-identification) to be enabled) |
 | return_speaker_id | bool | false | Return the voiceprint-DB uuid in `segments[].speaker_id` for matched/enrolled speakers (so clients can remember voiceprints; `result.speakers[]` always carries `speaker_id` — this flag only controls per-segment attachment) |
 | with_punc | bool | server default | Restore missing sentence punctuation per chunk. Disabling restoration preserves punctuation already in the transcript. |
@@ -82,6 +87,65 @@ curl -X POST http://127.0.0.1:8765/v2/asr \
 | scene_preset | string | server default | Scene preset `balanced`, `live` or `music`. Unknown names fall back to `balanced`. Requires audio tagging and scene detection. |
 
 Omit `with_punc`, `with_words` or `diarize` to inherit the server default, or send `true` or `false` to request a specific setting. Voiceprint identification requires diarization. `return_speaker_id` and both voiceprint thresholds require `identify_speakers=true`. Out-of-range numbers return 400. Look for ignored options in `warnings` on direct responses or `result.warnings` on tasks.
+
+#### Experimental offline options
+
+Check [`GET /v2/capabilities`](basics_EN.md#choosing-capabilities-by-mode) first. Use any of the three options independently and treat missing entries as unavailable. Both native v2 offline endpoints and the v1 asynchronous endpoint share these fields. The [Python example](../../development_EN.md#offline-options-in-python) uses the same keywords and passes `hotwords` as a list of strings.
+
+This synchronous request uses Qwen Transformers or offline vLLM with ITN enabled. Send a separate `hotwords` field for each term. To use recognition hints alone, omit `with_itn`. No ITN installation is needed for hints.
+
+```bash
+curl http://127.0.0.1:8765/v2/asr/sync -F "file=@call.wav" -F "language=zh" \
+  -F "context=这是一段电力调度通话。" -F "hotwords=芦汀线" -F "hotwords=差动保护" -F "with_itn=true"
+```
+
+Start with a short scene description and add a few relevant names if needed. Both standard Qwen Transformers and offline vLLM pass the description to the model followed by a newline and space-separated terms. The server trims whitespace, skips empty entries and deduplicates terms in order. Commas within a term are preserved. The combined limit is 1,024 characters including separators. OpenVINO and remote ignore prompts. The gateway never forwards them upstream.
+
+Both offline backends check for prompt echoes. The server retries only the affected chunk once without hints. Other chunks keep the original prompt.
+
+- **Scene and combined prompt.** The server checks for a full echo of the scene description when it has at least 8 characters. If you also supply hotwords, the server checks for an echo of the entire prompt when the two parts total at least 8 characters. The count excludes whitespace and trailing periods, question marks and exclamation marks from each part.
+- **Hotwords.** For lists of two or more terms, the server checks for an echo of the entire list regardless of character count. For short audio chunks, it also checks for long runs of consecutive terms copied in order from most of the list.
+
+**For short commands, start with the term the model is likely to mishear.** For “差动保护动作”, try just `hotwords=差动保护`. Supplying both “差动保护” and “动作” can trigger an unprompted retry that substitutes a similar-sounding word.
+
+When two or three terms form a short command, the server keeps the retry text and its word timings if both passes agree and the unprompted retry has no spaces between the terms. A repeated scene or combined prompt that meets the length threshold still counts as an echo, as does a full space-separated list of two or more terms. If the retry fails, returns no text or still echoes the prompt, the server marks that chunk as `[识别失败]` and preserves successful chunks. If all speech chunks fail, transcription fails.
+
+#### Chinese ITN rules
+
+After [enabling ITN](../../deployment_EN.md#optional-chinese-itn-experimental), you can use this request on OpenVINO and remote gateways as well. Replace `call.wav` with a recording in Chinese. Select Chinese explicitly even if the recognizer can detect it.
+
+```bash
+curl http://127.0.0.1:8765/v2/asr/sync \
+  -F "file=@call.wav" -F "language=zh" -F "with_itn=true"
+```
+
+Here is an excerpt from a synchronous response. For an asynchronous task, read the same fields under `result` in the [task details](tasks_EN.md#result-structure).
+
+```json
+{
+  "full_text": "今天增长了百分之十二点五。",
+  "segments": [
+    {
+      "text": "今天增长了百分之十二点五。",
+      "display_text": "今天增长了12.5%。"
+    }
+  ]
+}
+```
+
+**`full_text` and `segments[].text` always contain the original transcript.** Only changed segments include `display_text`. Use `text` for the others. Word timings still refer to the original. The rules require unambiguous wording and clear boundaries.
+
+| Type | Condition | Original | Normalized |
+| --- | --- | --- | --- |
+| Date | Complete, valid year, month and day | 二零二六年十二月三十一日。 | 2026/12/31。 |
+| Percentage | “百分之” followed by a clear number | 百分之十二点五。 | 12.5%。 |
+| Verification code | 4 or 6 digits, including leading zeros | 验证码是零一二三。 | 验证码是0123。 |
+| Order number | 8 digits, including leading zeros | 订单号是零一二三四五六七。 | 订单号是01234567。 |
+| Amount per person | “每人” followed by an unambiguous integer from 10 to 999 and “元” or “块钱” | 每人一百五十元。 | 每人150元。 |
+
+For identifiers, “验证码”, “订单号” or “订单编号” must be followed immediately by “是”, “为” or a full-width colon and then by Chinese digits spoken one at a time. “每人一百五元” is ambiguous and “共一百五十元” lacks “每人”, so both stay unchanged. ITN keeps segments separate. If “百分之九十” is followed by “五请记录” in the next segment, the first segment stays unchanged because the number may continue.
+
+`warnings` lists unsupported options and hints removed during an echo retry. With speech present, ITN requests warn with `with_itn` if Chinese was not explicitly selected, ITN is unavailable or processing fails. Silence or a lack of rule matches alone does not trigger an ITN warning. Real-time WebSocket, OpenAI and DashScope endpoints do not offer these three options.
 
 #### Per-chunk completion and warnings
 

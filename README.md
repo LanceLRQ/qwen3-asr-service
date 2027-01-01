@@ -68,6 +68,8 @@ docker run -d --name qwen-asr -p 127.0.0.1:8765:8765 \
 docker logs --tail 30 qwen-asr
 ```
 
+For normalized Chinese text, append `--enable-itn` after `--model-size 0.6b` in the `docker run` command above. The example uses `--no-config`, so it skips `config.yaml`. This CPU image includes the ITN dependencies. OpenVINO does not support context or hotwords. See [backend support](docs/deployment_EN.md#experimental-offline-options).
+
 Check readiness and available features from the host. When `status` is `ready`, open `http://127.0.0.1:8765/web-ui`.
 
 ```bash
@@ -100,6 +102,8 @@ Read `full_text` and `segments` directly. Check `warnings` and individual segmen
 | Need | Choice |
 | --- | --- |
 | Local file transcription | `standard` runs OpenVINO on CPU or Transformers on CUDA. Process WAV, MP3, FLAC, M4A and other formats. Speech detection finds input chunks. Pauses, punctuation and speaker turns shape sentences |
+| Technical terms (experimental) | Give standard Transformers or offline vLLM [a short description and a few hotwords](docs/api/v2/transcription_EN.md#experimental-offline-options) to help recognize names and specialist terms |
+| Normalized Chinese text (experimental) | [Enable inverse text normalization (ITN)](docs/deployment_EN.md#optional-chinese-itn-experimental), select Chinese and opt in per file request. Read “百分之十二点五” as “12.5%” while keeping the original text and word timings |
 | Text while speaking | [Local vLLM](docs/vllm-vs-standard_EN.md) or remote with a separate streaming backend. For live word timings or speaker labels, choose standard with the relevant models loaded |
 | Separate model hosting | A [remote gateway](docs/architecture_EN.md#where-recognition-runs) segments audio locally, sends speech chunks upstream and can align words and label speakers locally |
 | Speaker labels and names | `--enable-speaker` provides anonymous labels. Matching enrolled identities also requires the [voiceprint library](docs/api/v2/speakers_EN.md), authentication and an identification request. Authorized clients can request `speaker_id` |

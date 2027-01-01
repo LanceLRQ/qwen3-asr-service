@@ -75,6 +75,7 @@ rights the project can grant. Attribution does not imply endorsement by the upst
 | funasr | MIT | VAD / 标点 / 对齐模型加载 |
 | silero-vad | MIT | vLLM 离线与实时语音检测，使用 Python 包内的 TorchScript 权重 |
 | tflite-runtime / ai-edge-litert | Apache-2.0 | YAMNet 推理（可选依赖，requirements-yamnet.txt） |
+| [wetext](https://pypi.org/project/wetext/0.2.1/) / [kaldifst](https://pypi.org/project/kaldifst/1.9.2/) | Apache-2.0 | 中文离线逆文本规范化 / Chinese ITN (requirements-itn.txt) |
 
 ---
 

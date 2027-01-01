@@ -19,6 +19,8 @@ API v2 is split into four sub-documents by function:
 | [Task Management](v2/tasks_EN.md) | Pagination, search, task details, cancellation, deletion, transcript fields and persistence |
 | [Speaker Management](v2/speakers_EN.md) | Speaker diarization & voiceprint identification, voiceprint database endpoints `/v2/speakers*` |
 
+[Experimental offline options](v2/transcription_EN.md#experimental-offline-options) let you supply `context` and `hotwords` and request normalized Chinese text with `with_itn`. Check [backend support](../deployment_EN.md#experimental-offline-options) first. For each segment, read [`display_text`](v2/tasks_EN.md#result-structure) when present and fall back to `text` otherwise.
+
 > For OpenAI and DashScope clients, check the [compatibility routes](compat_EN.md), fields, events and task IDs. Enable the corresponding protocol on the server.
 
 ## Authentication at a glance

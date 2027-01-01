@@ -68,6 +68,8 @@ docker run -d --name qwen-asr -p 127.0.0.1:8765:8765 \
 docker logs --tail 30 qwen-asr
 ```
 
+需要中文阅读稿时，在上面 `docker run` 的 `--model-size 0.6b` 后追加 `--enable-itn`。示例使用 `--no-config`，会跳过 `config.yaml`。这个 CPU 镜像预装了 ITN 依赖，OpenVINO 不支持场景提示和热词。[查看各后端支持范围](docs/deployment.md#离线转写增强实验性)。
+
 在宿主机上检查就绪状态和实际功能。等 `status` 为 `ready` 后，打开 `http://127.0.0.1:8765/web-ui`。
 
 ```bash
@@ -100,6 +102,8 @@ curl -fsS http://127.0.0.1:8765/v2/asr/sync \
 | 需求 | 建议选择 |
 | --- | --- |
 | 本机文件识别 | `standard` 在 CPU 用 OpenVINO，在 CUDA 上用 Transformers。可处理 WAV、MP3、FLAC、M4A 等，按人声切片，再结合停顿、标点和换人位置分句 |
+| 专业术语识别（实验性） | 离线转写时，用一句[场景提示和少量热词](docs/api/v2/transcription.md#离线转写增强实验性)辅助识别站名、线路名等专名。支持 standard 的 Transformers 后端和 vLLM |
+| 中文阅读稿（实验性） | [选装并启用逆文本规范化（ITN）](docs/deployment.md#选装中文-itn实验性)后，明确选择中文并按需开启。可将「百分之十二点五」显示为「12.5%」，保留原稿和词时间 |
 | 句中增量 | [本地 vLLM](docs/vllm-vs-standard.md) 或配置了独立流式上游的 remote。需要实时词时间或说话人时选具备相应能力的 standard |
 | 识别模型单独部署 | [remote 网关](docs/architecture.md#模型跑在哪里)保留本地切片、可选对齐和分人，将语音块交给上游识别 |
 | 区分说话人 | `--enable-speaker` 生成匿名标签。识别已登记身份还需要[声纹库](docs/api/v2/speakers.md)、鉴权和匹配请求，授权后可回传 `speaker_id` |

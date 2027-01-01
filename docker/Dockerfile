@@ -28,8 +28,8 @@ RUN apt-get update && \
 WORKDIR /app
 
 # 安装项目依赖（requirements.txt 变更时重建此层）
-COPY asr-service/requirements.txt asr-service/requirements-api.txt /app/
-RUN pip install --no-cache-dir --ignore-installed -r requirements.txt \
+COPY asr-service/requirements.txt asr-service/requirements-api.txt asr-service/requirements-itn.txt /app/
+RUN pip install --no-cache-dir --ignore-installed -r requirements.txt -r requirements-itn.txt \
         --extra-index-url https://download.pytorch.org/whl/cu121
 
 # 为 Ubuntu 的 PyGObject 补齐同源 Cairo 绑定，并在构建时检查依赖。
